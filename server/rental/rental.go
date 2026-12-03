@@ -190,6 +190,17 @@ type Tenant struct {
 	WaterPrice      float64 `gorm:"default:0" json:"water_price"`       // 按吨单价 元/吨，0=跟随全局
 	WaterMonthlyFee float64 `gorm:"default:0" json:"water_monthly_fee"` // 包月金额 元/月，0=跟随全局
 	PayCycle        string  `gorm:"default:''" json:"pay_cycle"`        // ""跟随全局；monthly 月付；quarterly 季付
+
+	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：开启后该房的
+	// 账单不再是「每月一张、固定费只在锚点月收」，而是**每个缴费周期一张单**——
+	// 季付房每 3 个月一张，房租、包月水费按 3 个月计，水/电/燃气读数是这一整个
+	// 周期的累计用量（与上一张周期账单衔接），抄表也按周期抄一次；缴费提醒随之
+	// 只在周期到期前出现，不再每月弹。
+	//
+	// 默认关闭：不开的时候行为与改造前完全一致（每月一张账单），老用户零感知。
+	// 房间生效值取「该房任一在租租户开启即为开」（见 effectiveRoomBilling）——
+	// 同一间房只有一张账单，两种节奏不能并存。
+	CycleBilling bool `gorm:"default:false" json:"cycle_billing"`
 	// PayDay/RemindDays 不用 gorm default 标签：0 是合法取值（不提醒 / 当天提醒），
 	// 打了 default 标签会让显式的 0 被默认值顶掉。-1 = 跟随全局默认。
 	PayDay       int       `json:"pay_day"`
@@ -219,6 +230,8 @@ type Bill struct {
 	LedgerID      uint     `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
 	RoomID        uint     `gorm:"index" json:"room_id"`
 	Period        string   `gorm:"not null;index" json:"period"` // YYYY-MM
+	CoverageStart string   `json:"coverage_start"`
+	CoverageEnd   string   `json:"coverage_end"`
 	RoomNo        string   `gorm:"not null" json:"room_no"`
 	TenantName    string   `json:"tenant_name"`
 	Rent          float64  `json:"rent"`
@@ -229,6 +242,11 @@ type Bill struct {
 	GasLast       float64  `json:"gas_last"`
 	GasNow        float64  `json:"gas_now"`
 	PayCycle      string   `gorm:"default:monthly" json:"pay_cycle"`     // 开票快照：monthly 月付 / quarterly 季付
+
+	// CycleBilling 开票快照：这张单是否按「整单一个缴费周期」出的（见
+	// Tenant.CycleBilling）。为 true 时包月水费按周期月数计，覆盖区间恒为
+	// 一个完整周期；recalc 与单据明细都按它算，历史账单不受租户后续开关影响。
+	CycleBilling bool `gorm:"default:false" json:"cycle_billing"`
 	WaterMode     string   `gorm:"default:meter" json:"water_mode"`      // 开票快照：meter 按吨 / monthly 包月
 	ExcludedFees []string `gorm:"serializer:json" json:"excluded_fees"` // 开票快照：不参与计费的项目 key（租户级勾选）
 	// DisabledFees 开票快照：该台账**停用**的收费项目 key（见 fees.go 的

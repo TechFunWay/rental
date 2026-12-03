@@ -46,7 +46,7 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   lines.push(`房号：${bill.room_no || '—'}　租户：${bill.tenant_name || '—'}`)
   // 计租区间（Gitee issue IKW41H 需求 3）：与 HTML 单据同一口径，写清这笔钱覆盖
   // 哪几天，季付/年付对账时不必再自己数月份。
-  const range = coveredDateRange(bill.period, bill.pay_cycle)
+  const range = coveredDateRange(bill.period, bill.pay_cycle, bill.coverage_end)
   if (range) lines.push(`计租区间：${range}`)
 
   // 明细直接列后端 items（bill_items 出参，金额>0 才建行，含自定义项与押金，

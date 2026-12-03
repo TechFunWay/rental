@@ -18,7 +18,7 @@ BUILDER_NAME="${BUILDER_NAME:-techfunway-rental-multiarch}"
 VERSION="$(cat VERSION | tr -d '\n')"
 VERSION="${VERSION#v}"
 RELEASE_DIR="${ROOT_DIR}/release/v${VERSION}"
-OCI_FILE="${RELEASE_DIR}/${APP_NAME}-v${VERSION}-multiarch.oci.tar"
+OCI_FILE="${RELEASE_DIR}/${APP_NAME}-v${VERSION}-docker-multiarch.oci.tar"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Error: Docker is required to build the multi-platform image."
@@ -64,6 +64,35 @@ mkdir -p "${CONTEXT_DIR}"
 trap 'rm -rf "${CONTEXT_DIR}"; for d in "${DOCKER_TMP_DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done' EXIT
 
 # 用已编译好的双架构二进制 + FROM scratch 组镜像，避免 buildx 再拉基础镜像。
+#
+# scratch 里既没有 /bin/sh 也没有 /etc/ssl/certs，两件事必须自己带上：
+#   1. CA 证书 —— 不带的话任何 HTTPS 出站都报
+#      `x509: certificate signed by unknown authority`（匿名统计上报、检查更新、
+#      备份发邮件全都会失败）。2026-12-02 用户实测 docker 安装后日志刷这条。
+#   2. 时区数据 —— 不带的话 TZ=Asia/Shanghai 退化成 UTC，账单日期与日志时间差 8 小时。
+CA_SRC="/etc/ssl/cert.pem"
+if [ ! -f "${CA_SRC}" ]; then
+  echo "Error: 找不到宿主机 CA 证书 ${CA_SRC}，无法构建可走 TLS 的镜像。" >&2
+  exit 1
+fi
+mkdir -p "${CONTEXT_DIR}/payload/etc/ssl"
+cp "${CA_SRC}" "${CONTEXT_DIR}/payload/etc/ssl/cert.pem"
+
+mkdir -p "${CONTEXT_DIR}/payload/usr/share/zoneinfo/Asia"
+for z in Asia/Shanghai UTC GMT; do
+  if [ -f "/usr/share/zoneinfo/${z}" ]; then
+    mkdir -p "$(dirname "${CONTEXT_DIR}/payload/usr/share/zoneinfo/${z}")"
+    cp "/usr/share/zoneinfo/${z}" "${CONTEXT_DIR}/payload/usr/share/zoneinfo/${z}"
+  else
+    echo "Warning: /usr/share/zoneinfo/${z} 不存在，该时区会退回 UTC。" >&2
+  fi
+done
+
+# 可写的临时目录（scratch 里没有 /tmp，有些库会写临时文件）。
+mkdir -p "${CONTEXT_DIR}/payload/tmp"
+touch "${CONTEXT_DIR}/payload/tmp/.keep"
+chmod 1777 "${CONTEXT_DIR}/payload/tmp"
+
 cat > "${CONTEXT_DIR}/Dockerfile" <<'EOF'
 FROM scratch
 
@@ -78,12 +107,16 @@ LABEL org.opencontainers.image.source="https://github.com/TechFunWay/rental"
 WORKDIR /app
 COPY techfunway-rental-v${VERSION}-linux-${TARGETARCH}/rental /app/rental
 COPY techfunway-rental-v${VERSION}-linux-${TARGETARCH}/www /app/static/dist
+COPY payload/etc/ssl/cert.pem /etc/ssl/cert.pem
+COPY payload/usr/share/zoneinfo /usr/share/zoneinfo
+COPY --chmod=1777 payload/tmp /tmp
 
 EXPOSE 8910
 VOLUME ["/app/data"]
 
 ENV PORT=8910
 ENV DATA_DIR=/app/data
+ENV TZ=Asia/Shanghai
 
 ENTRYPOINT ["/app/rental"]
 CMD ["-data-dir", "/app/data", "-web-dir", "./static/dist", "-device-type", "docker"]

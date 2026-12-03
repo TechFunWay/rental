@@ -78,7 +78,10 @@ PLATFORMS=(
 for ENTRY in "${PLATFORMS[@]}"; do
   read -r PLATFORM TOOLCHAIN <<< "$ENTRY"
   IFS="/" read -r GOOS GOARCH <<< "$PLATFORM"
-  OUTPUT_NAME="${PACKAGE_PREFIX}-v${VERSION}-${GOOS}-${GOARCH}"
+  # 产物文件名里的系统名：Go 的 GOOS 叫 darwin，但用户只认 macos，
+  # 产物一律写成 macos（2026-12-02 用户定调，全部应用统一）。
+  LABEL="${GOOS/darwin/macos}"
+  OUTPUT_NAME="${PACKAGE_PREFIX}-v${VERSION}-${LABEL}-${GOARCH}"
   BINARY_NAME="${APP_NAME}-${GOOS}-${GOARCH}"
 
   echo "Building ${OUTPUT_NAME}..."
@@ -119,6 +122,12 @@ for ENTRY in "${PLATFORMS[@]}"; do
   if [ "$GOOS" = "windows" ]; then
     cp server/${BINARY_NAME} ${BUILD_DIR}/${OUTPUT_NAME}/rental.exe
     rm server/${BINARY_NAME}
+    # Windows 用户不熟悉命令行：包内带上可直接双击的启动脚本与中文说明
+    # （2026-12-02 实测反馈：用户对着 rental.exe 一直双击，以为程序坏了）。
+    # 两个文件都以 GBK + CRLF 保存，中文 Windows 的命令行才不会乱码。
+    if [ -d scripts/windows ]; then
+      cp scripts/windows/启动.bat scripts/windows/使用说明.txt "${BUILD_DIR}/${OUTPUT_NAME}/"
+    fi
   else
     cp server/${BINARY_NAME} ${BUILD_DIR}/${OUTPUT_NAME}/rental
     rm server/${BINARY_NAME}
@@ -128,7 +137,8 @@ for ENTRY in "${PLATFORMS[@]}"; do
 
   cd "${ROOT_DIR}/${BUILD_DIR}"
   if [ "$GOOS" = "windows" ]; then
-    zip -qr ${OUTPUT_NAME}.zip ${OUTPUT_NAME}
+    # 中文文件名必须带 UTF-8 标志位，否则 Windows 解压出来乱码（见 scripts/mkzip.py）
+    python3 "${ROOT_DIR}/scripts/mkzip.py" . "${OUTPUT_NAME}"
   else
     # COPYFILE_DISABLE=1：darwin 下不加会把 ._* 扩展属性文件打进 tar
     COPYFILE_DISABLE=1 tar czf ${OUTPUT_NAME}.tar.gz ${OUTPUT_NAME}

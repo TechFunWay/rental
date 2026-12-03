@@ -191,7 +191,7 @@
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">{{ houseStyle === 'rural' ? '房号 / 称呼 *' : '房号 *' }}</label>
             <input v-model="form.room_no" class="input-field" :placeholder="houseStyle === 'rural' ? '如 主屋 / 东厢房 / 1号院' : '如 101'" required />
-            <p class="text-[11px] text-muted-foreground mt-1">{{ houseStyle === 'rural' ? '同一村组/地址内不能重复' : '同一小区内房号不能重复' }}</p>
+            <p class="text-[11px] text-muted-foreground mt-1">{{ houseStyle === 'rural' ? '同一村组/地址内不能重复' : '同一小区同一楼栋单元内房号不能重复' }}</p>
           </div>
         </div>
         <!-- 定位地址与面积（2026-10-20 粉丝需求）：地图搜不到的老房/民房靠一段文字
@@ -335,7 +335,8 @@
           </p>
           <p class="text-[11px] text-muted-foreground bg-muted/60 rounded-lg px-2.5 py-2 leading-relaxed">
             水费按吨/包月、水费金额与缴费周期（月付/季付/半年付/年付）、缴费日、提前提醒天数都按<strong class="text-foreground">租户</strong>设置：
-            到「租户管理」登记或编辑租户时填写，留空则跟随全局默认。当前全局默认：{{ globalBillingText(billingDefaults) }}
+            到「租户管理」登记或编辑租户时填写，留空则跟随全局默认。季付及以上的租客可勾「整单按缴费周期出账」，让水电也按季/半年/年一次收。
+            当前全局默认：{{ globalBillingText(billingDefaults) }}
           </p>
         </div>
         <div class="rounded-xl border border-border p-3.5 space-y-3">

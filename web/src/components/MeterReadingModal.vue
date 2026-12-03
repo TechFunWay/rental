@@ -34,13 +34,24 @@
         本轮已抄 <strong class="text-foreground tabular-nums">{{ sessionDone.size }}</strong> / {{ readingCandidates.length }} 间，保存后自动跳下一间本轮未抄的。
       </div>
       <p class="text-xs text-muted-foreground bg-muted/60 rounded-lg px-3 py-2">
-        水/电/燃气每月抄；租金等固定费按缴费周期在到期月一次收。所有在租房间都在名单里。
+        水/电/燃气每月抄；租金等固定费按缴费周期在到期月一次收。
+        <template v-if="cycleSkippedCount">
+          另有 {{ cycleSkippedCount }} 间房开了「整单按缴费周期出账」，本账期不是它们的缴费周期，已从名单里略过（到周期月再抄）。
+        </template>
+        <template v-else>所有在租房间都在名单里。</template>
       </p>
 
       <div v-if="readingLoading" class="py-8 text-center text-sm text-muted-foreground">加载中…</div>
 
-      <div v-else-if="readingCandidates.length === 0" class="py-6 text-center">
-        <p class="text-sm text-muted-foreground">没有在租房间。请先到「房源管理」添加房源并登记租户。</p>
+      <!-- 候选为空有两种原因，文案必须分开说：真的没有在租房间，还是全都
+           因为「整单按缴费周期出账」本月不该抄（2026-12-01 粉丝反馈）。
+           混成一句「没有在租房间」会让人以为房间丢了。 -->
+      <div v-else-if="readingCandidates.length === 0" class="py-6 text-center space-y-1">
+        <template v-if="cycleSkippedCount > 0">
+          <p class="text-sm text-muted-foreground">本账期没有要抄的房间。</p>
+          <p class="text-[11px] text-muted-foreground">换到它们的周期月（如季付的 1/4/7/10 月）再抄，或到租户管理里关掉「整单按缴费周期出账」。</p>
+        </template>
+        <p v-else class="text-sm text-muted-foreground">没有在租房间。请先到「房源管理」添加房源并登记租户。</p>
       </div>
 
       <template v-else-if="readingForm">
@@ -268,7 +279,7 @@ import { toast } from '../utils/toast'
 import { useLedgerStore } from '../stores/ledger'
 import { defaultBilling, fetchBillingDefaults, meterUnit, type BillingDefaults, type MeterKind } from '../utils/billing'
 import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
-import { cycleLabel, cycleMonths, normalizeCycle } from '../utils/cycle'
+import { cycleLabel, cycleMonths, monthsBetween, normalizeCycle } from '../utils/cycle'
 import {
   createBill, fmtMoney, getAllBills, getAllRooms, previewBill, updateBill,
   type Bill, type BillItemDetail, type RoomView,
@@ -464,14 +475,18 @@ function feeExcluded(key: string): boolean {
   return (readingForm.value?.excluded_fees ?? []).includes(key) || feeDisabledByLedger(key)
 }
 
-// waterPreview 水费预估：包月取每月固定金额（water_price 存的就是元/月），
-// **不乘缴费周期月数**——服务端 waterFee 对包月也只收单月金额（见 bills.go 的
-// waterFee 注释），此前这里 ×N 会让季付/半年付/年付房的预览比落库账单大。
-// 按吨按用量 × 单价（与服务端同一口径）。
-function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle'> | null): number {
+// waterPreview 水费预估：包月取每月固定金额（water_price 存的就是元/月）。
+//   - 默认月账单：**不乘缴费周期月数**——服务端 waterFee 对包月也只收单月金额
+//     （见 bills.go 的 waterFee 注释），此前这里无条件 ×N 会让季付/半年付/
+//     年付房的预览比落库账单大。
+//   - 整单按周期出账（cycle_billing，2026-12-01 粉丝反馈）：这张单覆盖一整个
+//     周期，包月水费本来就该按 N 个月收，服务端也这样算。
+// 按吨按用量 × 单价（与服务端同一口径，读数本身就是周期累计用量，不额外乘）。
+function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle'> & { cycle_billing?: boolean } | null): number {
   if (!f) return 0
   if (f.water_mode === 'monthly') {
-    return Math.round((f.water_price || 0) * 100) / 100
+    const months = f.cycle_billing ? cycleMonths(f.pay_cycle) : 1
+    return Math.round((f.water_price || 0) * Math.max(1, months) * 100) / 100
   }
   return previewFee(f.water_last, f.water_now, f.water_price)
 }
@@ -506,10 +521,48 @@ interface ReadingCandidate {
   bill: Bill | null
 }
 
+// cycleRoomDue 该房在本账期是否该抄表/出账。
+//
+// 默认（未开整单按周期）恒 true：水电每月都要抄。开启「整单按缴费周期出账」
+// 后（2026-12-01 粉丝反馈），这间房每个缴费周期才抄一次表、出一张单，因此
+// 周期内月份从候选名单里剔除；已在本账期开过单的房间仍保留（便于继续编辑）。
+function cycleRoomDue(room: RoomView, bill: Bill | null, period: string): boolean {
+  if (bill) return true // 本账期已有账单：照常列出以便核对/修改
+  const b = room.billing
+  if (!b?.cycle_billing) return true
+  const months = cycleMonths(b.pay_cycle)
+  if (months <= 1) return true
+  const last = room.last_bill_period
+  if (!last) return true // 首账月：直接抄
+  return monthsBetween(last, period) >= months
+}
+
 const readingCandidates = computed<ReadingCandidate[]>(() => {
   const byRoom = new Map<number, Bill>()
   for (const b of readingBills.value) byRoom.set(b.room_id, b)
-  return readingRooms.value.map((room) => ({ room, bill: byRoom.get(room.id) ?? null }))
+  const out: ReadingCandidate[] = []
+  for (const room of readingRooms.value) {
+    const bill = byRoom.get(room.id) ?? null
+    if (!cycleRoomDue(room, bill, readingPeriod.value)) continue
+    out.push({ room, bill })
+  }
+  return out
+})
+
+// cycleSkippedCount 因「整单按缴费周期出账」而被略过的房间数（本账期不是
+// 它们的缴费周期）。只在提示文案里用，让房东知道房间不是丢了。
+//
+// **必须是独立 computed，不能写在 readingCandidates 里赋值**：在 computed 的
+// 求值过程中改响应式状态会触发重新求值，轻则警告、重则死循环把页面卡死
+// （本仓库实测过整页白屏）。
+const cycleSkippedCount = computed(() => {
+  const byRoom = new Map<number, Bill>()
+  for (const b of readingBills.value) byRoom.set(b.room_id, b)
+  let skipped = 0
+  for (const room of readingRooms.value) {
+    if (!cycleRoomDue(room, byRoom.get(room.id) ?? null, readingPeriod.value)) skipped++
+  }
+  return skipped
 })
 
 // 该账期"已有账单的房间数"。此前用于「本月已抄 x/y」计数，2026-10-31 起

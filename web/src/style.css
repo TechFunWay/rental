@@ -34,6 +34,7 @@ body {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
+
   .dark .surface {
     background-color: rgb(var(--color-surface) / 0.94);
   }
@@ -74,6 +75,16 @@ body {
      it follows the active theme/brand automatically. */
   .surface {
     @apply bg-surface/90 dark:bg-surface/70 backdrop-blur-xl border border-border shadow-card;
+  }
+
+  /* 弹窗容器（Modal / ConfirmDialog 共用；它们各自已有 .modal-panel 只管动画，
+     这里补视觉）。暗色主题下 surface 与 background 的对比度只有 1.08，几乎同色，
+     只有一层 shadow-xl 根本看不出边界。
+     注意：这条必须放在全局 @layer components 里，不能塞进手机端媒体查询——
+     2026-12-02 实测桌面端弹窗因此完全透明（1594px 宽下背景直接透出来）。 */
+  .dialog-panel {
+    @apply bg-surface text-foreground shadow-xl border border-border;
+    @apply dark:border-gray-600 dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.75),0_0_0_1px_rgba(255,255,255,0.06)];
   }
 
   /* Primary brand button — `bg-brand-gradient` is already var-driven in

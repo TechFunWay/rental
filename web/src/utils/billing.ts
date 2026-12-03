@@ -7,7 +7,7 @@
 
 import { getBillingDefaults } from '../api/rental'
 import type { RoomBilling } from '../api/rental'
-import { cycleLabel, normalizeCycle, type PayCycle } from './cycle'
+import { cycleLabel, cycleMonths, normalizeCycle, type PayCycle } from './cycle'
 
 export type WaterMode = 'meter' | 'monthly'
 
@@ -145,6 +145,8 @@ export interface BillingLike {
   pay_cycle?: string
   pay_day?: number
   remind_days?: number
+  /** 整单按缴费周期出账（季付房水电也按季收，2026-12-01 粉丝反馈） */
+  cycle_billing?: boolean
 }
 
 /** 解析后的生效设置（每项都带"是否跟随全局"标记，便于表单提示） */
@@ -207,6 +209,9 @@ export function tenantBillingSummary(t: BillingLike | null | undefined, d: Billi
   const r = resolveTenantBilling(t, d)
   const parts = [`${waterModeLabel(r.waterMode)} ${waterAmountText(r.waterMode, r.waterAmount)}`]
   parts.push(cycleLabel(r.payCycle))
+  // 整单按周期出账时把「整单」标出来：同为季付，账单是按月出还是按季出，
+  // 房东看到的提醒节奏完全不同，摘要里必须能区分（2026-12-01 粉丝反馈）。
+  if (t?.cycle_billing && cycleMonths(r.payCycle) > 1) parts.push('整单按周期')
   if (r.payDay >= 1 && r.payDay <= 28) parts.push(`${payDayText(r.payDay)}收`)
   parts.push(`提前 ${r.remindDays} 天提醒`)
   return parts.join(' · ')
@@ -217,6 +222,7 @@ export function roomBillingSummary(b: RoomBilling | null | undefined): string {
   if (!b) return '—'
   const parts = [`${waterModeLabel(b.water_mode)} ${waterAmountText(b.water_mode, b.water_amount)}`]
   parts.push(cycleLabel(b.pay_cycle))
+  if (b.cycle_billing && cycleMonths(b.pay_cycle) > 1) parts.push('整单按周期')
   if (b.pay_day >= 1 && b.pay_day <= 28) parts.push(`${payDayText(b.pay_day)}收`)
   return parts.join(' · ')
 }

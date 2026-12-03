@@ -45,6 +45,10 @@ type tenantRequest struct {
 	WaterPrice       float64  `json:"water_price"`
 	WaterMonthlyFee  float64  `json:"water_monthly_fee"`
 	PayCycle         string   `json:"pay_cycle"`
+	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：勾选后该房的
+	// 账单改成每个缴费周期一张（季付每 3 个月一张），水电读数与包月水费
+	// 都按这个周期算，提醒也只在周期到期前出现。默认不勾选，行为不变。
+	CycleBilling     bool     `json:"cycle_billing"`
 	PayDay           *int     `json:"pay_day"`
 	RemindDays       *int     `json:"remind_days"`
 	ExcludedFees     []string `json:"excluded_fees"`
@@ -475,6 +479,11 @@ func applyTenantBilling(tenant *Tenant, req *tenantRequest) {
 	tenant.WaterPrice = req.WaterPrice
 	tenant.WaterMonthlyFee = req.WaterMonthlyFee
 	tenant.PayCycle = parsePayCycle(req.PayCycle)
+	// 整单按周期只对「多月周期」有意义：月付时它就是每月一张，开关等价于
+	// 不勾（前端也只在选了季付/半年付/年付时才显示）。这里不强行归 false，
+	// 因为周期可能是"跟随全局"、由全局默认解析成季付——真正的生效判断在
+	// effectiveRoomBilling，那里按解析后的周期决定。
+	tenant.CycleBilling = req.CycleBilling
 	tenant.PayDay = tenantFollowGlobal
 	if req.PayDay != nil {
 		tenant.PayDay = *req.PayDay

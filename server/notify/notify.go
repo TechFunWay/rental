@@ -728,4 +728,3 @@ func randomHex(n int) string {
 	}
 	return fmt.Sprintf("%x", buf)
 }
-

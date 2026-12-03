@@ -14,12 +14,25 @@
         <template v-if="fnosMode === 'bind'">请输入当前使用的应用账号密码；绑定后会继续使用该账号中的数据与设置。</template>
         <template v-else>创建后将成为一个数据独立的新账号；如果已有应用数据，请改为绑定已有账号。</template>
       </div>
-      <div v-if="authStore.setupRequired" class="flex flex-col gap-2 rounded-xl sm:rounded-2xl border border-brand-400/30 bg-brand-400/10 px-3.5 py-2.5 sm:px-5 sm:py-4 text-xs sm:text-sm">
+      <!-- 首次初始化提示。文案必须分飞牛 / 非飞牛两种：原来不分环境一律写
+           「绑定当前飞牛 NAS 用户」，在 Windows / Docker / 裸二进制部署上完全
+           没有这回事，会让用户以为装错了版本（2026-12-02 Windows 用户实测）。 -->
+      <div v-if="authStore.setupRequired" class="flex flex-col gap-1.5">
+        <button type="button" @click="showFirstUseTip = !showFirstUseTip"
+          class="inline-flex items-center gap-1 self-start text-[11px] sm:text-xs font-medium text-brand-300/80 hover:text-brand-200 transition-colors">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <span>首次使用说明</span>
+          <svg class="w-3 h-3 transition-transform" :class="showFirstUseTip ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div v-show="showFirstUseTip" class="flex flex-col gap-2 rounded-xl sm:rounded-2xl border border-brand-400/30 bg-brand-400/10 px-3.5 py-2.5 sm:px-5 sm:py-4 text-xs sm:text-sm">
+
         <div class="flex items-center gap-2 font-semibold text-brand-300">
           <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-          首次使用：使用飞牛 NAS 创建管理员
+          {{ isFnOSBinding ? '首次使用：使用飞牛 NAS 创建管理员' : '首次使用：创建管理员账号' }}
         </div>
-        <p class="text-white/80 leading-5">当前还没有任何用户。创建后该账号将自动成为管理员，并立即绑定当前飞牛 NAS 用户，之后可直接一键登录。</p>
+        <p v-if="isFnOSBinding" class="text-white/80 leading-5">当前还没有任何用户。创建后该账号将自动成为管理员，并立即绑定当前飞牛 NAS 用户，之后可直接一键登录。</p>
+        <p v-else class="text-white/80 leading-5">当前还没有任何用户。第一个注册的账号会自动成为管理员，建好后用这个账号登录即可开始登记房源与租户。</p>
+              </div>
       </div>
 
       <!-- 注册只建普通账号（2026-11-25 用户定调）：身份（房东 / 管理人员 / 租户）
@@ -97,6 +110,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
+const showFirstUseTip = ref(false)
 import { useRouter, useRoute } from 'vue-router'
 import { register, bindFnOSAccount } from '../api/auth'
 import { getPublicConfigs } from '../api/config'

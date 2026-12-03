@@ -151,7 +151,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { arrearsOf, carryInOf, fmtMoney, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
-import { coveredDateRange, coveredPeriodText, cycleLabel, cycleMonths } from '../utils/cycle'
+import { coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths } from '../utils/cycle'
 import { appendPrintPage } from '../utils/print-root'
 
 const props = defineProps<{
@@ -182,15 +182,19 @@ const periodLabel = computed(() => {
   return m ? `${m[1]} 年 ${Number(m[2])} 月` : props.bill.period
 })
 
-// 缴费周期文案：季付账单覆盖 3 个月，写清覆盖区间便于对账
+// 缴费周期文案：季付账单覆盖 3 个月，写清覆盖区间便于对账。
+// 整单按周期出账的账单（2026-12-01 粉丝反馈）里水电也是整周期的量，
+// 单据上补一句「房租与水电按季一次收」，租客拿到单据不会以为是每月一结。
 const cycleText = computed(() => {
-  const months = cycleMonths(props.bill.pay_cycle)
+  const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end)
   const label = cycleLabel(props.bill.pay_cycle)
-  return months > 1 ? `${label}（${coveredPeriodText(props.bill.period, props.bill.pay_cycle)}，共 ${months} 个月）` : label
+  if (months <= 1) return label
+  const range = `${coveredPeriodText(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end)}，共 ${months} 个月`
+  return props.bill.cycle_billing ? `${label}整单（${range}，房租与水电一次收）` : `${label}（${range}）`
 })
 
 // 计租区间：账期覆盖的自然日（月付当月 1 号至月末，季付跨到第 3 个月月末）。
-const periodRange = computed(() => coveredDateRange(props.bill.period, props.bill.pay_cycle) || '—')
+const periodRange = computed(() => coveredDateRange(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end) || '—')
 
 const today = computed(() => new Date().toISOString().slice(0, 10))
 

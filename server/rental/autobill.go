@@ -13,7 +13,7 @@
 // 「可以设置，满足上面两者」）：
 //
 //   - payday  按租户自己的缴费日出账：某租户的缴费日当天，为他的下一期待收
-//             账期开单。各房缴费日不同也能各按各的节奏走，这是房东最常用的口径。
+//     账期开单。各房缴费日不同也能各按各的节奏走，这是房东最常用的口径。
 //   - monthly 每月固定一天统一出账：到设定的日子，给本次全部在租房间开当月账单。
 //   - off     关闭（默认）。升级后老用户行为完全不变，必须房东主动打开。
 //
@@ -46,8 +46,9 @@ func init() {
 	// 每天凌晨跑一次。放在 00:30 而不是 00:00：跨零点瞬间日志与结算任务
 	// （日终漏服、对账）都在跑，错开几分钟少一份争抢。
 	scheduler.Register(scheduler.Job{
-		Name:  "rental-auto-bill",
-		Daily: "00:30",
+		Name:       "rental-auto-bill",
+		Daily:      "00:30",
+		RunAtStart: true,
 		Run: func() {
 			if appDB != nil {
 				runAutoBill(appDB, time.Now())
@@ -73,7 +74,7 @@ func registerAutoBillConfigs() {
 		Type:    sysconfig.TypeInt,
 		Default: "1",
 		Group:   "autobill", Label: "统一出账日（每月几号）",
-		Description: "仅「每月固定一天统一出账」用到，1-28 号；选 29-31 时小月没有这一天，那些月份不会自动出账",
+		Description: "仅「每月固定一天统一出账」用到，支持 1-31 号；29-31 号在短月按当月最后一天执行，停机漏跑后启动或次日自动补跑同月账单",
 	})
 }
 
@@ -159,10 +160,34 @@ func autoBillByPayDay(db *gorm.DB, ledgerID uint, now time.Time) (int, int) {
 // 见 onBillSchedule），所以这里恒用当前月，季付/年付房的中间月就是只含水电
 // 的月账单。
 func autoBillMonthly(db *gorm.DB, ledgerID uint, day int, now time.Time) (int, int) {
-	if day < 1 || day > 28 || now.Day() != day {
+	if day < 1 || day > 31 {
 		return 0, 0
 	}
-	period := now.Format("2006-01")
+	created, skipped := 0, 0
+	// 当前月 + 上月：出账日停机/任务失败后，启动检查与次日任务都能补跑。
+	// generateBillForRoom 按房间与账期幂等，已有账单自动跳过。
+	for _, offset := range []int{0, -1} {
+		month := now.AddDate(0, offset, 0)
+		due := time.Date(month.Year(), month.Month(), autoBillDayInMonth(month.Year(), month.Month(), day), 0, 0, 0, 0, now.Location())
+		if now.Before(due) {
+			continue
+		}
+		c, s := autoBillMonthlyPeriod(db, ledgerID, month.Format("2006-01"))
+		created += c
+		skipped += s
+	}
+	return created, skipped
+}
+
+func autoBillDayInMonth(year int, month time.Month, day int) int {
+	last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	if day > last {
+		return last
+	}
+	return day
+}
+
+func autoBillMonthlyPeriod(db *gorm.DB, ledgerID uint, period string) (int, int) {
 	rooms, err := activeTenantRooms(db, ledgerID)
 	if err != nil {
 		logger.Error("rental: 自动出账（每月固定日）查询房间失败 ledger=%d: %v", ledgerID, err)
@@ -171,6 +196,9 @@ func autoBillMonthly(db *gorm.DB, ledgerID uint, day int, now time.Time) (int, i
 	created, skipped := 0, 0
 	err = db.Transaction(func(tx *gorm.DB) error {
 		for i := range rooms {
+			// 整单按缴费周期出账的房间（2026-12-01 粉丝反馈）：非周期月不出单。
+			// 必须在建账前判——generateBillForRoom 自己不判 onBillSchedule
+			// （手动开票保留自由度），漏这一处就会让季付房每月都被开一张空单。
 			if !onBillSchedule(tx, &rooms[i], period) {
 				skipped++
 				continue
@@ -188,7 +216,7 @@ func autoBillMonthly(db *gorm.DB, ledgerID uint, day int, now time.Time) (int, i
 		return nil
 	})
 	if err != nil {
-		logger.Error("rental: 自动出账（每月固定日）失败 ledger=%d: %v", ledgerID, err)
+		logger.Error("rental: 自动出账（每月固定日）失败 ledger=%d period=%s: %v", ledgerID, period, err)
 		return 0, 0
 	}
 	return created, skipped

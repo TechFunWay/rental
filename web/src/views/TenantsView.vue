@@ -310,6 +310,30 @@
               />
             </div>
           </div>
+          <!-- 整单按缴费周期出账（2026-12-01 粉丝反馈）：
+               季付租客的水电费与抄表通常也是一个季度一次，默认口径「每月一张
+               账单、水电按月收」会让他每月都被提醒一次。勾上这个开关后，该房
+               每个缴费周期只出一张单，房租与包月水费按周期月数计、水电读数按
+               整季累计，提醒也只在周期到期前出现。默认不勾，行为不变。 -->
+          <div class="rounded-xl border border-border bg-muted/40 px-2.5 py-2 sm:px-3 sm:py-2.5">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input
+                v-model="form.cycle_billing" type="checkbox"
+                class="mt-0.5 h-4 w-4 shrink-0 rounded border-border accent-brand-500"
+                :disabled="!cycleBillingApplicable"
+              />
+              <span class="min-w-0">
+                <span class="text-xs font-medium text-foreground">
+                  整单按缴费周期出账（{{ cycleBillingApplicable ? cycleLabel(formCycleResolved) : '需先选季付及以上周期' }}）
+                </span>
+                <span class="block text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                  {{ cycleBillingApplicable
+                    ? `勾选后这间房${billingIntervalText(formCycleResolved, true)}只出一张账单：房租与包月水费按 ${cycleMonths(formCycleResolved)} 个月计，水电抄表也${billingIntervalText(formCycleResolved, true)}一次，缴费提醒只在周期到期前出现。不勾选则每月一张账单、水电按月收。`
+                    : '缴费周期为月付时，整单按周期与每月一张等价；先把缴费周期选成季付 / 半年付 / 年付（或让全局默认是多月周期）才用得上。' }}
+                </span>
+              </span>
+            </label>
+          </div>
           <p class="text-[11px] text-muted-foreground">
             当前全局：{{ waterModeLabel(billingDefaults.waterMode) }} {{ formWaterGlobalAmount.toFixed(2) }} 元 · {{ cycleLabel(billingDefaults.payCycle) }} · {{ payDayText(billingDefaults.payDay) }} · 提前 {{ billingDefaults.remindDays }} 天提醒。
             {{ formWaterFollows
@@ -317,7 +341,7 @@
               : (formWaterMode === 'monthly'
                 ? '水费按每月固定金额计，不抄表；金额留空或 0 = 跟随全局默认'
                 : '水费按用量 × 单价计；单价留空或 0 = 跟随全局默认') }}
-            缴费周期决定固定费（租金/卫生费/管理费）多久收一次；水/电/燃气仍按月抄表出账。缴费日留空或 0 表示不提醒，1-28 号按日提醒。
+            缴费周期决定固定费（租金/卫生费/管理费）多久收一次；默认水/电/燃气仍按月抄表出账，勾上下面「整单按缴费周期出账」后水电也按周期一次收。缴费日留空或 0 表示不提醒，1-28 号按日提醒。
           </p>
         </div>
         <!-- 手机端两列换行排布，桌面端一行三列 -->
@@ -769,7 +793,7 @@ import {
   defaultBilling, fetchBillingDefaults, globalBillingText, payDayText,
   tenantBillingSummary, waterModeLabel, type BillingDefaults, type WaterMode,
 } from '../utils/billing'
-import { cycleLabel, payCycleOptions } from '../utils/cycle'
+import { billingIntervalText, cycleLabel, cycleMonths, normalizeCycle, payCycleOptions, type PayCycle } from '../utils/cycle'
 import { leaseEndDateStr } from '../utils/lease'
 
 const ledgerStore = useLedgerStore()
@@ -964,6 +988,14 @@ const formWaterGlobalAmount = computed(() => formWaterMode.value === 'monthly'
   ? billingDefaults.value.waterMonthlyFee
   : billingDefaults.value.waterMeterPrice)
 
+// 表单当前生效的缴费周期：租户显式选择则用它，'' 表示跟随全局默认。
+// 「整单按缴费周期出账」只在多月周期（季付/半年付/年付）下有意义——月付时
+// 它与「每月一张账单」完全等价，所以开关按这个生效值禁用/启用。
+const formCycleResolved = computed<PayCycle>(() =>
+  form.value.pay_cycle ? normalizeCycle(form.value.pay_cycle) : normalizeCycle(billingDefaults.value.payCycle))
+
+const cycleBillingApplicable = computed(() => cycleMonths(formCycleResolved.value) > 1)
+
 // 缴费日 / 提前提醒天数：-1 表示跟随全局默认，输入框留空展示
 const payDayInput = computed<string | number>({
   get: () => {
@@ -1006,7 +1038,7 @@ function openCreate() {
     // 空串/-1 = 跟随全局默认；金额按全局默认预填，切到显式方式时直接可用
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
-    pay_cycle: '', pay_day: -1, remind_days: -1,
+    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1,
     tags: [],
     notes: '',
   }
@@ -1194,7 +1226,7 @@ function convertToTenant(a: TenantApplication) {
     move_in_date: '', lease_end_date: '', deposit: 0,
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
-    pay_cycle: '', pay_day: -1, remind_days: -1,
+    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1,
     tags: [], notes: '',
   }
   formLeaseTerm.value = 0
@@ -1317,6 +1349,9 @@ async function save() {
       water_monthly_fee: mode === 'monthly' ? Number(form.value.water_monthly_fee) || 0 : 0,
       pay_day: Number(form.value.pay_day ?? -1),
       remind_days: Number(form.value.remind_days ?? -1),
+      // 整单按缴费周期出账：月付时与「每月一张」等价，一律按不勾存，
+      // 免得库里留下一个「开了但毫无效果」的开关让人误会。
+      cycle_billing: cycleBillingApplicable.value && !!form.value.cycle_billing,
       excluded_fees: excluded,
       // 租客自助登记转入：带上申请 id，服务端标记已入库并把身份证照片转进附件
       application_id: editing.value ? undefined : convertingId.value || undefined,

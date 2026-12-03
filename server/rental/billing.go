@@ -28,6 +28,10 @@ type billingConfig struct {
 	PayCycle    string  // monthly 月付 / quarterly 季付 / semiannual 半年付 / annual 年付
 	PayDay      int     // 1-28；0=不提醒
 	RemindDays  int     // 0-30
+	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：为 true 时账单
+	// 不再每月一张，而是每个缴费周期一张（季付每 3 个月一张），固定费与包月
+	// 水费按周期月数计、读数是一个周期的累计用量，提醒也只在周期到期前出现。
+	CycleBilling bool
 }
 
 // ---------------------------------------------------------------------------
@@ -350,12 +354,28 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 	}
 
 	return billingConfig{
-		WaterMode:   mode,
-		WaterAmount: amount,
-		PayCycle:    cycle,
-		PayDay:      clampPayDay(payDay),
-		RemindDays:  clampRemindDays(remind),
+		WaterMode:    mode,
+		WaterAmount:  amount,
+		PayCycle:     cycle,
+		PayDay:       clampPayDay(payDay),
+		RemindDays:   clampRemindDays(remind),
+		CycleBilling: roomCycleBilling(tenants),
 	}
+}
+
+// roomCycleBilling 房间是否按缴费周期整单出账：**任一在租租户开启即为开**。
+//
+// 为什么是「任一」而不是「第一个显式设置」：同一间房只有一张账单，两种出账
+// 节奏无法并存；只要住在这间房里的人里有按季付整单结算的，这张单就必须按
+// 周期开，否则会出现「他的水电被按月拆成三张单」的矛盾。默认关闭，未开启
+// 时恒为 false，与改造前完全一致。
+func roomCycleBilling(tenants []Tenant) bool {
+	for _, t := range tenants {
+		if t.CycleBilling {
+			return true
+		}
+	}
+	return false
 }
 
 // waterAmountForMode 指定计费方式下的水费金额：租户显式设置 → 全局默认。

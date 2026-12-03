@@ -45,7 +45,10 @@ PLATFORMS=(
 
 for PLATFORM in "${PLATFORMS[@]}"; do
   IFS="/" read -r GOOS GOARCH <<< "$PLATFORM"
-  OUTPUT_NAME="${PACKAGE_PREFIX}-v${VERSION}-${GOOS}-${GOARCH}"
+  # 产物文件名里的系统名：Go 的 GOOS 叫 darwin，但用户只认 macos，
+  # 产物一律写成 macos（2026-12-02 用户定调，全部应用统一）。
+  LABEL="${GOOS/darwin/macos}"
+  OUTPUT_NAME="${PACKAGE_PREFIX}-v${VERSION}-${LABEL}-${GOARCH}"
   BINARY_NAME="${APP_NAME}-${GOOS}-${GOARCH}"
 
   echo "Building ${OUTPUT_NAME}..."
@@ -104,6 +107,20 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   if [ "$GOOS" = "windows" ]; then
     cp server/${BINARY_NAME}.exe ${BUILD_DIR}/${OUTPUT_NAME}/rental.exe
     rm server/${BINARY_NAME}.exe
+    # Windows 用户不熟悉命令行：直接双击 rental.exe 既没有窗口也看不到日志，
+    # 很容易以为「程序没反应」；浏览器又因为找不到 www 报 404
+    # （2026-12-02 实测反馈）。包内直接带上启动脚本与中文说明。
+    if [ -d scripts/windows ]; then
+      cp scripts/windows/启动.bat scripts/windows/使用说明.txt "${BUILD_DIR}/${OUTPUT_NAME}/"
+      # bat 必须 CRLF，否则 Windows 下 rem 注释与换行会串行（生成时已是 CRLF，
+      # 这里再兜一次，防止有人用编辑器改成 LF 后重新打包）。
+      for f in start.bat; do
+        if [ -f "${BUILD_DIR}/${OUTPUT_NAME}/$f" ]; then
+          sed -i.bak 's/$/\r/' "${BUILD_DIR}/${OUTPUT_NAME}/$f" 2>/dev/null || true
+          rm -f "${BUILD_DIR}/${OUTPUT_NAME}/$f.bak"
+        fi
+      done
+    fi
   else
     cp server/${BINARY_NAME} ${BUILD_DIR}/${OUTPUT_NAME}/rental
     rm server/${BINARY_NAME}
@@ -113,7 +130,9 @@ for PLATFORM in "${PLATFORMS[@]}"; do
 
   cd "${ROOT_DIR}/${BUILD_DIR}"
   if [ "$GOOS" = "windows" ]; then
-    zip -r ${OUTPUT_NAME}.zip ${OUTPUT_NAME}
+    # 中文文件名（启动.bat / 使用说明.txt）必须带 UTF-8 标志位，否则 Windows
+    # 资源管理器解压出来是乱码；Info-ZIP 的 zip 不置这个标志，改用 Python。
+    python3 "${ROOT_DIR}/scripts/mkzip.py" . "${OUTPUT_NAME}"
   else
     COPYFILE_DISABLE=1 tar czf ${OUTPUT_NAME}.tar.gz ${OUTPUT_NAME}
   fi
@@ -135,5 +154,11 @@ if [ -d deploy ]; then
 fi
 
 find "${BUILD_DIR}" -name '.DS_Store' -delete
+
+# 目录说明：告诉用户每个文件是什么、哪个能装飞牛（2026-12-02 实测有用户
+# 把 docker-multiarch.oci.tar 当飞牛安装包导入，报「格式错误」）。
+if [ -f "${ROOT_DIR}/scripts/RELEASE-README.txt" ]; then
+  cp "${ROOT_DIR}/scripts/RELEASE-README.txt" "${BUILD_DIR}/"
+fi
 
 echo "All builds completed in ${BUILD_DIR}/"

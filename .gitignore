@@ -3,6 +3,7 @@ server/smallgo
 server/smallgo-*
 server/rental
 !server/rental/
+server/rental/server
 server/rental-*
 *.exe
 *.dll

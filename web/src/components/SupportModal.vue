@@ -139,6 +139,7 @@ function resetAmount() {
 }
 
 function openAmount() {
+  support.markPermanentSuppressed()
   resetAmount()
   support.errorText = ''
   amountDialog.value = true

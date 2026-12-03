@@ -106,6 +106,7 @@ var pendingWhitelist = []string{
 	// 管理员的审核队列走 /landlord-applications，不在白名单里，且挂在 admin 组。
 	"/api/rental/landlord-apply",
 	"/api/rental/portal/status",
+	"/api/rental/portal/binding-code",
 	"/api/health",
 }
 
