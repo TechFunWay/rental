@@ -101,6 +101,12 @@ export interface RoomBilling {
   water_monthly_fee: number
   /** 缴费周期：monthly 月付 / quarterly 季付 / semiannual 半年付 / annual 年付 */
   pay_cycle: PayCycle
+  /**
+   * 整单按缴费周期出账（2026-12-01 粉丝反馈）：为 true 时该房每个缴费周期
+   * 只出一张单（季付每 3 个月一张），房租与包月水费按周期月数计、水电读数
+   * 是一个周期的累计用量，提醒也只在周期到期前出现。默认 false。
+   */
+  cycle_billing: boolean
   /** 1-28 号；0 = 不提醒 */
   pay_day: number
   /** 提前提醒天数 0-30 */
@@ -162,6 +168,12 @@ export interface Tenant {
   water_monthly_fee: number
   /** '' = 跟随全局默认；否则为缴费周期（月付/季付/半年付/年付） */
   pay_cycle: '' | PayCycle
+  /**
+   * 整单按缴费周期出账（2026-12-01 粉丝反馈）：勾选后该房每个缴费周期只出一张
+   * 账单（季付每 3 个月一张），房租与包月水费按周期月数计、水电读数是一个周期
+   * 的累计用量，缴费提醒也只在周期到期前出现。默认不勾选，行为与改造前一致。
+   */
+  cycle_billing?: boolean
   /** 缴费日 1-28 号，0 = 不提醒，-1 = 跟随全局默认 */
   pay_day: number
   /** 提前提醒天数 0-30，-1 = 跟随全局默认 */
@@ -267,7 +279,14 @@ export interface Bill {
   gas_last: number
   gas_now: number
   /** 开票时快照的缴费周期（覆盖月数见 utils/cycle.ts 的 cycleMonths） */
+  coverage_start?: string
+  coverage_end?: string
   pay_cycle: PayCycle
+  /**
+   * 开票快照：这张单是否「整单按缴费周期」出的（2026-12-01 粉丝反馈）。
+   * 为 true 时包月水费按覆盖月数计，覆盖区间是一个完整缴费周期。
+   */
+  cycle_billing?: boolean
   /** 开票时快照的水费计费方式：meter 按吨（用量×单价）/ monthly 包月（固定金额） */
   water_mode: 'meter' | 'monthly'
   /** 开票时快照：不参与计费的项目 key（租户级勾选，被排除项目费用恒为 0） */
@@ -344,6 +363,8 @@ export interface PaymentDueItem {
   pay_cycle: PayCycle
   pay_day: number
   period: string
+  /** 该房是否整单按缴费周期出账：文案由「每月 X 号收」改成「每季/每半年/每年 X 号收」 */
+  cycle_billing?: boolean
   months: number
   due_date: string
   days_left: number // 负数 = 已逾期 N 天

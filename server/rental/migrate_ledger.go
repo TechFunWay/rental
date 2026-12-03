@@ -47,7 +47,7 @@ var legacyOrgIndexes = []string{
 // ledgerIndexes 是按台账维度的唯一索引：同一台账内仍然唯一，
 // 不同台账之间互不干扰（两个房东都可以有 A区/101）。索引名与模型标签一致。
 var ledgerIndexes = []string{
-	"CREATE UNIQUE INDEX IF NOT EXISTS idx_rental_room_ledger_location ON rooms(org_id, community, room_no)",
+	"CREATE UNIQUE INDEX IF NOT EXISTS idx_rental_room_ledger_location ON rooms(org_id, community, building, unit, room_no)",
 	"CREATE UNIQUE INDEX IF NOT EXISTS idx_rental_bill_ledger_period ON bills(org_id, room_id, period)",
 	"CREATE UNIQUE INDEX IF NOT EXISTS idx_meter_record_ledger_period ON meter_records(org_id, room_id, period)",
 	"CREATE UNIQUE INDEX IF NOT EXISTS idx_rental_fee_item_ledger_key ON fee_items(org_id, `key`)",

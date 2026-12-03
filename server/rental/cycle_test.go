@@ -368,6 +368,170 @@ func TestNextPaymentDue(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 整单按缴费周期出账（2026-12-01 粉丝反馈）
+//
+// 粉丝原话：「比如季付的租客，一般水电费也是季付，抄表也是一季度一次，目前这种
+// 情况，如果设置了缴费日，他还是按照每月提醒，有没有地方设置统一按季度提醒？」
+//
+// 口径：租户上开「整单按缴费周期出账」后，该房每个缴费周期只出一张单——
+// 房租与包月水费按 N 个月计，水/电/燃气读数是这一整个周期的累计用量，
+// 非周期月不出单也不提醒。默认关闭，存量行为不变。
+// ---------------------------------------------------------------------------
+
+// seedCycleTenant 建一间房 + 一名在租租户，并按需开启「整单按周期出账」。
+func (e *testEnv) seedCycleTenant(roomNo, name, cycle string, payDay, remindDays int, cycleBilling bool) *Room {
+	e.t.Helper()
+	room := e.seedPayRoom(roomNo, "", cycle, payDay, remindDays)
+	tenant := Tenant{UserID: 1, LedgerID: e.personalLedger, RoomID: room.ID, Name: name, Active: true,
+		PayCycle: cycle, PayDay: payDay, RemindDays: remindDays, CycleBilling: cycleBilling}
+	if err := e.db.Create(&tenant).Error; err != nil {
+		e.t.Fatalf("seed cycle tenant: %v", err)
+	}
+	return room
+}
+
+func TestCycleBillingDefaultsOff(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedPayRoom("D0", "月付房", payCycleQuarterly, 5, 3)
+	if got := env.billingOf(room).CycleBilling; got {
+		t.Fatalf("未开启时 CycleBilling = true，默认必须是 false（存量行为不变）")
+	}
+	// 未开启：每个月都出账（与改造前完全一致）。
+	for _, period := range []string{"2026-10", "2026-11", "2026-12"} {
+		if !onBillSchedule(env.db, room, period) {
+			t.Errorf("未开启整单周期时 %s 应出账", period)
+		}
+	}
+}
+
+func TestCycleBillingSchedule(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedCycleTenant("D1", "季付租客", payCycleQuarterly, 5, 3, true)
+	if got := env.billingOf(room).CycleBilling; !got {
+		t.Fatalf("开启后 CycleBilling 应为 true")
+	}
+	// 首账月（还没有含固定费的账单）→ 到期；之后每 3 个月一个锚点。
+	env.db.Create(&Bill{UserID: 1, LedgerID: room.LedgerID, RoomID: room.ID, Period: "2026-10",
+		RoomNo: "D1", PayCycle: payCycleQuarterly, Rent: 3000, TotalAmount: 3000, Status: billStatusUnpaid})
+	if !onBillSchedule(env.db, room, "2026-10") {
+		t.Errorf("2026-10 是锚点月，应出账")
+	}
+	for _, period := range []string{"2026-11", "2026-12"} {
+		if onBillSchedule(env.db, room, period) {
+			t.Errorf("%s 是周期内月份，整单按周期时不该出账", period)
+		}
+	}
+	if !onBillSchedule(env.db, room, "2027-01") {
+		t.Errorf("2027-01 距 2026-10 满 3 个月，应出账")
+	}
+}
+
+func TestCycleBillingMonthlyWaterScaled(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedCycleTenant("D2", "季付包月水", payCycleQuarterly, 5, 3, true)
+	// 包月水费 40 元/月、租金 1000 元/月。
+	env.db.Model(&Tenant{}).Where("room_id = ?", room.ID).
+		Updates(map[string]interface{}{"water_mode": waterModeMonthly, "water_monthly_fee": 40})
+	env.db.Model(&Room{}).Where("id = ?", room.ID).Update("default_rent", 1000)
+
+	bill := newBillFromRoom(env.db, room, "2026-10")
+	if !bill.CycleBilling {
+		t.Fatalf("整单按周期出账的账单应快照 CycleBilling = true")
+	}
+	// 租金 1000×3 = 3000，包月水 40×3 = 120（整单按周期时按月数放大）。
+	if !almostEqual(bill.Rent, 3000) {
+		t.Errorf("rent = %v, want 3000", bill.Rent)
+	}
+	if !almostEqual(bill.WaterFee, 120) {
+		t.Errorf("water_fee = %v, want 120（包月 40×3）", bill.WaterFee)
+	}
+	if !almostEqual(bill.TotalAmount, 3120) {
+		t.Errorf("total = %v, want 3120", bill.TotalAmount)
+	}
+
+	// 对照：没开这个开关的季付房，包月水费仍只收单月（改造前口径不变）。
+	plain := env.seedCycleTenant("D3", "季付不整单", payCycleQuarterly, 5, 3, false)
+	env.db.Model(&Tenant{}).Where("room_id = ?", plain.ID).
+		Updates(map[string]interface{}{"water_mode": waterModeMonthly, "water_monthly_fee": 40})
+	env.db.Model(&Room{}).Where("id = ?", plain.ID).Update("default_rent", 1000)
+	plainBill := newBillFromRoom(env.db, plain, "2026-10")
+	if !almostEqual(plainBill.WaterFee, 40) {
+		t.Errorf("未开启时 water_fee = %v, want 40（单月）", plainBill.WaterFee)
+	}
+	if !almostEqual(plainBill.TotalAmount, 3040) {
+		t.Errorf("未开启时 total = %v, want 3040", plainBill.TotalAmount)
+	}
+}
+
+// 抄表按周期：季付整单房的读数从上一次周期账单衔接，用量是整季累计。
+func TestCycleBillingMeterReadingsSpanCycle(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedCycleTenant("D4", "季付抄表", payCycleQuarterly, 5, 3, true)
+	// 上一张周期账单（10 月）本月读数 = 100 吨 / 500 度。
+	env.db.Create(&Bill{UserID: 1, LedgerID: room.LedgerID, RoomID: room.ID, Period: "2026-10",
+		RoomNo: "D4", PayCycle: payCycleQuarterly, CycleBilling: true,
+		WaterNow: 100, ElecNow: 500, Rent: 3000, TotalAmount: 3000, Status: billStatusPaid})
+	// 下一张周期账单（2027-01）的上月读数必须接着 10 月，而不是 12 月的空账。
+	bill := newBillFromRoom(env.db, room, "2027-01")
+	if !almostEqual(bill.WaterLast, 100) {
+		t.Errorf("water_last = %v, want 100（接上一张周期账单）", bill.WaterLast)
+	}
+	if !almostEqual(bill.ElecLast, 500) {
+		t.Errorf("elec_last = %v, want 500", bill.ElecLast)
+	}
+}
+
+// 提醒：整单按周期的季付房在周期内月份不产生缴费提醒，只在锚点月附近出现。
+func TestCycleBillingReminderOnlyOnAnchor(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedCycleTenant("D5", "季付提醒", payCycleQuarterly, 5, 3, true)
+	env.db.Create(&Bill{UserID: 1, LedgerID: room.LedgerID, RoomID: room.ID, Period: "2026-10",
+		RoomNo: "D5", PayCycle: payCycleQuarterly, CycleBilling: true,
+		Rent: 3000, TotalAmount: 3000, Status: billStatusPaid})
+
+	// 11 月：下一期是 2027-01-05，还有 60 多天 → 窗口外，不出现在提醒里。
+	mid := time.Date(2026, 11, 10, 0, 0, 0, 0, time.Local)
+	if got := computePaymentDue(env.db, mid); len(got) != 0 {
+		t.Errorf("周期内月份不该有提醒，got %+v", got)
+	}
+	// 1 月初：进入提醒窗口，且提示的是「整单按周期」。
+	near := time.Date(2027, 1, 3, 0, 0, 0, 0, time.Local)
+	got := computePaymentDue(env.db, near)
+	if len(got) != 1 || got[0].Period != "2027-01" {
+		t.Fatalf("锚点月应有 1 条提醒，got %+v", got)
+	}
+	if !got[0].CycleBilling {
+		t.Errorf("提醒项应带 cycle_billing=true，供前端改写文案")
+	}
+}
+
+// 自动出账（每月固定一天）不能给整单按周期的房间每月开单。
+func TestCycleBillingMonthlyAutoBillSkipsOffCycle(t *testing.T) {
+	env := setupEnv(t)
+	room := env.seedCycleTenant("D6", "季付自动", payCycleQuarterly, 5, 3, true)
+	env.db.Create(&Bill{UserID: 1, LedgerID: room.LedgerID, RoomID: room.ID, Period: "2026-10",
+		RoomNo: "D6", PayCycle: payCycleQuarterly, CycleBilling: true,
+		Rent: 3000, TotalAmount: 3000, Status: billStatusUnpaid})
+
+	// 2026-11 是周期内月份：整单按周期时不出账。
+	created, _ := autoBillMonthlyPeriod(env.db, room.LedgerID, "2026-11")
+	if created != 0 {
+		t.Errorf("周期内月份不该自动出账，created = %d", created)
+	}
+	var count int64
+	env.db.Model(&Bill{}).Where("room_id = ? AND period = ?", room.ID, "2026-11").Count(&count)
+	if count != 0 {
+		t.Errorf("周期内月份不该有账单，实际 %d 张", count)
+	}
+
+	// 2027-01 是锚点月：正常出账。
+	created, _ = autoBillMonthlyPeriod(env.db, room.LedgerID, "2027-01")
+	if created != 1 {
+		t.Errorf("锚点月应自动出账 1 张，created = %d", created)
+	}
+}
+
 func TestComputePaymentDueWindow(t *testing.T) {
 	env := setupEnv(t)
 	today := time.Date(2026, 10, 3, 0, 0, 0, 0, time.Local)

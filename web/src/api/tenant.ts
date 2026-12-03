@@ -143,7 +143,6 @@ export interface TenantAccount {
   bound: boolean
   user_id: number
   username: string
-  phone: string
   account_status: number
 }
 
@@ -157,6 +156,10 @@ export interface TenantAccountCandidate {
 // ---------- 租户侧：门户 ----------
 
 /** 门户状态：未关联时前端据此渲染「等待房东关联」页。 */
+export function createPortalBindingCode() {
+  return request.post('/api/rental/portal/binding-code')
+}
+
 export function getPortalStatus() {
   return request.get('/api/rental/portal/status')
 }
@@ -275,16 +278,16 @@ export function getTenantAccount(tenantId: number) {
   return request.get(`/api/rental/tenants/${tenantId}/account`, { params: withLedger({}) })
 }
 
-/** 候选账号：role=tenant 且未被任何档案绑定；关键字至少 2 字（账号枚举防护）。 */
-export function searchTenantAccountCandidates(keyword: string) {
-  return request.get('/api/rental/tenant-accounts/candidates', {
-    params: withLedger({ keyword }),
+/** 候选账号：纯租户按用户名搜索；普通用户必须携带本人生成的一次性授权码。 */
+export function searchTenantAccountCandidates(keyword: string, code = '') {
+  return request.post('/api/rental/tenant-accounts/candidates', { keyword, code }, {
+    params: withLedger({}),
   })
 }
 
 /** 关联登录账号（关联即审核通过，账号可进门户）。 */
-export function bindTenantAccount(tenantId: number, userId: number) {
-  return request.post(`/api/rental/tenants/${tenantId}/account`, { user_id: userId }, {
+export function bindTenantAccount(tenantId: number, userId: number, code = '') {
+  return request.post(`/api/rental/tenants/${tenantId}/account`, { user_id: userId, code }, {
     params: withLedger({}),
   })
 }

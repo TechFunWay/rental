@@ -2,11 +2,11 @@
   <div class="space-y-2.5">
     <div v-if="part !== 'extra'" class="grid grid-cols-2 gap-2">
       <label class="block">
-        <span class="text-[11px] text-white/50">姓名 / 称谓 <span class="text-rose-300">*</span></span>
+        <span class="text-[11px] text-muted-foreground">姓名 / 称谓 <span class="text-rose-600 dark:text-rose-300">*</span></span>
         <input v-model="form.name" class="input-field !py-2 mt-1 text-sm" placeholder="如 陈房东" />
       </label>
       <label class="block">
-        <span class="text-[11px] text-white/50">联系电话 <span class="text-rose-300">*</span></span>
+        <span class="text-[11px] text-muted-foreground">联系电话 <span class="text-rose-600 dark:text-rose-300">*</span></span>
         <input v-model="form.phone" class="input-field !py-2 mt-1 text-sm" inputmode="tel" placeholder="便于平台核实" />
       </label>
     </div>
@@ -14,16 +14,16 @@
     <template v-if="part !== 'basic'">
       <div class="grid grid-cols-2 gap-2">
         <label class="block">
-          <span class="text-[11px] text-white/50">微信号</span>
+          <span class="text-[11px] text-muted-foreground">微信号</span>
           <input v-model="form.wechat" class="input-field !py-2 mt-1 text-sm" placeholder="选填" />
         </label>
         <label class="block">
-          <span class="text-[11px] text-white/50">所在地区</span>
+          <span class="text-[11px] text-muted-foreground">所在地区</span>
           <input v-model="form.region" class="input-field !py-2 mt-1 text-sm" placeholder="如 浙江杭州" />
         </label>
       </div>
       <div>
-        <span class="text-[11px] text-white/50">房源规模</span>
+        <span class="text-[11px] text-muted-foreground">房源规模</span>
         <div class="flex flex-wrap gap-1.5 mt-1">
           <button
             v-for="opt in ROOM_SCALE_OPTIONS"
@@ -31,14 +31,14 @@
             type="button"
             class="px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors"
             :class="form.room_scale === opt
-              ? 'bg-brand-500/20 border-brand-400/50 text-brand-200'
-              : 'bg-white/[0.04] border-white/10 text-white/60 hover:bg-white/[0.08]'"
+              ? 'bg-brand-500/15 border-brand-500/40 text-brand-700 dark:text-brand-200'
+              : 'bg-surface border-border text-muted-foreground hover:bg-muted/60'"
             @click="form.room_scale = form.room_scale === opt ? '' : opt"
           >{{ opt }}</button>
         </div>
       </div>
       <label class="block">
-        <span class="text-[11px] text-white/50">申请说明</span>
+        <span class="text-[11px] text-muted-foreground">申请说明</span>
         <input v-model="form.intro" class="input-field !py-2 mt-1 text-sm" placeholder="选填，如 自有几套房 / 代管亲友房源" />
       </label>
     </template>

@@ -2,9 +2,9 @@
   <Modal :model-value="modelValue" title="关联登录账号" @update:model-value="emit('update:modelValue', $event)">
     <div class="space-y-3.5">
       <div class="rounded-xl border border-brand-500/30 bg-brand-500/[0.06] px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">
-        租客自己注册账号（注册时选「我是租客」）后，在这里把他关联到
+        租客自己注册账号后，在这里把他关联到
         <span class="font-semibold text-foreground">{{ tenant?.name || '该租户' }}</span>
-        的档案上。<span class="text-foreground font-medium">关联即审核通过</span>，租客随后就能看到自己的登记信息、账单与合同。
+        的档案上。普通账号需先由本人生成一次性授权码；纯租户账号<span class="text-foreground font-medium">关联即审核通过</span>，随后就能看到自己的登记信息、账单与合同。
       </div>
 
       <div v-if="loading" class="py-6 text-center text-sm text-muted-foreground">加载中…</div>
@@ -17,7 +17,7 @@
             <span class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">已关联</span>
           </div>
           <div class="text-sm font-semibold text-foreground truncate">{{ account.username }}</div>
-          <div v-if="account.phone" class="text-[11px] text-muted-foreground">注册手机号 {{ account.phone }}</div>
+
           <p class="text-[11px] leading-5 text-muted-foreground pt-1">
             解除关联后该账号会回到「等待房东关联」状态（账号不删除），可再关联到别的租户。
           </p>
@@ -27,6 +27,7 @@
         <template v-else>
           <div>
             <label class="block text-xs font-semibold text-muted-foreground mb-1.5">搜索租客账号（用户名至少 2 个字）</label>
+            <input v-model="authCode" class="input-field mb-2" placeholder="普通账号请填对方生成的一次性授权码" />
             <div class="flex items-center gap-2">
               <input
                 v-model="keyword"
@@ -41,7 +42,7 @@
           </div>
 
           <div v-if="searched && candidates.length === 0" class="rounded-xl border border-border px-3 py-4 text-center text-xs text-muted-foreground">
-            没有找到可关联的租客账号。请确认租客已经在注册页选「我是租客」注册过，
+            没有找到可关联的租客账号。请确认租客已经注册过，普通账号已生成有效授权码，
             且还没有被关联到别的租户。
           </div>
 
@@ -126,6 +127,7 @@ const account = ref<TenantAccount | null>(null)
 const candidates = ref<TenantAccountCandidate[]>([])
 const keyword = ref('')
 const selectedId = ref<number | null>(null)
+const authCode = ref('')
 
 watch(() => props.modelValue, (open) => {
   if (!open) return
@@ -162,7 +164,7 @@ async function search() {
   }
   searching.value = true
   try {
-    const res = await searchTenantAccountCandidates(q)
+    const res = await searchTenantAccountCandidates(q, authCode.value.trim())
     if (res.data?.code === 0) {
       candidates.value = Array.isArray(res.data.data) ? res.data.data : []
     } else {
@@ -180,7 +182,7 @@ async function bind() {
   if (!props.tenant || !selectedId.value) return
   busy.value = true
   try {
-    const res = await bindTenantAccount(props.tenant.id, selectedId.value)
+    const res = await bindTenantAccount(props.tenant.id, selectedId.value, authCode.value.trim())
     if (res.data?.code === 0) {
       toast('已关联，租客现在可以查看自己的资料与账单了')
       emit('changed')

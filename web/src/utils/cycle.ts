@@ -63,17 +63,21 @@ export function monthsBetween(a: string, b: string): number {
 }
 
 /** 多月账单的覆盖区间文案：月付 "2026-09"，季付 "2026-09 ~ 2026-11" */
-export function coveredPeriodText(period: string, cycle: PayCycle | string | undefined | null): string {
-  const months = cycleMonths(cycle)
+export function coveredMonths(period: string, cycle: PayCycle | string | undefined | null, coverageEnd?: string | null): number {
+  return coverageEnd ? Math.max(1, monthsBetween(period, coverageEnd) + 1) : cycleMonths(cycle)
+}
+
+export function coveredPeriodText(period: string, cycle: PayCycle | string | undefined | null, coverageEnd?: string | null): string {
+  const months = coverageEnd ? Math.max(1, monthsBetween(period, coverageEnd) + 1) : cycleMonths(cycle)
   if (months <= 1) return period
   return `${period} ~ ${addMonths(period, months - 1)}`
 }
 
 /** 账期覆盖的自然日区间：月付 "2026-11-01 至 2026-11-30"，季付跨到第 3 个月月末 */
-export function coveredDateRange(period: string, cycle: PayCycle | string | undefined | null): string {
+export function coveredDateRange(period: string, cycle: PayCycle | string | undefined | null, coverageEnd?: string | null): string {
   if (!/^\d{4}-\d{2}$/.test(period)) return ''
   const months = cycleMonths(cycle)
-  const lastPeriod = addMonths(period, months - 1)
+  const lastPeriod = coverageEnd || addMonths(period, months - 1)
   const [y, m] = lastPeriod.split('-').map(Number)
   if (!y || !m) return ''
   // Date(y, m, 0) 取上个月最后一天：m 是 1 基月份，传 m 即「下个月第 0 天」。
@@ -84,12 +88,31 @@ export function coveredDateRange(period: string, cycle: PayCycle | string | unde
 /**
  * 某房该月是否应出账。
  *
- * 收费项目周期化后账单**按月**出：水/电/燃气与包月水费恒按月，房租等固定费
- * 只在到期月计入。因此这里恒为 true，与后端 onBillSchedule 保持同一口径——
- * 抄表开票名单不再按缴费周期过滤房间（年付房同样要每月抄水电）。
+ * 默认（未开启整单按周期）：收费项目周期化后账单**按月**出——水/电/燃气与
+ * 包月水费恒按月，房租等固定费只在到期月计入。因此这里恒为 true，与后端
+ * onBillSchedule 保持同一口径，抄表开票名单不按缴费周期过滤房间（年付房
+ * 同样要每月抄水电）。
+ *
+ * 开启「整单按缴费周期出账」后（2026-12-01 粉丝反馈）：该房每个缴费周期只出
+ * 一张单，非锚点月不出账、也不提醒。前端只做**展示与提示**，真正的出账判定在
+ * 服务端 onBillSchedule（那里用最近一张含固定费账单的账期判锚点，比这里精确）。
  */
-export function onBillSchedule(_payCycle?: PayCycle | string | null, _period?: string, _lastBillPeriod?: string | null): boolean {
+export function onBillSchedule(_payCycle?: PayCycle | string | null, _period?: string, _lastBillPeriod?: string | null, _cycleBilling?: boolean): boolean {
   return true
+}
+
+/**
+ * 「多久收一次」的中文文案：整单按周期时是「每季 / 每半年 / 每年」，
+ * 默认月账单是「每月」。提醒卡与租户摘要共用，避免两处口径不一致。
+ */
+export function billingIntervalText(cycle: PayCycle | string | undefined | null, cycleBilling?: boolean): string {
+  if (!cycleBilling) return '每月'
+  switch (normalizeCycle(cycle)) {
+    case 'quarterly': return '每季'
+    case 'semiannual': return '每半年'
+    case 'annual': return '每年'
+    default: return '每月'
+  }
 }
 
 /** 账单类型名：月账单 / 季账单 / 半年账单 / 年账单 */

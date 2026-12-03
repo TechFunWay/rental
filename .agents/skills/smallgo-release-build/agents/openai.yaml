@@ -1,0 +1,4 @@
+interface:
+  display_name: "SmallGo 发布构建"
+  short_description: "验证 SmallGo 版本迁移并构建多平台发布产物"
+  default_prompt: "使用 $smallgo-release-build 准备并验证 SmallGo 的新版本发布。"

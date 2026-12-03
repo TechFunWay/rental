@@ -225,6 +225,16 @@ func Start() {
 	logger.Info("  Data Dir:    %s", cfg.DataDir)
 	logger.Info("  Database:    %s", cfg.DBPath)
 	logger.Info("  Web Dir:     %s", cfg.WebDir)
+	// 前端目录不可用时**必须喊出来**：用户看到的是浏览器里一句
+	// "404 page not found"，完全联想不到是静态目录没找对
+	// （2026-12-02 Windows 用户实测反馈）。日志与终端各说一遍。
+	if !config.WebDirReady(cfg.WebDir) {
+		msg := fmt.Sprintf("前端静态目录不可用：%s 下没有 index.html / assets。"+
+			"浏览器访问只会得到 404。请把发行包里的 www 目录（或 -web-dir 指向的目录）"+
+			"放在本程序同一级后重启。", cfg.WebDir)
+		logger.Warn("%s", msg)
+		fmt.Fprintln(os.Stderr, "[警告] "+msg)
+	}
 	logger.Info("  Upload Dir:  %s", cfg.UploadDir)
 	if cfg.FnOSApp {
 		logger.Info("  Gateway:     %s", cfg.GatewayPrefix)

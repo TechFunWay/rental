@@ -1,0 +1,4 @@
+interface:
+  display_name: "SmallGo 功能开发"
+  short_description: "实现、接线并验证 SmallGo 后端、前端与数据变更"
+  default_prompt: "使用 $smallgo-develop-feature 在 SmallGo 中实现一个完整且经过验证的新功能。"

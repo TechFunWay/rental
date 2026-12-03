@@ -155,16 +155,44 @@ func lastBillPeriod(db *gorm.DB, room *Room) (string, Bill, bool) {
 
 // onBillSchedule 判断房间在 period 这个月是否应出账。
 //
-// 恒为 true：**账单每月出**。收费项目按各自周期到期后，读数类（水/电/燃气）
-// 与包月水费每月都要收，因此只要房间在租，每个月都可能有一张账单。多月周期
-// 房（季付/半年付/年付）的非锚点月是"月账单"——只含水电等按月项目；锚点月是
-// "周期账单"——固定费一次收 N 个月（N = cycleMonths）。固定费项目自身的到期
-// 判断见 fixedItemDue，这里不再按整单过滤，否则年付房的每月水电就抄不了。
+// **默认恒为 true（账单每月出）**：收费项目按各自周期到期后，读数类（水/电/
+// 燃气）与包月水费每月都要收，因此只要房间在租，每个月都可能有一张账单。
+// 多月周期房（季付/半年付/年付）的非锚点月是"月账单"——只含水电等按月项目；
+// 锚点月是"周期账单"——固定费一次收 N 个月（N = cycleMonths）。固定费项目
+// 自身的到期判断见 fixedItemDue，这里不再按整单过滤，否则年付房的每月水电
+// 就抄不了。
+//
+// **例外：整单按周期出账（cfg.CycleBilling）**。2026-12-01 粉丝反馈：季付
+// 租客的水电费与抄表本来也是按季度的，每月给他开一张只含水电的单既不合约定、
+// 也每月弹一次提醒。开启这个开关后，该房的账单改成「每个缴费周期一张」：
+// 非锚点月整单不出（不出账也不提醒），锚点月一张单里房租与水电都按 N 个月算。
+// 判定用与固定费同一套锚点规则（fixedItemDue），保证「哪个月出周期账单」与
+// 「哪个月收房租」永远一致，不会出现两张单都收或都不收。
 //
 // 历史提醒：曾经有过按整单周期判断出账的 onBillScheduleLegacy（季付房非账单月
-// 整单跳过），收费项目周期化后它已无用且最容易在改周期时漏改，已删除。
+// 整单跳过），收费项目周期化后它已无用且最容易在改周期时漏改，已删除；本次
+// 是按**租户显式开启**重新引入，默认关闭，存量用户行为不变。
 func onBillSchedule(db *gorm.DB, room *Room, period string) bool {
-	return true
+	// 快路径：绝大多数房间没开这个开关，一次廉价的 COUNT 就返回，
+	// 不必为「一键生成」的每一间房都跑一遍完整计费解析（那是 5~6 条查询）。
+	if !roomCycleBillingOn(db, room) {
+		return true
+	}
+	// 整单按周期：只有固定费到期的那几个月才出单（月付房恒 true）。
+	return fixedItemDue(db, room, period)
+}
+
+// roomCycleBillingOn 该房是否有在租租户开启了「整单按缴费周期出账」。
+// 台账过滤与 effectiveRoomBilling 同口径：跨台账的孤儿租户不能让别台账的房间
+// 变成按周期出账。
+func roomCycleBillingOn(db *gorm.DB, room *Room) bool {
+	var n int64
+	q := db.Model(&Tenant{}).
+		Where("room_id = ? AND active = ? AND cycle_billing = ?", room.ID, true, true)
+	if ledgerColumnReady(db, "tenants") {
+		q = q.Where("org_id = ?", room.LedgerID)
+	}
+	return q.Count(&n).Error == nil && n > 0
 }
 
 // PaymentDueItem 缴费提醒的一行:仪表盘「缴费提醒」卡片与每日推送共用。
@@ -181,6 +209,9 @@ type PaymentDueItem struct {
 	DaysLeft       int     `json:"days_left"`       // 距缴费日天数,负数=已过期
 	ExpectedAmount float64 `json:"expected_amount"` // 预计应缴(固定费用×月数,水电按抄表另计)
 	BillID         uint    `json:"bill_id"`         // 该账期已有账单 id,0=未开票
+	// CycleBilling 该房是否「整单按缴费周期出账」：前端据此把「每月 X 号收」
+	// 改写成「每季/每半年/每年 X 号收」，避免文案与实际节奏对不上。
+	CycleBilling bool `json:"cycle_billing"`
 }
 
 // nextPaymentDue 计算房间下一次该收租的账期与缴费日;未启用提醒(生效缴费日
@@ -248,16 +279,17 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 	dueDate := time.Date(due.Year(), due.Month(), cfg.PayDay, 0, 0, 0, 0, time.Local)
 
 	item := &PaymentDueItem{
-		RoomID:     room.ID,
-		RoomNo:     room.RoomNo,
-		Community:  room.Community,
-		TenantName: activeTenantNames(db, room.ID, room.LedgerID),
-		PayCycle:   cfg.PayCycle,
-		PayDay:     cfg.PayDay,
-		Period:     period,
-		Months:     months,
-		DueDate:    dueDate.Format("2006-01-02"),
-		DaysLeft:   int(dueDate.Sub(today).Hours() / 24),
+		RoomID:       room.ID,
+		RoomNo:       room.RoomNo,
+		Community:    room.Community,
+		TenantName:   activeTenantNames(db, room.ID, room.LedgerID),
+		PayCycle:     cfg.PayCycle,
+		PayDay:       cfg.PayDay,
+		Period:       period,
+		Months:       months,
+		DueDate:      dueDate.Format("2006-01-02"),
+		DaysLeft:     int(dueDate.Sub(today).Hours() / 24),
+		CycleBilling: cfg.CycleBilling,
 	}
 	item.ExpectedAmount = expectedBillAmount(room, cfg)
 	var existing Bill
@@ -279,7 +311,13 @@ func expectedBillAmount(room *Room, cfg billingConfig) float64 {
 	months := float64(cycleMonths(cfg.PayCycle))
 	amount := (room.DefaultRent + room.DefaultSanitationFee + room.DefaultManagementFee) * months
 	if cfg.WaterMode == waterModeMonthly {
-		amount += cfg.WaterAmount
+		// 整单按周期出账时包月水费也按周期月数计（与 Bill.waterFee 同口径）；
+		// 默认的月账单仍是单月金额。
+		if cfg.CycleBilling {
+			amount += cfg.WaterAmount * months
+		} else {
+			amount += cfg.WaterAmount
+		}
 	}
 	return round2(amount)
 }

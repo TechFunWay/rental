@@ -231,3 +231,13 @@ func TestValidateAcceptsValidValues(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoBillDayValidation(t *testing.T) {
+	def := ConfigDef{Key: "rental_autobill_day", Type: TypeInt}
+	for _, valid := range []string{"1", "29", "31"} {
+		if err := Validate(def, valid); err != nil { t.Fatalf("valid day %s rejected: %v", valid, err) }
+	}
+	for _, invalid := range []string{"0", "32", "abc"} {
+		if err := Validate(def, invalid); err == nil { t.Fatalf("invalid day %s accepted", invalid) }
+	}
+}

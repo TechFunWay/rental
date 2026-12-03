@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="modelValue" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center" @click.self="handleCancel">
-        <div class="absolute inset-0 bg-black bg-opacity-50"></div>
+      <div v-if="modelValue" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+        <div class="absolute inset-0 bg-black bg-opacity-50" @click.self="handleCancel"></div>
         <!-- 手机端贴底滑出（bottom sheet），桌面端居中卡片 -->
-        <div class="modal-panel relative bg-surface text-foreground rounded-t-2xl sm:rounded-2xl shadow-xl p-6 w-full max-w-sm sm:mx-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-6">
+        <div class="modal-panel dialog-panel relative rounded-t-2xl sm:rounded-2xl p-6 w-full max-w-sm sm:mx-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-6">
           <div class="flex items-start justify-between gap-3 mb-2">
             <h3 class="text-lg font-bold text-foreground">{{ title }}</h3>
             <button

@@ -14,17 +14,328 @@
 
 如果这个项目对你有帮助，欢迎[支持作者](#支持作者)。
 
-## 下载与安装
+## 安装与使用（零基础照着做）
 
-| 渠道 | 获取方式 |
+### 0. 先搞懂一件事：它是网页服务
+
+**这个程序没有桌面窗口，也不是双击就弹界面的软件。** 它启动后会在你的电脑上开一个「网站」，
+你用**浏览器**访问就能用。
+
+- 启动时弹出的**黑色命令行窗口就是服务本身**，用的时候别关它——关掉窗口，网站就停了。
+- 双击 `rental.exe` 之所以「没反应」，是因为它是**后台服务**，不带界面；
+  请用下面 Windows 一节的 `启动.bat`，或手动在命令行里启动。
+- 第一次打开要**注册**，第一个注册的账号自动成为管理员。
+
+### 1. 选一种安装方式
+
+| 你的情况 | 用哪个方式 | 一句话理由 |
+|---|---|---|
+| 有一台飞牛 NAS | [飞牛 fnOS](#6-方式五飞牛-fnos应用中心安装包) | 点几下装好，开机自启，手机随时访问 |
+| 有 Docker（群晖/威联通/服务器/自己电脑） | [Docker](#5-方式四docker推荐-nas--服务器) | 一条命令，升级方便，数据不丢 |
+| Windows 电脑，不想装任何东西 | [Windows](#2-方式一windows) | 解压即用 |
+| Mac 电脑 | [macOS](#3-方式二macos) | 解压即用 |
+| Linux 服务器 | [Linux](#4-方式三linux) | 解压即用，可配开机自启 |
+
+下载渠道（五种方式都用这里的包）：
+
+| 渠道 | 地址 |
 |---|---|
-| GitHub Releases | <https://github.com/TechFunWay/rental/releases> —— 各平台压缩包、飞牛 `fpk` 安装包与 `docker-compose.yml` |
+| GitHub Releases（推荐） | <https://github.com/TechFunWay/rental/releases> —— 各平台压缩包、飞牛 `.fpk`、`docker-compose.yml` |
 | Gitee 发行版 | <https://gitee.com/TechFunWay/rental/releases> —— 国内镜像，产物与 GitHub 一致 |
 | Docker 镜像 | `docker pull techfunways/rental:latest`（amd64 / arm64 多平台） |
-| 飞牛 fnOS | 在飞牛应用中心手动安装 Releases 里的 `.fpk` 安装包（amd64 / arm64） |
 | 官网介绍页 | <https://techfunway.wycto.cn/fnapp/rental> |
 
-> 默认端口 `8910`；数据默认是挂载目录下的 SQLite 单文件，备份即拷贝，恢复支持上传本地备份文件。
+**文件名怎么读**：`techfunway-rental-v0.7.9-windows-amd64.zip`
+
+- `windows` / `macos` / `linux` = 系统（`macos` 就是 macOS）
+- `amd64` = Intel/AMD 的 64 位（绝大多数电脑）；`arm64` = ARM 64 位（Apple 芯片、部分 NAS）
+- `.zip` 是 Windows 包，`.tar.gz` 是 macOS / Linux 包，`.fpk` 是飞牛安装包
+
+> Releases 里还有一个 `techfunway-rental-v0.7.9-docker-multiarch.oci.tar`：**它不是给你直接运行的程序，
+> 也不能装进飞牛**（往飞牛应用中心导入会提示「格式错误」），而是打包好、含 amd64 + arm64 两个架构的
+> Docker 镜像归档，供「没有网络」或「内网镜像仓库」的场景用 `docker load` 导入后再 `docker compose up`。
+> 普通用户请忽略它，直接用 Docker 一节的镜像或 compose。
+> （老版本文件名里没有 `docker-` 前缀，内容一样。）
+
+### 2. 方式一：Windows
+
+> **系统要求：Windows 10 / 11，64 位（x64）。**
+> 本项目使用的 Go 自 1.21 起已不再支持 Windows 7 / 8 / 8.1——在这些老系统上程序无法启动
+> （会报 `bcryptprimitives.dll not found` 或直接闪退）。**Win7 用户请改用 Docker 方式**，
+> 或升级到 Windows 10 及以上。
+
+1. **下载** `techfunway-rental-v<版本>-windows-amd64.zip`。
+2. **解压**：右键压缩包 → 解压到当前文件夹。
+   **不要在压缩包里直接双击运行**，必须先解压。
+   解压后目录里应该有这几样，**`rental.exe` 和 `www` 文件夹两个都不能少、不能分开**：
+
+   ```
+   techfunway-rental-v0.7.9-windows-amd64\
+   ├── rental.exe          ← 后端服务（含接口）
+   ├── www\                ← 前端页面，缺了浏览器只会显示 404
+   ├── 启动.bat            ← 双击它就能启动（推荐）
+   └── 使用说明.txt        ← 遇到问题先看这个
+   ```
+
+3. **启动（推荐）**：**双击 `启动.bat`**。它会自动打开浏览器，并在黑色窗口里显示服务日志。
+   窗口里出现这样一段就是启动成功了：
+
+   ```
+   rental 0.7.8
+   Web Dir:     ./www
+   Access URL:  http://localhost:8910
+   ```
+
+   > 如果你的包是旧版本、里面没有 `启动.bat`，自己在解压目录里新建一个：右键 → 新建 → 文本文档 →
+   > 粘贴下面内容 → 保存 → 把文件名连同扩展名改成 `启动.bat`：
+   >
+   > ```bat
+   > @echo off
+   > cd /d "%~dp0"
+   > start "" http://localhost:8910
+   > rental.exe -data-dir .\data
+   > pause
+   > ```
+   >
+   > 四行的意思：`cd /d "%~dp0"` 切到脚本所在目录；`start` 打开浏览器；
+   > 第三行启动服务；`pause` 让窗口在出错时不闪退，方便看报错。
+
+4. **或者手动启动**：在解压出来的目录里，点地址栏输入 `cmd` 回车（在该目录打开命令行），然后输入：
+
+   ```bat
+   rental.exe -port 8910 -data-dir .\data
+   ```
+
+   > 注意写 `rental.exe`，**不要写 `./rental.exe`**——`./` 是 Linux / macOS 的写法，Windows 命令行不认，
+   > 会提示「不是内部或外部命令」。
+
+5. **打开使用**：浏览器地址栏输入 <http://localhost:8910>，先点「立即注册」建管理员账号。
+6. **关闭服务**：在那个黑色窗口按 `Ctrl + C`，或直接关掉窗口。
+7. **让手机也能访问**：见下面[常见问题](#9-常见问题)里的「手机怎么访问」。
+
+### 3. 方式二：macOS
+
+1. **先看芯片**：苹果菜单 → 关于本机 → 「芯片」一栏。
+   `Apple M1 / M2 / M3 / M4` 下载 `macos-arm64`；`Intel` 下载 `macos-amd64`。
+2. **解压**：双击 `.tar.gz` 即自动解压出同名文件夹。
+3. **第一次运行会被系统拦住**（应用未签名，属正常现象）：右键点 `rental` 文件 → 打开 → 再点「打开」。
+   或用终端执行一次：`xattr -d com.apple.quarantine ./rental`。
+4. **启动**：打开「终端」，`cd` 到解压出来的目录，执行：
+
+   ```bash
+   ./rental -data-dir ./data
+   ```
+
+   > 偷懒写法：在访达里把文件夹拖进终端窗口，会自动填好路径。
+
+5. **打开使用**：浏览器访问 <http://localhost:8910>。
+
+### 4. 方式三：Linux
+
+1. **看架构**：`uname -m` —— `x86_64` 用 `linux-amd64`，`aarch64` 用 `linux-arm64`。
+2. **解压并赋权**：
+
+   ```bash
+   tar -xzf techfunway-rental-v0.7.9-linux-amd64.tar.gz
+   cd techfunway-rental-v0.7.9-linux-amd64
+   chmod +x rental      # 不写这步会报 Permission denied
+   ```
+
+3. **前台试跑**：`./rental -data-dir ./data`，浏览器能打开就说明没问题，`Ctrl + C` 停掉。
+4. **后台常驻（systemd）**：新建 `/etc/systemd/system/rental.service`：
+
+   ```ini
+   [Unit]
+   Description=Rental 租房管理
+   After=network.target
+   
+   [Service]
+   Type=simple
+   WorkingDirectory=/opt/rental
+   ExecStart=/opt/rental/rental -data-dir /opt/rental/data
+   Restart=always
+   RestartSec=3
+   User=rental
+   
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now rental
+   sudo systemctl status rental      # 看是否 active (running)
+   ```
+
+5. **放行端口**：`sudo ufw allow 8910/tcp`（Debian/Ubuntu）或
+   `sudo firewall-cmd --add-port=8910/tcp --permanent && sudo firewall-cmd --reload`（CentOS/RHEL）。
+
+### 5. 方式四：Docker（推荐 NAS / 服务器）
+
+1. **先装 Docker**：Windows / macOS 装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)，
+   Linux 用 `curl -fsSL https://get.docker.com | sh`。装完等托盘图标变绿，或 `docker info` 能正常输出再继续。
+2. **推荐用 compose**：新建一个目录，放入 `docker-compose.yml`：
+
+   ```yaml
+   services:
+     rental:
+       image: techfunways/rental:latest
+       container_name: techfunway-rental
+       ports:
+         - "8910:8910"            # 左边是电脑上的端口，右边是容器内端口，别改右边
+       volumes:
+         - ./data:/app/data        # 数据目录，映射到当前目录下的 data/
+       environment:
+         - ENV=release
+         - DATA_DIR=/app/data
+       restart: unless-stopped
+   ```
+
+   ```bash
+   docker compose up -d        # 启动
+   docker compose logs -f      # 看日志，Ctrl+C 退出查看（不会停服务）
+   docker compose down         # 停止（数据在 ./data 里，不会丢）
+   docker compose pull && docker compose up -d   # 升级
+   ```
+
+3. **或者一条命令**：
+
+   ```bash
+   docker run -d --name techfunway-rental \
+     -p 8910:8910 \
+     -v /你的路径/rental-data:/app/data \
+     -e ENV=release -e DATA_DIR=/app/data \
+     --restart unless-stopped \
+     techfunways/rental:latest
+   ```
+
+4. **端口被占用**：改冒号**左边**的数字，例如 `-p 18910:8910`，然后访问 `http://localhost:18910`。
+   改右边（容器内端口）会导致打不开，这是最常见的错误。
+5. **数据在哪**：compose 用相对路径 `./data` 就是当前目录下的 `data/`；
+   用命名卷的话，`docker volume inspect <卷名>` 能看到宿主机实际路径。
+   **删容器不丢数据，删卷才丢。**
+
+### 6. 方式五：飞牛 fnOS（应用中心安装包）
+
+1. **看 CPU 架构**：飞牛「系统设置 → 关于」里看处理器。Intel / AMD 选 `x86`，ARM 选 `arm64`。
+2. **下载** `techfunway-rental_v<版本>_x86.fpk` 或 `_arm64.fpk`。
+3. **安装**：飞牛桌面 → 应用中心 → 右上角「手动安装」→ 选择下载的 `.fpk` → 等待完成。
+4. **打开**：装好后桌面出现「租房管理」图标，点开即用。走飞牛统一网关，**不用记端口、不用自己输地址**。
+5. **登录**：可以点「使用飞牛 NAS 登录」，也可以普通账号密码注册登录。
+6. **数据位置**：存在飞牛的应用数据目录里，**卸载应用不会删数据**，重装 / 升级都不丢。
+
+### 7. 启动参数逐项说明
+
+用 `rental.exe -help`（macOS / Linux 用 `./rental -help`）可以随时看到这张表。
+
+| 参数 | 默认值 | 是干什么的 | 什么时候需要改 |
+|---|---|---|---|
+| `-port` | `8910` | 服务监听哪个端口，就是浏览器地址里 `:` 后面那个数字 | 端口被别的软件占用时改，例如 `-port 18910`，然后访问 `http://localhost:18910` |
+| `-data-dir` | `./data` | **所有数据都放这个文件夹**：数据库、上传的图片附件、日志 | 想把数据放到别的盘（如 NAS 存储空间、D 盘）时改 |
+| `-web-dir` | 自动探测 | 前端页面文件所在目录。不填时按 `./` → `./www` → `./ui` → `./static/dist` 顺序找第一个含 `index.html` 的 | 一般**不用改**；只有自己把 `www` 挪到别处才需要指过去 |
+| `-upload-dir` | `<数据目录>/uploads` | 单独指定上传文件的存放位置 | 想把附件和数据库分开放（如附件放大容量盘）时改 |
+| `-logmode` | `release` | 日志详细程度；`debug` 会打印每个请求 | 排查问题时临时改成 `debug`，平时别动 |
+| `-rate-limit` | `20` | 未登录接口每分钟最多请求几次，防刷 | 内网自用嫌慢可以设 `0`（不限） |
+| `-cors-origin` | `*` | 允许哪些网址跨域调用接口 | 只在做二次开发、前后端分离部署时需要改 |
+| `-log-retention-days` | `30` | 日志保留几天，超期自动删 | 想留更久就改大；`0` = 永久保留 |
+| `-log-console` | 开（`true`） | 日志是否同时打印到命令行窗口 | 一般不用改。飞牛安装包内部已自动关闭（日志归 NAS） |
+| `-device-type` | 空 | 只用于匿名统计里的「部署形态」标签 | 一般不用管 |
+| `-disable-stats` | 关 | 关闭匿名使用统计上报 | 不想上报任何数据时加这个开关 |
+| `-fnos-app` | 关 | 以飞牛统一网关模式运行（走 Unix Socket） | **只在飞牛上由安装包自动加**，手动部署不要用 |
+| `-gateway-socket` | 空 | 飞牛网关 Socket 路径（配合 `-fnos-app`） | 同上，飞牛安装包自动填 |
+| `-gateway-prefix` | `/app/techfunway-rental` | 飞牛网关路径前缀（配合 `-fnos-app`） | 同上，一般不改 |
+| `-reset-admin-password` | — | 把管理员密码重置为 `admin123` 后退出 | 忘记管理员密码时用，**用完记得登录改掉** |
+| `-version` | — | 打印版本号后退出 | 想知道装的是哪个版本 |
+| `-help` / `-h` | — | 打印全部参数说明后退出 | 忘了参数怎么写 |
+
+**环境变量对照表**：同名环境变量优先级**高于**命令行参数（Docker 里就是靠它传参）。
+
+| 环境变量 | 对应参数 | 说明 |
+|---|---|---|
+| `PORT` | `-port` | 监听端口 |
+| `DATA_DIR` | `-data-dir` | 数据目录 |
+| `DB_PATH` | 无 | 直接指定数据库文件路径（默认 `<数据目录>/db/rental.db`） |
+| `WEB_DIR` | `-web-dir` | 前端目录，设了就不再自动探测 |
+| `ENV` | `-logmode` | `release` / `debug` |
+| `RATE_LIMIT` | `-rate-limit` | 未登录接口限流 |
+| `CORS_ORIGIN` | `-cors-origin` | 允许的跨域来源 |
+| `LOG_RETENTION_DAYS` | `-log-retention-days` | 日志保留天数 |
+| `LOG_CONSOLE` | `-log-console` | `true` / `false` |
+| `DEVICE_TYPE` | `-device-type` | 部署形态标签 |
+| `DISABLE_STATS` | `-disable-stats` | 设 `1` 或 `true` 关闭统计上报 |
+
+**常用组合示例**（每条都写明做了什么）：
+
+```bat
+:: Windows：换成 18910 端口，数据放 D 盘（避开系统盘）
+rental.exe -port 18910 -data-dir D:\rental-data
+```
+
+```bash
+# macOS / Linux：换端口 + 打开调试日志（排查问题时用）
+./rental -port 18910 -data-dir ./data -logmode debug
+
+# 只想知道版本
+./rental -version
+```
+
+### 8. 数据存在哪、怎么备份、怎么升级
+
+数据全部在 `-data-dir` 指定的目录里（默认 `./data`）：
+
+```
+data/
+├── db/rental.db      ← 数据库（账号、房源、租户、账单、收款全在这）
+├── uploads/          ← 上传的图片与附件（证件照、表盘照片、合同扫描件…）
+├── logs/             ← 运行日志
+└── backups/          ← 应用内「备份」生成的快照
+```
+
+- **备份**：停服务后把整个 `data` 目录复制走即可；也可以在应用内「系统管理 → 备份」点一下生成快照，
+  或把备份下载到本地（`.db` 文件）。
+- **恢复**：应用内「系统管理 → 备份 → 恢复」可以从**本地上传**一个 `.db` 备份文件恢复，
+  恢复前会自动做一次安全快照，失败不会改动现有数据。换电脑迁移就用这个。
+- **升级**：替换掉 `rental.exe` 与 `www` 目录（或 `docker compose pull && up -d`），
+  **`data` 目录一个字都不要动**，重启后自动迁移数据库结构，数据不会丢。
+
+### 9. 常见问题
+
+**① 双击 `rental.exe` 没反应 / 窗口一闪就没了**
+→ 它是后台服务，不是桌面软件，双击不带界面。用 `启动.bat` 启动；
+想看报错就在该目录开命令行运行 `rental.exe`，窗口会停住并打印错误。
+
+**② 浏览器打开显示 `404 page not found`**
+→ 几乎都是 `www` 文件夹没和 `rental.exe` 放在同一级目录。把 `www` 整个目录放回去再启动。
+新版已支持自动识别 `www`，如果你用的是旧包，也可以显式指定：`rental.exe -web-dir .\www`。
+
+**③ 提示端口被占用（`address already in use` / `bind: address already in use`）**
+→ 8910 被别的程序占了。换一个端口启动：`rental.exe -port 18910`，然后访问 `http://localhost:18910`。
+
+**④ 忘记管理员密码**
+→ 在数据目录所在机器上执行 `rental.exe -reset-admin-password -data-dir .\data`，
+密码会被重置为 `admin123`，登录后请立刻改掉。
+
+**⑤ 手机怎么访问**
+→ 手机和电脑连**同一个 WiFi**，在手机浏览器打开 `http://<电脑的局域网IP>:8910`，
+例如 `http://192.168.1.10:8910`。查本机 IP：Windows 命令行输入 `ipconfig`，找「IPv4 地址」；
+macOS / Linux 用 `ifconfig` 或 `ip addr`。
+
+**⑥ Windows 防火墙拦住 / 手机打不开**
+→ 第一次启动时如果弹出「是否允许访问网络」，一定要点**允许**。已经点了拒绝的话，
+去「Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙」里把 `rental.exe` 勾上（专用网络即可）。
+
+**⑦ 升级会不会丢数据**
+→ 不会，只要不动 `data` 目录。升级只替换程序与前端文件。
+
+**⑧ 那个 `docker-multiarch.oci.tar` 是什么，能直接运行吗**
+→ 不能，**也不能装进飞牛**（导入飞牛应用中心会提示「格式错误」，因为飞牛只认 `.fpk`）。
+它是 Docker 镜像归档（含 amd64 + arm64 两个架构），给离线 / 内网环境用的：
+`docker load -i techfunway-rental-v0.7.9-docker-multiarch.oci.tar` 导入后，再 `docker compose up -d`。
+不想折腾 Docker 就直接下对应系统的压缩包。
+
+**⑨ 飞牛应用中心导入提示「格式错误」**
+→ 你选的文件不是飞牛安装包。飞牛**只接受 `.fpk`**，其它（`.tar.gz`、`.zip`、`.oci.tar`）一律报这个错。
+装飞牛请下 `techfunway-rental_v<版本>_x86.fpk`（Intel/AMD 的 NAS）或 `_arm64.fpk`（ARM 的 NAS）。
 
 ## 应用界面
 
@@ -94,9 +405,9 @@
 - 前端：Vue 3 + TypeScript + Pinia + Vue Router + Tailwind CSS + Vite
 - 部署：Docker（多平台）、飞牛 fnOS `.fpk`、裸二进制
 
-## 快速开始
+## 源码开发
 
-### 源码运行
+> 只想装上用起来的话，看上面的[安装与使用](#安装与使用零基础照着做)就够了，本节是给改代码的人看的。
 
 ```bash
 # 后端（默认 :8910）
@@ -114,30 +425,12 @@ make build
 
 首次启动注册的第一个用户为管理员。业务数据存储于 `data/db/rental.db`（SQLite，WAL）。
 
-### Docker
+自己构建 Docker 镜像：
 
 ```bash
-# 构建本地镜像
 make build-docker          # 当前机器架构
 make build-docker-multi    # linux/amd64 + linux/arm64 合并本地 OCI
-
-# 或使用发行目录中的 compose
-cd release/v0.3.0   # 或解压 Release 资产后的目录
-docker compose up -d
 ```
-
-浏览器访问 `http://localhost:8910`。
-
-### 飞牛 fnOS
-
-在 [Releases](https://github.com/TechFunWay/rental/releases) 下载对应架构的 `.fpk`：
-
-- `techfunway-rental_v0.3.0_x86.fpk`（Intel / x86_64 NAS）
-- `techfunway-rental_v0.3.0_arm64.fpk`（ARM64 NAS）
-
-### 各平台压缩包
-
-Releases 中同时提供 Windows / macOS / Linux 的二进制压缩包，解压后带上 `www/` 静态资源即可运行。
 
 ## 业务数据规则
 

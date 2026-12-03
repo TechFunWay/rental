@@ -407,11 +407,30 @@ func TestBindAllowsMultiRoleUser(t *testing.T) {
 	env := setupEnv(t)
 	_, tenantID := seedTenantWithRoom(t, env, "401", "丙", "2026-01-01", "")
 	landlordID, landlordToken := registerLandlord(t, env, "boss-other")
+	if err := env.db.Model(&database.User{}).Where("id = ?", landlordID).Update("status", UserStatusPending).Error; err != nil {
+		t.Fatal(err)
+	}
 
-	w := doJSON(env.r, http.MethodPost, fmt.Sprintf("/api/rental/tenants/%d/account", tenantID),
-		env.token, map[string]interface{}{"user_id": landlordID})
+	path := fmt.Sprintf("/api/rental/tenants/%d/account", tenantID)
+	w := doJSON(env.r, http.MethodPost, path, env.token, map[string]interface{}{"user_id": landlordID})
+	if w.Code == http.StatusOK {
+		t.Fatal("普通账号未经授权不应能被关联")
+	}
+	codeResp := doJSON(env.r, http.MethodPost, "/api/rental/portal/binding-code", landlordToken, nil)
+	if codeResp.Code != http.StatusOK {
+		t.Fatalf("生成授权码: %d %s", codeResp.Code, codeResp.Body.String())
+	}
+	code := field(t, decodeBody(t, codeResp), "data", "code").(string)
+	w = doJSON(env.r, http.MethodPost, path, env.token, map[string]interface{}{"user_id": landlordID, "code": code})
 	if w.Code != http.StatusOK {
-		t.Fatalf("多角色：普通账号应能被关联成租户，实得 %d %s", w.Code, w.Body.String())
+		t.Fatalf("多角色：授权后的普通账号应能被关联成租户，实得 %d %s", w.Code, w.Body.String())
+	}
+	data := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	if _, leaked := data["phone"]; leaked {
+		t.Fatal("绑定接口不应返回手机号")
+	}
+	if data["account_status"] != float64(UserStatusPending) {
+		t.Fatalf("应返回真实待审核状态: %#v", data)
 	}
 	// 角色不被改成 tenant，账号状态也不被顺带激活（关联 ≠ 平台审核通过）。
 	var u database.User
@@ -426,12 +445,12 @@ func TestBindAllowsMultiRoleUser(t *testing.T) {
 	if status.Code != http.StatusOK {
 		t.Fatalf("普通账号应能访问门户状态，实得 %d %s", status.Code, status.Body.String())
 	}
-	data := field(t, decodeBody(t, status), "data").(map[string]interface{})
-	if data["bound"] != true {
-		t.Errorf("门户应显示已绑定，实得 %v", data["bound"])
+	statusData := field(t, decodeBody(t, status), "data").(map[string]interface{})
+	if statusData["bound"] != true {
+		t.Errorf("门户应显示已绑定，实得 %v", statusData["bound"])
 	}
-	if data["role"] != user.RoleUser {
-		t.Errorf("门户状态应返回真实角色 user，实得 %v", data["role"])
+	if statusData["role"] != user.RoleUser {
+		t.Errorf("门户状态应返回真实角色 user，实得 %v", statusData["role"])
 	}
 }
 

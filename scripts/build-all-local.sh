@@ -44,14 +44,14 @@ build_darwin() {
   cd "$SERVER"
 }
 
-build_darwin amd64 rental-darwin-amd64 x86_64-macos
-build_darwin arm64 rental-darwin-arm64 aarch64-macos
+build_darwin amd64 rental-macos-amd64 x86_64-macos
+build_darwin arm64 rental-macos-arm64 aarch64-macos
 
 echo "== windows/amd64（检查本机构建产物）=="
 [ -f rental-windows-amd64.exe ] && echo "exists: $(du -h rental-windows-amd64.exe | cut -f1)" || { echo "MISSING"; exit 1; }
 
 echo "== file 类型检查 =="
-for f in rental-linux-amd64 rental-linux-arm64 rental-darwin-amd64 rental-darwin-arm64; do
+for f in rental-linux-amd64 rental-linux-arm64 rental-macos-amd64 rental-macos-arm64; do
   printf "%s: " "$f"; head -c 20 "$f" | od -An -tx1 | tr -d ' \n' | cut -c1-16; echo
 done
 echo "ALL-BUILDS-OK"

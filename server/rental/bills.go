@@ -137,13 +137,21 @@ func (b *Bill) fixedItemsDue(db *gorm.DB, room *Room) bool {
 	return fixedItemDue(db, room, b.Period)
 }
 
-// waterFee 按开票时快照的计费方式算水费。水电属于按月收取的项目：
-// 包月取每月固定金额（**不随周期 ×N**，缴费周期只作用于租金等固定费项目），
-// 按吨按用量 × 单价（WaterPrice 在包月语义下存的是元/月金额）。
-// 口径提醒：前端 waterPreview 若按周期放大包月水费即为 bug，服务端始终保持
-// 单月金额（每张账单的水费 = 一个月的水费）。
+// waterFee 按开票时快照的计费方式算水费。
+//
+// 两条口径，取决于这张单是「月账单」还是「整单按缴费周期」：
+//   - 默认（每月一张）：水电属于按月收取的项目，包月取每月固定金额
+//     （**不随周期 ×N**，缴费周期只作用于租金等固定费项目），按吨按用量 × 单价。
+//   - 整单按周期（b.CycleBilling，2026-12-01 粉丝反馈）：这张单覆盖 N 个月，
+//     包月水费同样按 N 个月计；按吨的读数本来就是一个周期的累计用量，不额外乘。
+//
+// 口径提醒：前端 waterPreview 必须按 b.cycle_billing 判断要不要 ×N，否则预览
+// 与落库金额对不上。
 func (b *Bill) waterFee() float64 {
 	if normalizeWaterMode(b.WaterMode) == waterModeMonthly {
+		if b.CycleBilling {
+			return round2(b.WaterPrice * float64(billCoveredMonths(*b)))
+		}
 		return round2(b.WaterPrice)
 	}
 	return meterFee(b.WaterLast, b.WaterNow, b.WaterPrice)
@@ -229,6 +237,8 @@ func prefillReadings(db *gorm.DB, room *Room, period string) (waterLast, elecLas
 		}
 		if ie > 0 {
 			elecLast = ie
+			// 换租客后的首张 TOU 账单：上一任的峰谷寄存器必须失效。
+			peakLast, valleyLast, prevTOU = ie, 0, false
 		}
 		if ig > 0 {
 			gasLast = ig
@@ -314,12 +324,22 @@ func newBillFromRoom(db *gorm.DB, room *Room, period string) *Bill {
 	if !fixedDue {
 		months = 0
 	}
+	coverageEnd := period
+	if fixedDue {
+		coverageEnd = addMonths(period, cycleMonths(cfg.PayCycle)-1)
+	}
+	// 整单按周期出账（2026-12-01 粉丝反馈）：这张单覆盖一整个缴费周期，
+	// 水电读数与包月水费都按同一个周期算，覆盖区间恒为完整周期。
+	// 只在「按周期出单」时如此——月账单仍是单月，行为不变。
+	cycleBilling := cfg.CycleBilling && fixedDue
 	b := &Bill{
 		UserID: room.UserID,
 		// 账单归属随房间：派生账单（一键生成/开票预填）也不会跨台账。
 		LedgerID:      room.LedgerID,
 		RoomID:        room.ID,
 		Period:        period,
+		CoverageStart: period,
+		CoverageEnd:   coverageEnd,
 		RoomNo:        room.RoomNo,
 		TenantName:    activeTenantNames(db, room.ID, room.LedgerID),
 		Rent:          round2(room.DefaultRent * months),
@@ -331,6 +351,7 @@ func newBillFromRoom(db *gorm.DB, room *Room, period string) *Bill {
 		GasLast:       gasLast,
 		GasNow:        gasLast,
 		PayCycle:      cfg.PayCycle,
+		CycleBilling:  cycleBilling,
 		WaterMode:     cfg.WaterMode,
 		WaterPrice:    cfg.WaterAmount,
 		ElecPrice:     elec,

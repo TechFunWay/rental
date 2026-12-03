@@ -23,6 +23,7 @@
 package rental
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,12 @@ func ledgerConfigValue(db *gorm.DB, key string, ledgerID uint) (string, bool) {
 
 // setLedgerConfigValue 写某个台账的覆盖值（upsert）。
 func setLedgerConfigValue(db *gorm.DB, key, value string, ledgerID uint) error {
+	if key == autobillDayConfigKey {
+		day, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || day < 1 || day > 31 {
+			return fmt.Errorf("统一出账日必须为 1-31")
+		}
+	}
 	uid := ledgerConfigUserID(ledgerID)
 	var row database.SystemConfig
 	err := db.Where("user_id = ? AND `key` = ?", uid, key).First(&row).Error

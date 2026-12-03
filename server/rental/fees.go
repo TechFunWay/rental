@@ -601,7 +601,10 @@ func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) {
 // billBuiltInItems 由 bills 固定列生成内置六项明细（金额为 0 的项不生成，
 // 让"该账单收哪些项目"一目了然）。
 func billBuiltInItems(b Bill) []BillItem {
-	months := cycleMonths(b.PayCycle)
+	// 覆盖月数以账单自己的 coverage_start/end 为准（v0.7.9 起）：
+	// 整单按周期出账时它是一整个缴费周期，而「月账单」永远只有 1 个月——
+	// 用 PayCycle 反推会把月账单也标成"覆盖 3 个月"。coverage 缺失时回退周期。
+	months := billCoveredMonths(b)
 	covered := coveredPeriodText(b.Period, b.PayCycle)
 	items := make([]BillItem, 0, 6)
 	if b.Rent > 0 {
@@ -611,9 +614,16 @@ func billBuiltInItems(b Bill) []BillItem {
 	}
 	if normalizeWaterMode(b.WaterMode) == waterModeMonthly {
 		if b.WaterFee > 0 {
+			// 整单按周期出账时包月水费也按周期月数计，明细写清乘了几倍，
+			// 房东核对时不用自己反推（2026-12-01 粉丝反馈）。
+			detail := "包月 " + fmtAmount(b.WaterPrice) + " 元/月"
+			if b.CycleBilling && months > 1 {
+				detail = "包月 " + fmtAmount(b.WaterPrice) + " 元/月 × " +
+					strconv.Itoa(months) + " 个月（" + covered + "）"
+			}
 			items = append(items, BillItem{FeeKey: feeKeyWater, Name: "水费（包月）", Kind: feeKindFixed,
-				Amount: b.WaterFee, Cycle: payCycleMonthly,
-				Detail: "包月 " + fmtAmount(b.WaterPrice) + " 元/月"})
+				Amount: b.WaterFee, Cycle: b.PayCycle,
+				Detail: detail})
 		}
 	} else if b.WaterFee > 0 {
 		items = append(items, BillItem{FeeKey: feeKeyWater, Name: "水费", Kind: feeKindMeter,
@@ -657,6 +667,17 @@ func billBuiltInItems(b Bill) []BillItem {
 			Detail: "入住押金，退租时结算退还"})
 	}
 	return items
+}
+
+// billCoveredMonths 账单实际覆盖的月数：优先按 coverage_start/coverage_end 算，
+// 两个字段缺失（老库未回填）时回退到开票快照的缴费周期月数。
+func billCoveredMonths(b Bill) int {
+	if b.CoverageStart != "" && b.CoverageEnd != "" {
+		if n := monthsBetween(b.CoverageStart, b.CoverageEnd) + 1; n > 0 {
+			return n
+		}
+	}
+	return cycleMonths(b.PayCycle)
 }
 
 // coveredItemDetail 固定费项目的覆盖区间说明（月付=单月，多月=覆盖月份区间）。

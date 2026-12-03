@@ -151,14 +151,16 @@
             :disabled="savingConfig === 'rental_export_enabled'"
             @click="toggleExportEnabled"
             :class="[
-              'w-11 h-6 rounded-full transition-colors shrink-0 focus:outline-none focus:ring-4 focus:ring-brand-500/20',
+              'relative w-11 h-6 rounded-full transition-colors shrink-0 focus:outline-none focus:ring-4 focus:ring-brand-500/20',
               exportEnabled ? 'bg-brand-500' : 'bg-muted',
               savingConfig === 'rental_export_enabled' ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer',
             ]"
           >
+            <!-- 旋钮 absolute 贴边：inline-block 会被按钮默认居中，关闭态左右各留 12px、
+                 开启态右边缘溢出轨道 8px，改用 left-0.5 + translate-x-5 保证两态内边距 2px。 -->
             <span :class="[
-              'inline-block w-5 h-5 rounded-full bg-white shadow transform transition-transform mt-0.5',
-              exportEnabled ? 'translate-x-5' : 'translate-x-0.5',
+              'absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform',
+              exportEnabled ? 'translate-x-5' : 'translate-x-0',
             ]"></span>
           </button>
         </div>

@@ -99,6 +99,10 @@ func Validate(def ConfigDef, value string) error {
 			if parsed < 0 {
 				return fmt.Errorf("config %q must be greater than or equal to 0", def.Key)
 			}
+		case "rental_autobill_day":
+			if parsed < 1 || parsed > 31 {
+				return fmt.Errorf("config %q must be between 1 and 31", def.Key)
+			}
 		case "login_expiry_days":
 			if parsed < 1 || parsed > 365 {
 				return fmt.Errorf("config %q must be between 1 and 365", def.Key)

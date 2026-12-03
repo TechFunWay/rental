@@ -6,35 +6,29 @@ import {
   type UpdateApplyStage, type UpdateInfo,
 } from '../api/system'
 import { onFnOSGatewayOrigin } from '../utils/gateway'
+import { PROVABLE_RENTAL_LEGACY_KEYS, SUPPORT_STORAGE_KEYS } from '../utils/support-storage'
 
 // 赞赏支持与新版本提示的全局状态。
 //
-// 赞赏提示频次（与家族应用一致）：
-// - 应用每次启动后，管理员首次进入控制台 1.5s 后弹一次；
-// - 点【暂不支持】/关闭后，同版本同次运行内不再弹，应用重启后再次提示；
-// - 【已支持】上报成功后本版本内不再提示。
-// 「本次运行」由后端 /api/version 返回的 startedAt 区分：刷新页面不重置，
-// 应用重启后 startedAt 变化，弹窗会再次出现。
-//
-// 关键约束：关闭抑制记录必须同时绑定版本号。升级换版本后，旧版本里记下的
-// 关闭记录一律失效——弹窗与横幅必定再次弹出，是否赞赏由用户自由选择；
-// 点【暂不支持】只表示「本版本本次运行内不再打扰」。
-//
-// 按版本提示：支持记录按版本号记忆（donate_supported_version）。
-// 应用升级到新版本后，即使旧版本支持过，也会重新出现横幅并再次弹窗提醒，
-// 每个新版本都重来一次；「已支持」上报成功后本版本内停止提示。
-//
-// 赞赏横幅常驻展示（关闭不持久化）：点击关闭后刷新浏览器会再次出现，
-// 直到用户支持过当前版本（donate_supported_version === 当前版本号）才隐藏。
+// 赞赏提示：
+// - 未支持过的用户，每次升级后首次打开自动弹一次；同一版本只弹一次；
+// - 暂不支持、关闭或手动打开后关闭，只记当前版本已提示，升级后仍会再弹；
+// - 只有点击过【已支持】的用户才永久不再自动弹；
+// - 已支持状态按版本号记忆，用于控制横幅展示。
 //
 // 新版本提示条：管理员可见，每个最新版本号只提示一次（localStorage 按版本记录）。
 //
 // 赞赏完全自愿：不赞赏不影响任何功能。
 
-const KEY_SUPPORTED_VERSION = 'donate_supported_version'
-const KEY_DISMISSED_START = 'donate_dismissed_start'
-const KEY_DISMISSED_VERSION = 'donate_dismissed_version'
-const KEY_UPDATE_DISMISSED = 'update_banner_dismissed'
+const {
+  supportedVersion: KEY_SUPPORTED_VERSION,
+  dismissedStart: KEY_DISMISSED_START,
+  dismissedVersion: KEY_DISMISSED_VERSION,
+  permanentSuppressed: KEY_PERMANENT_SUPPRESSED,
+  autoPromptVersion: KEY_AUTO_PROMPT_VERSION,
+  updateDismissed: KEY_UPDATE_DISMISSED,
+} = SUPPORT_STORAGE_KEYS
+const KEY_LEGACY_PROMPT_DISMISSED = PROVABLE_RENTAL_LEGACY_KEYS[0]
 
 function lsGet(key: string): string | null {
   try {
@@ -52,6 +46,14 @@ function lsSet(key: string, value: string) {
   }
 }
 
+function lsRemove(key: string) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* 隐私模式下不可用，忽略 */
+  }
+}
+
 /** 当前版本是否已支持过（支持记录按版本号记忆）。 */
 function isSupportedFor(appVersion: string, storedVersion: string | null): boolean {
   if (!storedVersion || !appVersion) return false
@@ -64,9 +66,8 @@ export const useSupportStore = defineStore('support', () => {
   const sending = ref(false)
   const errorText = ref('')
 
-  // ---- 服务端运行标识 ----
+  // ---- 服务端版本 ----
   const appVersion = ref('')
-  const serverStartedAt = ref('')
 
   // 记忆的版本号：最近一次「已支持」上报成功时的应用版本
   const supportedVersion = ref(lsGet(KEY_SUPPORTED_VERSION) || '')
@@ -75,6 +76,21 @@ export const useSupportStore = defineStore('support', () => {
 
   // ---- 赞赏横幅（常驻展示，关闭不持久化）----
   const bannerVisible = ref(false)
+  const permanentSuppressed = ref(lsGet(KEY_PERMANENT_SUPPRESSED) === '1')
+  const autoPromptVersion = ref(lsGet(KEY_AUTO_PROMPT_VERSION) || '')
+
+  /** 只有已支持意图/成功才写永久标记。 */
+  function markPermanentSuppressed() {
+    lsSet(KEY_PERMANENT_SUPPRESSED, '1')
+    permanentSuppressed.value = true
+  }
+
+  /** 当前版本已提示过；升级后版本变化会允许再次自动提示。 */
+  function markVersionPrompted() {
+    if (!appVersion.value) return
+    autoPromptVersion.value = appVersion.value
+    lsSet(KEY_AUTO_PROMPT_VERSION, appVersion.value)
+  }
 
   // ---- 新版本提示条 ----
   const updateInfo = ref<UpdateInfo | null>(null)
@@ -222,19 +238,18 @@ export const useSupportStore = defineStore('support', () => {
       const res = await getVersion()
       if (res.data?.code === 0 && res.data.data) {
         appVersion.value = res.data.data.version || ''
-        serverStartedAt.value = res.data.data.startedAt || ''
       }
     } catch {
       /* 版本接口失败不影响使用 */
     }
 
+    migrateLegacyPromptState()
     refreshSupported()
 
     if (!donateSupported.value) {
-      // 延迟 1.5s 弹出；若安全问题引导弹窗仍开着，MainLayout 会让 SupportModal
-      // 保持不渲染，安全弹窗关闭后自然出现。
-      setTimeout(scheduleModal, 1500)
       maybeShowBanner()
+      // 未支持过的用户按版本自动弹；版本接口失败时不自动弹。
+      if (appVersion.value && !permanentSuppressed.value) setTimeout(scheduleModal, 1500)
     }
     maybeCheckUpdate()
   }
@@ -244,17 +259,21 @@ export const useSupportStore = defineStore('support', () => {
     donateSupported.value = isSupportedFor(appVersion.value, supportedVersion.value || null)
   }
 
+  /** 每个版本最多自动弹一次；自动弹只写版本标记，绝不写永久标记。 */
   function scheduleModal() {
-    if (donateSupported.value) return
-    // 抑制记录必须「同版本 + 同次运行」才有效：升级换版本后旧记录失效，
-    // 弹窗重新出现；未拿到 startedAt 时按「本次运行」降级处理。
-    const dismissedStart = lsGet(KEY_DISMISSED_START)
-    const dismissedVersion = lsGet(KEY_DISMISSED_VERSION)
-    const sameRun = !!serverStartedAt.value && dismissedStart === serverStartedAt.value
-    const sameVersion = !!appVersion.value && dismissedVersion === appVersion.value
-    if (sameRun && sameVersion) return
-    if (sameRun && !appVersion.value) return
+    if (!appVersion.value || permanentSuppressed.value || donateSupported.value) return
+    if (autoPromptVersion.value === appVersion.value) return
+    markVersionPrompted()
     show.value = true
+  }
+
+  /** 旧 supported_version 视为已支持；旧 dismissed 记录与含糊永久键不再永久抑制。 */
+  function migrateLegacyPromptState() {
+    if (supportedVersion.value) markPermanentSuppressed()
+    lsRemove(KEY_LEGACY_PROMPT_DISMISSED)
+    lsRemove(KEY_DISMISSED_START)
+    lsRemove(KEY_DISMISSED_VERSION)
+    permanentSuppressed.value = lsGet(KEY_PERMANENT_SUPPRESSED) === '1' || !!supportedVersion.value
   }
 
   function maybeShowBanner() {
@@ -263,10 +282,10 @@ export const useSupportStore = defineStore('support', () => {
     bannerVisible.value = true
   }
 
-  /** 关闭横幅：本次会话隐藏，刷新浏览器后再次出现
-   *  （支持过当前版本后不再出现，版本升级后再次出现）。 */
+  /** 关闭横幅：只记当前版本已提示，升级后仍会再弹。 */
   function dismissBanner() {
     bannerVisible.value = false
+    markVersionPrompted()
   }
 
   async function maybeCheckUpdate() {
@@ -291,19 +310,16 @@ export const useSupportStore = defineStore('support', () => {
     if (updateInfo.value?.latest) lsSet(KEY_UPDATE_DISMISSED, updateInfo.value.latest)
   }
 
-  /** 【暂不支持】/ 关闭弹窗：同版本同次运行内不再弹出。
-   *  同时记录版本号：升级后版本变化使旧抑制记录失效，弹窗再次弹出。 */
+  /** 【暂不支持】/ 关闭弹窗：只记当前版本已提示，升级后仍会再弹。 */
   function dismiss() {
     show.value = false
     errorText.value = ''
-    if (serverStartedAt.value) lsSet(KEY_DISMISSED_START, serverStartedAt.value)
-    if (appVersion.value) lsSet(KEY_DISMISSED_VERSION, appVersion.value)
+    markVersionPrompted()
   }
 
-  /** 【已支持】上报匿名支持计数（amount 为赞赏金额，元），成功才记住当前版本。
-   *  应用升级到新版本后 supportedVersion 与当前版本不一致，横幅与
-   *  启动弹窗会再次出现，再次确认即刷新记录。 */
+  /** 【已支持】上报匿名支持计数（amount 为赞赏金额，元）。 */
   async function confirmSupported(amount?: number): Promise<boolean> {
+    markPermanentSuppressed()
     sending.value = true
     errorText.value = ''
     let ok = false
@@ -326,8 +342,9 @@ export const useSupportStore = defineStore('support', () => {
     return ok
   }
 
-  /** 设置页「支持开发者」卡片入口：手动打开弹窗。 */
+  /** 横幅/设置页入口：手动打开只记当前版本已提示，不永久抑制。 */
   function open() {
+    markVersionPrompted()
     errorText.value = ''
     show.value = true
   }
@@ -371,9 +388,11 @@ export const useSupportStore = defineStore('support', () => {
     errorText,
     donateSupported,
     appVersion,
-    serverStartedAt,
     supportedVersion,
     bannerVisible,
+    permanentSuppressed,
+    autoPromptVersion,
+    markPermanentSuppressed,
     updateInfo,
     updateBannerVisible,
     updateDialogVisible,

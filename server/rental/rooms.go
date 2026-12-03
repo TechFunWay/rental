@@ -41,6 +41,9 @@ type billingView struct {
 	WaterMeterPrice float64  `json:"water_meter_price"` // 按吨口径的金额（租户 → 全局默认）
 	WaterMonthlyFee float64  `json:"water_monthly_fee"` // 包月口径的金额（租户 → 全局默认）
 	PayCycle        string   `json:"pay_cycle"`         // monthly 月付 / quarterly 季付
+	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：该房是否每个
+	// 缴费周期只出一张单（季付房每 3 个月一张，水电也按周期抄）。
+	CycleBilling    bool     `json:"cycle_billing"`
 	PayDay          int      `json:"pay_day"`           // 1-28；0=不提醒
 	RemindDays      int      `json:"remind_days"`       // 0-30
 	ExcludedFees    []string `json:"excluded_fees"`     // 不参与计费的项目 key（空=全部参与）
@@ -217,6 +220,7 @@ func buildRoomView(db *gorm.DB, r Room) roomView {
 		WaterMeterPrice: waterAmountForMode(db, &r, waterModeMeter),
 		WaterMonthlyFee: waterAmountForMode(db, &r, waterModeMonthly),
 		PayCycle:        cfg.PayCycle,
+		CycleBilling:    cfg.CycleBilling,
 		PayDay:          cfg.PayDay,
 		RemindDays:      cfg.RemindDays,
 		ExcludedFees:    effectiveRoomExcludedFees(db, &r),
@@ -261,8 +265,9 @@ func handleRoomCreate(db *gorm.DB) gin.HandlerFunc {
 		// 管理，不能只依赖约束报错）。查重必须限定本次写入的台账：别的台账
 		// 有同名房号不该挡住建档。
 		var dup int64
-		db.Model(&Room{}).Where("community = ? AND room_no = ? AND org_id = ?",
-			strings.TrimSpace(req.Community), req.RoomNo, writeLedger).Count(&dup)
+		// 2026-12-02（issue #7）：唯一键含楼栋/单元，同小区不同楼可同房号。
+		db.Model(&Room{}).Where("community = ? AND building = ? AND unit = ? AND room_no = ? AND org_id = ?",
+			strings.TrimSpace(req.Community), strings.TrimSpace(req.Building), strings.TrimSpace(req.Unit), req.RoomNo, writeLedger).Count(&dup)
 		if dup > 0 {
 			response.ErrorBadRequest(c, "房号已存在")
 			return

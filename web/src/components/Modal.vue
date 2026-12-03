@@ -1,10 +1,14 @@
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="modelValue" class="modal-shell fixed inset-0 z-50 flex items-end sm:items-center justify-center" @click.self="handleClose">
-        <div class="absolute inset-0 bg-black bg-opacity-50"></div>
+      <!-- 关闭挂在遮罩层本身（@click.self），不要挂在外层 shell：
+           挂 shell 时，在面板内输入框按下鼠标拖选、松手落在遮罩上，浏览器把 click
+           派发到公共祖先 shell，.self 命中就误关弹窗（issue #6「拖选默认数字窗口闪退」）。
+           挂遮罩层后，只有真正点在遮罩上才关，拖选不会触发。 -->
+      <div v-if="modelValue" class="modal-shell fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+        <div class="absolute inset-0 bg-black bg-opacity-50" @click.self="handleClose"></div>
         <!-- 手机端是贴底滑出的 bottom sheet（顶部圆角 + 安全区），桌面端保持居中卡片 -->
-        <div class="modal-panel relative bg-surface text-foreground rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6 w-full sm:mx-4 max-h-[88dvh] sm:max-h-[90vh] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 overflow-auto" :class="wide ? 'sm:max-w-4xl' : 'max-w-lg'">
+        <div class="modal-panel dialog-panel relative rounded-t-2xl sm:rounded-2xl p-4 sm:p-6 w-full sm:mx-4 max-h-[88dvh] sm:max-h-[90vh] pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 overflow-auto" :class="wide ? 'sm:max-w-4xl' : 'max-w-lg'">
           <div class="flex items-center justify-between gap-3 mb-4">
             <h3 class="text-lg font-bold text-foreground">{{ title }}</h3>
             <!-- closable=false 表示强制引导（如安全问题设置），不渲染叉叉避免"点了没反应"；

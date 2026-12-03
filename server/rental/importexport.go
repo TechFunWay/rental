@@ -775,12 +775,15 @@ func importRoomRow(db *gorm.DB, c *gin.Context, rec []string, slots roomSlots, s
 		return false, "房号不能为空"
 	}
 	community := get(1)
+	// issue #7：唯一键含楼栋/单元，同小区不同楼同房号可共存。
+	building := get(2)
+	unit := get(3)
 	// v0.6.0：房源导入整体落在一个台账内，查重与新建都以它为界。
 	writeLedger, okLedger := writeLedgerID(c)
 	if !okLedger {
 		return false, "请指定要操作的台账（ledger_id）"
 	}
-	key := community + "\x00" + roomNo
+	key := community + "\x00" + building + "\x00" + unit + "\x00" + roomNo
 	if first, dup := seen[key]; dup {
 		return false, fmt.Sprintf("小区+房号与第 %d 行重复", first)
 	}
@@ -799,12 +802,30 @@ func importRoomRow(db *gorm.DB, c *gin.Context, rec []string, slots roomSlots, s
 	}
 
 	var room Room
-	rq := db.Where("community = ? AND room_no = ?", community, roomNo)
+	// 定位已有房源做「合并更新」：
+	//   - 行里给了楼栋或单元 → 按 小区+楼栋+单元+房号 精确匹配（issue #7：同小区不同楼可共存）；
+	//   - 楼栋、单元都留空 → 按 小区+房号 匹配：唯一匹配则合并（保持旧「留空覆盖、空值保留」习惯），
+	//     匹配到多间则要求填楼栋/单元区分，避免误改。
+	ident := db.Where("community = ? AND room_no = ?", community, roomNo)
 	if ledgerColumnReady(db, "rooms") {
 		// v0.6.0：唯一键按台账，查重也按台账——别台账有同键房源不参与合并更新。
-		rq = rq.Where("org_id = ?", writeLedger)
+		ident = ident.Where("org_id = ?", writeLedger)
 	}
-	err := rq.First(&room).Error
+	var err error
+	if building != "" || unit != "" {
+		err = ident.Where("building = ? AND unit = ?", building, unit).First(&room).Error
+	} else {
+		var matched []Room
+		ident.Limit(2).Find(&matched)
+		switch len(matched) {
+		case 1:
+			room, err = matched[0], nil
+		case 0:
+			err = gorm.ErrRecordNotFound
+		default:
+			return false, "小区+房号匹配到多间房源，请填写楼栋/单元区分"
+		}
+	}
 	isNew := err != nil
 	if isNew {
 		// UserID 是「录入人」戳（谁导入的房源），只作溯源；归属看 LedgerID。

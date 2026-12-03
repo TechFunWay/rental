@@ -294,6 +294,7 @@ func setupPortalRoutes(api *gin.RouterGroup, db *gorm.DB) {
 
 	// 门户状态：未关联时唯一能用的接口（在 pendingWhitelist 里）。
 	g.GET("/status", handlePortalStatus(db))
+	g.POST("/binding-code", createTenantBindingCode(db))
 
 	g.GET("/profile", handlePortalProfile(db))
 

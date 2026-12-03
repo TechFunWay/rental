@@ -415,6 +415,7 @@ func setupTenantAccountRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 关联登录账号
 	api.GET("/rental/tenants/:id/account", view, handleTenantAccountGet(db))
 	api.GET("/rental/tenant-accounts/candidates", requireModule(db, ModuleTenants, PermEdit), handleTenantAccountCandidates(db))
+	api.POST("/rental/tenant-accounts/candidates", requireModule(db, ModuleTenants, PermEdit), handleTenantAccountCandidates(db))
 	api.POST("/rental/tenants/:id/account", requireModule(db, ModuleTenants, PermEdit), handleTenantAccountBind(db))
 	api.DELETE("/rental/tenants/:id/account", requireModule(db, ModuleTenants, PermEdit), handleTenantAccountUnbind(db))
 

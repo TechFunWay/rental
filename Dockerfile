@@ -13,19 +13,24 @@ FROM golang:1.26-alpine AS backend-builder
 ARG VERSION
 ARG BUILD_TIME
 ARG GIT_COMMIT
+# CGO 必须开（mattn/go-sqlite3），而 alpine 的 golang 镜像默认没有 C 编译器，
+# 不装 gcc + musl-dev 会报 "cgo: C compiler \"gcc\" not found"（2026-12-02 实测）。
+RUN apk add --no-cache gcc musl-dev
 WORKDIR /app/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
+# 注意：输出名不能叫 rental —— server/ 下已有 rental/ 业务包目录，-o rental 会让
+# Go 把二进制塞进那个目录，最终镜像 COPY 到的是源码目录而非可执行文件（2026-12-02 实测）。
 RUN CGO_ENABLED=1 GOOS=linux go build \
 	  -ldflags "-X smallgo/server/version.Version=${VERSION} -X smallgo/server/version.BuildTime=${BUILD_TIME} -X smallgo/server/version.GitCommit=${GIT_COMMIT} -X smallgo/server/version.AppName=rental" \
-	  -o rental .
+	  -o /tmp/app-rental .
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata
 RUN adduser -D -u 1000 appuser
 WORKDIR /app
-COPY --from=backend-builder /app/server/rental .
+COPY --from=backend-builder /tmp/app-rental ./rental
 COPY --from=frontend-builder /app/web/dist ./static/dist
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 USER appuser

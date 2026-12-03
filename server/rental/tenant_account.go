@@ -15,7 +15,9 @@
 package rental
 
 import (
+	"net/http"
 	"strings"
+	"time"
 
 	"smallgo/server/audit"
 	"smallgo/server/database"
@@ -26,6 +28,18 @@ import (
 	"gorm.io/gorm"
 )
 
+// TenantBindingCode 是普通用户主动授权房东关联的一次性凭证。
+// 纯租户账号沿用房东关联审核；普通房东账号必须本人生成凭证，防止跨台账抢绑。
+type TenantBindingCode struct {
+	ID        uint      `gorm:"primarykey" json:"id"`
+	UserID    uint      `gorm:"not null;uniqueIndex" json:"user_id"`
+	Code      string    `gorm:"size:32;not null;uniqueIndex" json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func init() { database.RegisterModels(&TenantBindingCode{}) }
+
 // tenantAccountView 租户关联状态出参。
 type tenantAccountView struct {
 	TenantID    uint   `json:"tenant_id"`
@@ -33,7 +47,6 @@ type tenantAccountView struct {
 	Bound       bool   `json:"bound"`
 	UserID      uint   `json:"user_id"`
 	Username    string `json:"username"`
-	Phone       string `json:"phone"`
 	AccountStat int    `json:"account_status"` // 1 正常 / 2 待关联（解绑后回到 2）
 }
 
@@ -51,7 +64,6 @@ func handleTenantAccountGet(db *gorm.DB) gin.HandlerFunc {
 				out.Bound = true
 				out.UserID = u.ID
 				out.Username = u.Username
-				out.Phone = u.Phone
 				out.AccountStat = u.Status
 			}
 		}
@@ -59,7 +71,7 @@ func handleTenantAccountGet(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// handleTenantAccountCandidates 候选账号：role 为 tenant 或 user 且未被任何档案绑定。
+// handleTenantAccountCandidates 候选账号：普通租户可直接搜索；普通房东账号必须凭本人一次性授权码。
 //
 // 2026-11-25 多角色定调（用户明确）：一个账号可以**同时**是房东和租户——自己
 // 出租房、自己也在租别人的房。因此 role=user 的账号同样出现在候选里，房东
@@ -70,7 +82,29 @@ func handleTenantAccountGet(db *gorm.DB) gin.HandlerFunc {
 // 别人的租户账号，选中后才报错，体验与安全都不好。
 func handleTenantAccountCandidates(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		var body struct {
+			Keyword string `json:"keyword"`
+			Code    string `json:"code"`
+		}
+		if c.Request.Method == http.MethodPost {
+			if err := c.ShouldBindJSON(&body); err != nil {
+				response.ErrorBadRequest(c, "搜索参数无效")
+				return
+			}
+		}
 		q := strings.TrimSpace(c.Query("keyword"))
+		if q == "" {
+			q = strings.TrimSpace(body.Keyword)
+		}
+		if code := strings.TrimSpace(body.Code); code != "" {
+			var u database.User
+			if err := db.Transaction(func(tx *gorm.DB) error { var e error; u, e = authorizedBindingUser(tx, code, false); return e }); err != nil || u.ID == 0 {
+				response.Success(c, []gin.H{})
+				return
+			}
+			response.Success(c, []gin.H{{"id": u.ID, "username": u.Username}})
+			return
+		}
 		if len([]rune(q)) < 2 {
 			response.ErrorBadRequest(c, "请至少输入 2 个字再搜索")
 			return
@@ -91,8 +125,8 @@ func handleTenantAccountCandidates(db *gorm.DB) gin.HandlerFunc {
 		// 注册后正是 status=2，过滤掉他就没法关联了；被驳回停用的 status=0 已排除。
 		if err := db.Table("users").
 			Select("id, username").
-			// tenant + user 都可被关联（多角色）；admin 是平台管理员，刻意排除。
-			Where("role IN ? AND status IN ?", []string{user.RoleTenant, user.RoleUser},
+			// 无授权码时只搜索纯租户账号；普通用户必须走上面的授权码分支。
+			Where("role = ? AND status IN ?", user.RoleTenant,
 				[]int{UserStatusActive, UserStatusPending}).
 			Where("id NOT IN (SELECT account_user_id FROM tenants WHERE account_user_id > 0)").
 			Where("username LIKE ?", "%"+q+"%").
@@ -126,7 +160,8 @@ func handleTenantAccountBind(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		var body struct {
-			UserID uint `json:"user_id"`
+			UserID uint   `json:"user_id"`
+			Code   string `json:"code"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || body.UserID == 0 {
 			response.ErrorBadRequest(c, "请选择要关联的租户账号")
@@ -142,6 +177,12 @@ func handleTenantAccountBind(db *gorm.DB) gin.HandlerFunc {
 			if (target.Role != user.RoleTenant && target.Role != user.RoleUser) ||
 				target.Status == UserStatusDisabled {
 				return errAccountNotTenant
+			}
+			if target.Role == user.RoleUser {
+				authorized, authErr := authorizedBindingUser(tx, strings.TrimSpace(body.Code), true)
+				if authErr != nil || authorized.ID != target.ID {
+					return errBindingAuthorization
+				}
 			}
 			// 同一个账号不能绑两条档案（唯一索引的兜底之外，先给出可读错误）。
 			var already uint
@@ -178,6 +219,8 @@ func handleTenantAccountBind(db *gorm.DB) gin.HandlerFunc {
 		})
 		if err != nil {
 			switch err {
+			case errBindingAuthorization:
+				response.ErrorBadRequest(c, "普通账号关联需要本人生成的有效一次性授权码")
 			case errAccountNotFound:
 				response.ErrorNotFound(c, "账号不存在")
 			case errAccountNotTenant:
@@ -196,8 +239,8 @@ func handleTenantAccountBind(db *gorm.DB) gin.HandlerFunc {
 			"关联租户登录账号："+bound.Username)
 		response.Success(c, tenantAccountView{
 			TenantID: tenant.ID, TenantName: tenant.Name, Bound: true,
-			UserID: bound.ID, Username: bound.Username, Phone: bound.Phone,
-			AccountStat: UserStatusActive,
+			UserID: bound.ID, Username: bound.Username,
+			AccountStat: bound.Status,
 		})
 	}
 }
@@ -252,10 +295,11 @@ func handleTenantAccountUnbind(db *gorm.DB) gin.HandlerFunc {
 
 // 本文件用到的业务错误（映射到明确的 400/404，而不是笼统 500）。
 var (
-	errAccountNotFound     = errString("账号不存在")
-	errAccountNotTenant    = errString("只能关联租户账号")
-	errAccountAlreadyBound = errString("该账号已关联其他租户")
-	errTenantAlreadyBound  = errString("该租户已关联其他账号")
+	errAccountNotFound      = errString("账号不存在")
+	errBindingAuthorization = errString("普通账号关联需要本人生成的有效一次性授权码")
+	errAccountNotTenant     = errString("只能关联租户账号")
+	errAccountAlreadyBound  = errString("该账号已关联其他租户")
+	errTenantAlreadyBound   = errString("该租户已关联其他账号")
 )
 
 // errString 是一个极简的 error 实现，避免为一个内部判定引入 fmt.Errorf 的包装

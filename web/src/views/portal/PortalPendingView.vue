@@ -27,6 +27,10 @@
             </div>
           </div>
 
+          <div v-if="authStore.user?.role === 'user'" class="mt-3 w-full rounded-xl border border-border p-3 text-left">
+            <button class="btn-brand w-full" :disabled="generating" @click="generateCode">{{ generating ? '生成中…' : '生成租户关联授权码' }}</button>
+            <p v-if="bindingCode" class="mt-2 text-xs text-foreground break-all">授权码：{{ bindingCode }}（15 分钟有效、仅可用一次）</p>
+          </div>
           <p class="mt-3 text-[11px] text-muted-foreground leading-5">
             提示：请把上面这个登录账号告诉房东，方便他找到并关联你的账号。
           </p>
@@ -71,7 +75,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
 import { useLedgerStore } from '../../stores/ledger'
-import { getPortalStatus } from '../../api/tenant'
+import { createPortalBindingCode, getPortalStatus } from '../../api/tenant'
 import { toast } from '../../utils/toast'
 
 // 租户「等待房东关联」页（v0.6.10）。
@@ -87,6 +91,8 @@ const authStore = useAuthStore()
 const ledgerStore = useLedgerStore()
 
 const checking = ref(false)
+const generating = ref(false)
+const bindingCode = ref('')
 const serverBound = ref<boolean | null>(null)
 
 const pending = computed(() => !(serverBound.value ?? false))
@@ -101,14 +107,20 @@ async function refresh() {
     if (res.data?.code === 0) {
       const d = res.data.data
       serverBound.value = !!d?.bound
-      // 后端是权威来源：状态变了就回写 authStore（守卫按它分流）。
-      if (d && serverBound.value && authStore.user?.status !== 1) {
-        authStore.setUser({ ...authStore.user, status: 1 })
-      }
+
     }
   } catch {
     // 接口异常时保持「等待关联」的判定，页面照常可读。
   }
+}
+
+async function generateCode() {
+  generating.value = true
+  try {
+    const res = await createPortalBindingCode()
+    if (res.data?.code === 0) bindingCode.value = res.data.data.code
+    else toast(res.data?.message || '生成失败', 'error')
+  } catch { toast('生成失败', 'error') } finally { generating.value = false }
 }
 
 async function recheck() {
