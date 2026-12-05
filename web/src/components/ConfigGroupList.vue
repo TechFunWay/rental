@@ -165,6 +165,12 @@ const selectOptionLabelMap: Record<string, Record<string, string>> = {
     meter: '按吨计价（元/吨）',
     monthly: '包月（元/月）',
   },
+  rental_payment_rounding: {
+    off: '关闭（默认，不影响现有收款）',
+    down: '向下抹零（舍去小数）',
+    nearest: '四舍五入到整数',
+    up: '向上进整（反向抹零）',
+  },
   // 缴费周期的**选项**来自后端 ConfigDef.Options（monthly/quarterly/semiannual/
   // annual），这个元数据驱动的 select 直接按它渲染；这里只负责把值翻成中文，所以
   // 标签与 utils/cycle.ts 的 payCycleOptions 同源，后端再加周期时不会出现「选项有

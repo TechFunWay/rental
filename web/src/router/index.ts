@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import type { ModuleKey } from '../api/rental'
+import { getMyAdminPerms, type MyAdminPerms } from '../api/user'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -96,10 +97,10 @@ const router = createRouter({
         { path: 'analytics', name: 'RentalAnalytics', component: () => import('../views/AnalyticsView.vue'), meta: { requiresAccess: true, module: 'analytics' } },
         { path: 'profile', name: 'Profile', component: () => import('../views/ProfileView.vue') },
         { path: 'settings', name: 'Settings', component: () => import('../views/SettingsView.vue') },
-        { path: 'users', name: 'AdminUsers', component: () => import('../views/AdminUsersView.vue'), meta: { requiresAdmin: true } },
-        { path: 'configs', name: 'AdminConfigs', component: () => import('../views/AdminConfigView.vue'), meta: { requiresAdmin: true } },
-        { path: 'backups', name: 'AdminBackups', component: () => import('../views/AdminBackupView.vue'), meta: { requiresAdmin: true } },
-        { path: 'audit', name: 'AdminAudit', component: () => import('../views/AdminAuditView.vue'), meta: { requiresAdmin: true } },
+        { path: 'users', name: 'AdminUsers', component: () => import('../views/AdminUsersView.vue'), meta: { requiresAdmin: true, adminPerm: 'users' } },
+        { path: 'configs', name: 'AdminConfigs', component: () => import('../views/AdminConfigView.vue'), meta: { requiresAdmin: true, adminPerm: 'configs' } },
+        { path: 'backups', name: 'AdminBackups', component: () => import('../views/AdminBackupView.vue'), meta: { requiresAdmin: true, adminPerm: 'backup' } },
+        { path: 'audit', name: 'AdminAudit', component: () => import('../views/AdminAuditView.vue'), meta: { requiresAdmin: true, adminPerm: 'audit' } },
       ]
     },
     {
@@ -157,6 +158,38 @@ function firstViewableRoute(gate: ModuleGate): string | null {
  */
 export function landingRouteName(gate: ModuleGate): string | null {
   return firstViewableRoute(gate)
+}
+
+const emptyAdminPerms = (): MyAdminPerms => ({ is_super: false, is_admin: false, perms: [], all: [] })
+
+async function fetchAdminPerms(): Promise<MyAdminPerms> {
+  try {
+    const res = await getMyAdminPerms()
+    if (res.data?.code === 0 && res.data.data) {
+      const data = res.data.data as MyAdminPerms
+      return { ...data, perms: Array.isArray(data.perms) ? data.perms : [] }
+    }
+  } catch {
+    // 失败按零权限处理：管理页宁可回落，也不能让前端替后端做授权。
+  }
+  return emptyAdminPerms()
+}
+
+function canUseAdminPerm(perms: MyAdminPerms, perm: string): boolean {
+  return perms.is_super || perms.perms.includes(perm)
+}
+
+function firstAdminRoute(perms: MyAdminPerms): string | null {
+  const order: Array<[string, string]> = [
+    ['users', 'AdminUsers'],
+    ['configs', 'AdminConfigs'],
+    ['backup', 'AdminBackups'],
+    ['audit', 'AdminAudit'],
+  ]
+  for (const [perm, name] of order) {
+    if (canUseAdminPerm(perms, perm)) return name
+  }
+  return null
 }
 
 router.beforeEach(async (to, from, next) => {
@@ -252,8 +285,27 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
-  if (to.meta.requiresAdmin && !authStore.isAdmin) {
-    next({ name: 'Home' })
+  if (to.meta.requiresAdmin) {
+    if (!authStore.isAdmin) {
+      next({ name: 'Home' })
+      return
+    }
+    // 管理页不仅要求 role=admin，还要求对应细分权限；零权限管理员不能
+    // 通过手敲 URL 进入用户管理/配置/备份/日志页。
+    const perms = await fetchAdminPerms()
+    const needed = to.meta.adminPerm as string | undefined
+    if (needed && !canUseAdminPerm(perms, needed)) {
+      const first = firstAdminRoute(perms)
+      if (first && first !== to.name) {
+        next({ name: first })
+        return
+      }
+      if (to.name !== 'Profile') {
+        next({ name: 'Profile' })
+        return
+      }
+    }
+    next()
   } else if (to.meta.requiresLandlord && !authStore.isLandlord) {
     // 纵深防御：租户已在上面被分流，这里防的是「将来新增角色忘了纳管」。
     next({ name: 'Home' })

@@ -334,7 +334,7 @@
             当前全局默认：<template v-if="elecEnabled">电 {{ numText(billingDefaults.elecPrice) }} 元/度</template><template v-if="elecEnabled && form.elec_tou">（峰 {{ numText(billingDefaults.elecPeakPrice) }} / 谷 {{ numText(billingDefaults.elecValleyPrice) }}）</template><template v-if="elecEnabled && gasEnabled"> · </template><template v-if="gasEnabled">燃气 {{ numText(billingDefaults.gasPrice) }} 元/方</template>
           </p>
           <p class="text-[11px] text-muted-foreground bg-muted/60 rounded-lg px-2.5 py-2 leading-relaxed">
-            水费按吨/包月、水费金额与缴费周期（月付/季付/半年付/年付）、缴费日、提前提醒天数都按<strong class="text-foreground">租户</strong>设置：
+            水费按吨/包月、水费金额与缴费周期（月付/两月付/季付/半年付/年付）、缴费日、提前提醒天数都按<strong class="text-foreground">租户</strong>设置：
             到「租户管理」登记或编辑租户时填写，留空则跟随全局默认。季付及以上的租客可勾「整单按缴费周期出账」，让水电也按季/半年/年一次收。
             当前全局默认：{{ globalBillingText(billingDefaults) }}
           </p>

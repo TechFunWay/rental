@@ -20,6 +20,7 @@ import (
 	"smallgo/server/database"
 	"smallgo/server/notify"
 	"smallgo/server/sysconfig"
+	"smallgo/server/user"
 	"smallgo/server/version"
 
 	"github.com/gin-gonic/gin"
@@ -102,9 +103,9 @@ type Room struct {
 	ElecTou         bool    `gorm:"default:false" json:"elec_tou"`
 	ElecPeakPrice   float64 `gorm:"default:0" json:"elec_peak_price"`
 	ElecValleyPrice float64 `gorm:"default:0" json:"elec_valley_price"`
-	InitialWater         float64  `gorm:"default:0" json:"initial_water"`
-	InitialElec          float64  `gorm:"default:0" json:"initial_elec"`
-	InitialGas           float64  `gorm:"default:0" json:"initial_gas"`
+	InitialWater    float64 `gorm:"default:0" json:"initial_water"`
+	InitialElec     float64 `gorm:"default:0" json:"initial_elec"`
+	InitialGas      float64 `gorm:"default:0" json:"initial_gas"`
 	// 峰/谷表底数：仅 TOU 房首次开账前使用（无上期峰谷读数时的衔接点）。
 	InitialElecPeak   float64 `gorm:"default:0" json:"initial_elec_peak"`
 	InitialElecValley float64 `gorm:"default:0" json:"initial_elec_valley"`
@@ -149,16 +150,16 @@ type Room struct {
 // 勾选 = 参与，未勾选的 key 存进这里。存排除而非勾选，是为了让之后新增的
 // 自定义收费项目默认参与全部租户计费，不用逐租户补勾。
 type Tenant struct {
-	ID               uint     `gorm:"primarykey" json:"id"`
-	UserID           uint     `gorm:"index" json:"-"`                                          // 录入人戳，仅溯源
-	LedgerID         uint     `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	RoomID           uint     `gorm:"index" json:"room_id"`
-	Name             string   `gorm:"not null" json:"name"`
-	Phone            string   `json:"phone"`
-	IDCard           string   `json:"id_card"`                             // 身份证号，选填
-	Address          string   `json:"address"`                             // 身份证住址（v0.6.10：转入登记时从申请带过来，租户可申请修改）
-	EmergencyContact string   `gorm:"default:''" json:"emergency_contact"` // 紧急联系人姓名（v0.6.10）
-	EmergencyPhone   string   `gorm:"default:''" json:"emergency_phone"`   // 紧急联系人电话（v0.6.10）
+	ID               uint   `gorm:"primarykey" json:"id"`
+	UserID           uint   `gorm:"index" json:"-"`                                          // 录入人戳，仅溯源
+	LedgerID         uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	RoomID           uint   `gorm:"index" json:"room_id"`
+	Name             string `gorm:"not null" json:"name"`
+	Phone            string `json:"phone"`
+	IDCard           string `json:"id_card"`                             // 身份证号，选填
+	Address          string `json:"address"`                             // 身份证住址（v0.6.10：转入登记时从申请带过来，租户可申请修改）
+	EmergencyContact string `gorm:"default:''" json:"emergency_contact"` // 紧急联系人姓名（v0.6.10）
+	EmergencyPhone   string `gorm:"default:''" json:"emergency_phone"`   // 紧急联系人电话（v0.6.10）
 	// Birthday/Gender 由身份证号派生的**快照**（issue #5 需求 1，见 deriveFromIDCard）。
 	//
 	// 与入住成员（TenantMember）同口径：只认 18 位号，15 位老号段不猜
@@ -166,26 +167,34 @@ type Tenant struct {
 	//
 	// 存快照而不是每次读时现算，是为了「列表/导出能直接排序筛选」与
 	// 「换证件号后旧值可追溯」；身份证号一变就整体重算（见 applyDerivedFields）。
-	Birthday string   `gorm:"default:''" json:"birthday"` // YYYY-MM-DD
-	Gender   string   `gorm:"default:''" json:"gender"`   // male / female
+	Birthday string   `gorm:"default:''" json:"birthday"`  // YYYY-MM-DD
+	Gender   string   `gorm:"default:''" json:"gender"`    // male / female
 	Tags     []string `gorm:"serializer:json" json:"tags"` // 标签（如 优质/中介/长租），自定义分组用
 	// AccountUserID 是绑定的**租户登录账号**（users.id），0 = 未关联。
 	// 与 UserID（录入人/房东，仅溯源）语义不同，两个列并存、不可复用。
 	// 一条档案至多绑一个账号，唯一性由迁移建的部分唯一索引兜底（见 tenant_account.go）。
-	AccountUserID   uint    `gorm:"index;default:0" json:"account_user_id"`
-	MoveInDate      string  `json:"move_in_date"`
-	LeaseEndDate    string  `json:"lease_end_date"` // 租约到期时间 YYYY-MM-DD（空=未约定）
-	MoveOutDate     string  `json:"move_out_date"`
-	Deposit         float64 `gorm:"default:0" json:"deposit"` // 押金（元），退租结算时参考
+	AccountUserID uint    `gorm:"index;default:0" json:"account_user_id"`
+	MoveInDate    string  `json:"move_in_date"`
+	LeaseEndDate  string  `json:"lease_end_date"` // 租约到期时间 YYYY-MM-DD（空=未约定）
+	MoveOutDate   string  `json:"move_out_date"`
+	Deposit       float64 `gorm:"default:0" json:"deposit"` // 押金合计（元），退租结算时参考
+
+	// DepositItems 押金明细（GitHub issue #9，2026-12-03 粉丝需求）：
+	// 「押金还有细分 钥匙押金 租房押金」。每笔一项，方便退租时逐笔核对。
+	//
+	// Deposit 仍是**合计**，两者保持一致：填了明细时由明细求和写入 Deposit，
+	// 没填明细（老数据/图省事）时 Deposit 单独生效——存量行为完全不变。
+	// 计费只认 Deposit 合计，明细纯属台账凭证。
+	DepositItems []DepositItem `gorm:"serializer:json" json:"deposit_items"`
 	// InitWater/InitElec/InitGas 入住时的表底数（Gitee issue IKW41H 需求 7）：
 	// 「入住登记的时候，顺便记录水电煤气各类项目的起始读数」。
 	//
 	// 0 = 没填，保持旧行为（回落到房间底数或上一张账单）。只作用于**该租户的
 	// 首张账单**：续期账单仍按上期读数衔接，换租客时也不会拿新租客的底数去
 	// 倒填老租客的历史账单（判定见 bills.go 的 tenantInitialReadings）。
-	InitWater float64 `gorm:"default:0" json:"init_water"`
-	InitElec  float64 `gorm:"default:0" json:"init_elec"`
-	InitGas   float64 `gorm:"default:0" json:"init_gas"`
+	InitWater       float64 `gorm:"default:0" json:"init_water"`
+	InitElec        float64 `gorm:"default:0" json:"init_elec"`
+	InitGas         float64 `gorm:"default:0" json:"init_gas"`
 	WaterMode       string  `gorm:"default:''" json:"water_mode"`
 	WaterPrice      float64 `gorm:"default:0" json:"water_price"`       // 按吨单价 元/吨，0=跟随全局
 	WaterMonthlyFee float64 `gorm:"default:0" json:"water_monthly_fee"` // 包月金额 元/月，0=跟随全局
@@ -203,13 +212,23 @@ type Tenant struct {
 	CycleBilling bool `gorm:"default:false" json:"cycle_billing"`
 	// PayDay/RemindDays 不用 gorm default 标签：0 是合法取值（不提醒 / 当天提醒），
 	// 打了 default 标签会让显式的 0 被默认值顶掉。-1 = 跟随全局默认。
-	PayDay       int       `json:"pay_day"`
-	RemindDays   int       `json:"remind_days"`
-	ExcludedFees []string  `gorm:"serializer:json" json:"excluded_fees"` // 不参与计费的项目 key（空=全部参与）
-	Active       bool      `gorm:"default:true" json:"active"`
-	Notes        string    `json:"notes"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	PayDay     int `json:"pay_day"`
+	RemindDays int `json:"remind_days"`
+	// BillingAnchorDay 出账日锚点（2026-12-03 用户需求）：「人家 10 月 16 号入住的，
+	// 按月收费的话是 11 月 16 日收、12 月 16 日收，而不是从 1 号到月底」。
+	//
+	// 语义：账单覆盖区间从「锚点日」起算，每期 = 一个缴费周期的整数倍月份。
+	//   - 1（默认）：老行为，按自然月整月出账（1 号到月底）；
+	//   - 16：覆盖 10-16 ~ 11-15、11-16 ~ 12-15…，出账日也落在每月 16 号。
+	//
+	// 取值 1-28（与 PayDay 同口径，避开大小月不存在 29-31 号的问题）；
+	// 登记租户时若填了入住日期、而这里还是默认 1，会自动取入住日的「日」作为锚点。
+	BillingAnchorDay int       `gorm:"default:1" json:"billing_anchor_day"`
+	ExcludedFees     []string  `gorm:"serializer:json" json:"excluded_fees"` // 不参与计费的项目 key（空=全部参与）
+	Active           bool      `gorm:"default:true" json:"active"`
+	Notes            string    `json:"notes"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // Bill 月度账单（核心实体）。租户名、单价在开票时快照到行内，
@@ -224,30 +243,78 @@ type Tenant struct {
 // ExcludedFees 是开票时快照的"不参与计费项目"（取该房在租租户的生效设置，
 // 见 effectiveRoomExcludedFees）：recalc 对这些项目一律清零，账单不会因
 // 租户后续改动勾选而变化。
+// DepositItem 一笔押金明细（issue #9）：名称 + 金额。
+// 典型用法：「租房押金 3000」「钥匙押金 200」「水电押金 500」。
+type DepositItem struct {
+	Name   string  `json:"name"`
+	Amount float64 `json:"amount"`
+	Note   string  `json:"note,omitempty"`
+}
+
+// depositItemsTotal 押金明细合计。
+func depositItemsTotal(items []DepositItem) float64 {
+	var sum float64
+	for _, it := range items {
+		if it.Amount > 0 {
+			sum += it.Amount
+		}
+	}
+	return round2(sum)
+}
+
+// depositTotal 押金合计：填了明细就以明细求和为准（明细是更精确的来源，
+// 避免前端只改了明细却忘了同步合计）；没填明细时用传进来的合计，存量行为不变。
+func depositTotal(flat float64, items []DepositItem) float64 {
+	if total := depositItemsTotal(items); total > 0 {
+		return total
+	}
+	return round2(nonNegative(flat))
+}
+
+// normalizeDepositItems 清洗押金明细：去掉空名与非法金额，金额按分取整。
+func normalizeDepositItems(items []DepositItem) []DepositItem {
+	out := make([]DepositItem, 0, len(items))
+	for _, it := range items {
+		name := it.Name
+		if len([]rune(name)) > 20 {
+			name = string([]rune(name)[:20])
+		}
+		amt := nonNegative(it.Amount)
+		if name == "" && amt == 0 {
+			continue
+		}
+		out = append(out, DepositItem{Name: name, Amount: round2(amt), Note: it.Note})
+	}
+	return out
+}
+
 type Bill struct {
-	ID            uint     `gorm:"primarykey" json:"id"`
-	UserID        uint     `gorm:"index" json:"-"`
-	LedgerID      uint     `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	RoomID        uint     `gorm:"index" json:"room_id"`
-	Period        string   `gorm:"not null;index" json:"period"` // YYYY-MM
-	CoverageStart string   `json:"coverage_start"`
-	CoverageEnd   string   `json:"coverage_end"`
-	RoomNo        string   `gorm:"not null" json:"room_no"`
-	TenantName    string   `json:"tenant_name"`
-	Rent          float64  `json:"rent"`
-	WaterLast     float64  `json:"water_last"`
-	WaterNow      float64  `json:"water_now"`
-	ElecLast      float64  `json:"elec_last"`
-	ElecNow       float64  `json:"elec_now"`
-	GasLast       float64  `json:"gas_last"`
-	GasNow        float64  `json:"gas_now"`
-	PayCycle      string   `gorm:"default:monthly" json:"pay_cycle"`     // 开票快照：monthly 月付 / quarterly 季付
+	ID            uint   `gorm:"primarykey" json:"id"`
+	UserID        uint   `gorm:"index" json:"-"`
+	LedgerID      uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	RoomID        uint   `gorm:"index" json:"room_id"`
+	Period        string `gorm:"not null;index" json:"period"` // YYYY-MM
+	CoverageStart string `json:"coverage_start"`
+	CoverageEnd   string `json:"coverage_end"`
+	// BillingAnchorDay 出账日锚点快照（0=老数据未知）。首期短周期后续接周期时
+	// 需要知道原锚点，不能从 CoverageStart 的“日”反推（首期起点是入住日）。
+	BillingAnchorDay int     `gorm:"default:0" json:"billing_anchor_day"`
+	RoomNo           string  `gorm:"not null" json:"room_no"`
+	TenantName       string  `json:"tenant_name"`
+	Rent             float64 `json:"rent"`
+	WaterLast        float64 `json:"water_last"`
+	WaterNow         float64 `json:"water_now"`
+	ElecLast         float64 `json:"elec_last"`
+	ElecNow          float64 `json:"elec_now"`
+	GasLast          float64 `json:"gas_last"`
+	GasNow           float64 `json:"gas_now"`
+	PayCycle         string  `gorm:"default:monthly" json:"pay_cycle"` // 开票快照：monthly 月付 / quarterly 季付
 
 	// CycleBilling 开票快照：这张单是否按「整单一个缴费周期」出的（见
 	// Tenant.CycleBilling）。为 true 时包月水费按周期月数计，覆盖区间恒为
 	// 一个完整周期；recalc 与单据明细都按它算，历史账单不受租户后续开关影响。
-	CycleBilling bool `gorm:"default:false" json:"cycle_billing"`
-	WaterMode     string   `gorm:"default:meter" json:"water_mode"`      // 开票快照：meter 按吨 / monthly 包月
+	CycleBilling bool     `gorm:"default:false" json:"cycle_billing"`
+	WaterMode    string   `gorm:"default:meter" json:"water_mode"`      // 开票快照：meter 按吨 / monthly 包月
 	ExcludedFees []string `gorm:"serializer:json" json:"excluded_fees"` // 开票快照：不参与计费的项目 key（租户级勾选）
 	// DisabledFees 开票快照：该台账**停用**的收费项目 key（见 fees.go 的
 	// disabledBuiltInFeeKeys）。recalc 对这些项目一律清零，口径与 ExcludedFees
@@ -258,8 +325,8 @@ type Bill struct {
 	// 金额——房东今天停用燃气费，不该让去年已开出的账单凭空变数。
 	DisabledFees []string `gorm:"serializer:json" json:"disabled_fees"`
 	WaterPrice   float64  `json:"water_price"` // 按吨=元/吨，包月=元/月
-	ElecPrice     float64  `json:"elec_price"`
-	GasPrice      float64  `json:"gas_price"`
+	ElecPrice    float64  `json:"elec_price"`
+	GasPrice     float64  `json:"gas_price"`
 	// 峰谷分时电价快照（ElecTou=true 时生效，电费 = 峰用量×峰价 + 谷用量×谷价）。
 	// ElecLast/ElecNow 仍维护为峰+谷合计，抄表台账与「上月读数」衔接不受影响。
 	ElecTou         bool    `gorm:"default:false" json:"elec_tou"`
@@ -269,18 +336,26 @@ type Bill struct {
 	ElecValleyNow   float64 `json:"elec_valley_now"`
 	ElecPeakPrice   float64 `json:"elec_peak_price"`
 	ElecValleyPrice float64 `json:"elec_valley_price"`
-	WaterFee      float64  `json:"water_fee"`
-	ElecFee       float64  `json:"elec_fee"`
-	GasFee        float64  `json:"gas_fee"`
-	SanitationFee float64  `json:"sanitation_fee"`
-	ManagementFee float64  `json:"management_fee"`
+	// 按账单金额计费快照（GitHub issue #8）：>0 时本期该表种直接收这个金额，
+	// 读数只作备注不参与计算。开票时从抄表记录快照过来，历史账单可复现。
+	BillWaterAmount float64 `gorm:"default:0" json:"bill_water_amount"`
+	BillElecAmount  float64 `gorm:"default:0" json:"bill_elec_amount"`
+	BillGasAmount   float64 `gorm:"default:0" json:"bill_gas_amount"`
+	WaterFee        float64 `json:"water_fee"`
+	ElecFee         float64 `json:"elec_fee"`
+	GasFee          float64 `json:"gas_fee"`
+	SanitationFee   float64 `json:"sanitation_fee"`
+	ManagementFee   float64 `json:"management_fee"`
 	// DepositFee 押金（元）：**只在租户的首张账单**上收一次，与租金一起结清
 	// （2026-10-11 粉丝需求：新租户入住第一次，押金和房租要在账单里一起收）。
 	// 金额取开票时该房租户的 Tenant.Deposit，快照进账单——之后改租户押金不影响
 	// 已开出的账单。已有历史账单不会被补收（判定见 isFirstBillForRoom）。
-	DepositFee  float64    `json:"deposit_fee"`
-	ExtraAmount float64    `json:"extra_amount"` // 自定义收费项目（宽带费等）金额合计
-	TotalAmount float64    `json:"total_amount"`
+	DepositFee float64 `json:"deposit_fee"`
+	// DepositItems 押金明细快照（issue #9）：开票时原样保存，之后改租户明细
+	// 不会改变历史账单的拆行与金额。
+	DepositItems []DepositItem `gorm:"serializer:json" json:"deposit_items"`
+	ExtraAmount  float64       `json:"extra_amount"` // 自定义收费项目（宽带费等）金额合计
+	TotalAmount  float64       `json:"total_amount"`
 	// 少交/多交结转（见 carryover.go，issue #5 需求 7）。
 	//
 	// CarryIn = 上期应缴 - 上期实缴（正=上期少交要补，负=上期多交可抵扣）；
@@ -292,15 +367,15 @@ type Bill struct {
 	// 因此那些查询无需改动也不会算错。
 	//
 	// 两列都是开票快照，默认 0；结转关闭时 Payable 恒等于 TotalAmount。
-	CarryIn    float64 `gorm:"default:0" json:"carry_in"`
-	Payable    float64 `gorm:"default:0" json:"payable"`
-	PaidAmount float64 `gorm:"default:0" json:"paid_amount"`
-	Status     string  `gorm:"default:unpaid" json:"status"` // paid / partial / unpaid
-	ReceiptNo   string     `json:"receipt_no"`
-	Remark      string     `json:"remark"`
-	PaidAt      *time.Time `json:"paid_at"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	CarryIn    float64    `gorm:"default:0" json:"carry_in"`
+	Payable    float64    `gorm:"default:0" json:"payable"`
+	PaidAmount float64    `gorm:"default:0" json:"paid_amount"`
+	Status     string     `gorm:"default:unpaid" json:"status"` // paid / partial / unpaid
+	ReceiptNo  string     `json:"receipt_no"`
+	Remark     string     `json:"remark"`
+	PaidAt     *time.Time `json:"paid_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 func init() {
@@ -685,12 +760,18 @@ func init() {
 		// 台账由用户自己建、自己管成员；超管在业务数据上没有特权（0.5.2 起）。
 		// 备份的本地上传恢复也挂在这一层（框架 backup 包不能改，见 backup_upload.go）。
 		SetupAdmin: func(admin *gin.RouterGroup, db *gorm.DB) {
-			setupLedgerAdminRoutes(admin, db)
-			setupBackupUploadRoutes(admin, db)
+			// 管理端按细分权限收窄（2026-12-03）：待审用户/房东审核属于用户管理，
+			// 备份上传、备份发邮件属于备份管理。超管恒通过，普通管理员必须勾选对应项。
+			usersAdmin := admin.Group("")
+			usersAdmin.Use(user.RequireAdminPerm(db, user.AdminPermUsers))
+			backupAdmin := admin.Group("")
+			backupAdmin.Use(user.RequireAdminPerm(db, user.AdminPermBackup))
+			setupLedgerAdminRoutes(usersAdmin, db)
+			setupBackupUploadRoutes(backupAdmin, db)
 			// 备份发邮件（Gitee issue IKW41H 需求 8）：把备份当附件发到管理员已绑定邮箱。
-			setupBackupEmailRoutes(admin, db)
+			setupBackupEmailRoutes(backupAdmin, db)
 			// 房东入驻申请的审核队列（平台管理员）
-			setupLandlordReviewRoutes(admin, db)
+			setupLandlordReviewRoutes(usersAdmin, db)
 		},
 		// Migrate 在框架迁移阶段调用一次：把 db 注入给缴费提醒的调度任务
 		// 与通知渠道层（QQ 网关等）。
@@ -737,6 +818,7 @@ func setupRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	setupContractRoutes(scoped, db)
 	setupAttachmentRoutes(scoped, db)
 	setupMeterRoutes(scoped, db)
+	setupCustomMeterRoutes(scoped, db)
 	setupMeterPhotoRoutes(scoped, db)
 	setupBillRoutes(scoped, db)
 	setupDataRoutes(scoped, db)
@@ -813,9 +895,9 @@ func registerBillingConfigs() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: "rental_pay_cycle", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeSelect,
 		Default: payCycleMonthly,
-		Options: []string{payCycleMonthly, payCycleQuarterly, payCycleSemiannual, payCycleAnnual},
+		Options: []string{payCycleMonthly, payCycleBimonthly, payCycleQuarterly, payCycleSemiannual, payCycleAnnual},
 		Group:   "billing", Label: "缴费周期",
-		Description: "月付每月一张账单；季付/半年付/年付按 3/6/12 个月收一次固定费，水电仍按月抄；租户可单独改",
+		Description: "月付每月一张账单；两月付/季付/半年付/年付按 2/3/6/12 个月收一次固定费，水电仍按月抄；租户可单独改",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: "rental_pay_day", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
@@ -826,6 +908,12 @@ func registerBillingConfigs() {
 		Key: "rental_remind_days", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
 		Default: "3", Group: "billing", Label: "缴费提前提醒天数",
 		Description: "缴费日前 N 天开始在总览与通知中提醒，0=当天才提醒；每个租户可单独覆盖",
+	})
+	sysconfig.RegisterConfig(sysconfig.ConfigDef{
+		Key: paymentRoundingConfigKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeSelect,
+		Default: paymentRoundingOff, Options: []string{paymentRoundingOff, paymentRoundingDown, paymentRoundingNearest, paymentRoundingUp},
+		Group: "billing", Label: "收款金额抹零",
+		Description: "默认关闭，不影响现有收款；开启后可选择向下抹零、四舍五入或向上进整，只调整本次实收记账金额，不改账单费用",
 	})
 }
 

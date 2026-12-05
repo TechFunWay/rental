@@ -87,6 +87,8 @@ func handleRegister(db *gorm.DB, gatewayPrefix string) gin.HandlerFunc {
 				response.ErrorBadRequest(c, err.Error())
 			case errors.Is(err, ErrPhoneRequired), errors.Is(err, ErrPhoneInvalid):
 				response.ErrorBadRequest(c, err.Error())
+			case errors.Is(err, ErrFirstUserMustAdmin):
+				response.ErrorBadRequest(c, err.Error())
 			default:
 				response.ErrorInternal(c, "注册失败")
 			}
@@ -461,6 +463,19 @@ func handleUpdateUser(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
+		// 权限保护（2026-12-03 管理员细分权限）：
+		//   - 非超管不能编辑超管账号（统一闸，见 admin_perm_guard.go）；
+		//   - 非超管不能把别人提成管理员（授管理员身份是超管的专属动作）。
+		actor, _ := currentUser(db, c)
+		if err := guardSuperTarget(db, actor, userID); err != nil {
+			response.ErrorForbidden(c, err.Error())
+			return
+		}
+		if actor != nil && !IsSuperAdmin(actor) && req.Role != nil && *req.Role == RoleAdmin {
+			response.ErrorForbidden(c, "只有超级管理员可以授予管理员身份")
+			return
+		}
+
 		if err := UpdateUser(db, userID, req.Role, req.Status); err != nil {
 			if errors.Is(err, ErrUserNotFound) {
 				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
@@ -485,11 +500,18 @@ func handleDeleteUser(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "不能删除自己的账号")
 			return
 		}
+		// 普通管理员不能删除超管（2026-12-03）。
+		if actor, _ := currentUser(db, c); true {
+			if err := guardSuperTarget(db, actor, userID); err != nil {
+				response.ErrorForbidden(c, err.Error())
+				return
+			}
+		}
 		if err := DeleteUser(db, userID); err != nil {
 			switch {
 			case errors.Is(err, ErrUserNotFound):
 				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
-			case errors.Is(err, ErrLastAdmin), errors.Is(err, ErrUserDeleteBlocked):
+			case errors.Is(err, ErrLastAdmin), errors.Is(err, ErrLastSuper), errors.Is(err, ErrUserDeleteBlocked):
 				response.ErrorBadRequest(c, err.Error())
 			default:
 				response.ErrorInternal(c, "删除用户失败")
@@ -508,12 +530,19 @@ func handleToggleStatus(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		// 普通管理员不能启用/停用超管（2026-12-03）。
+		if actor, _ := currentUser(db, c); true {
+			if err := guardSuperTarget(db, actor, userID); err != nil {
+				response.ErrorForbidden(c, err.Error())
+				return
+			}
+		}
 
 		if err := ToggleUserStatus(db, userID); err != nil {
 			switch {
 			case errors.Is(err, ErrUserNotFound):
 				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
-			case errors.Is(err, ErrLastAdmin):
+			case errors.Is(err, ErrLastAdmin), errors.Is(err, ErrLastSuper):
 				response.ErrorBadRequest(c, err.Error())
 			default:
 				response.ErrorInternal(c, "切换用户状态失败")
@@ -539,6 +568,13 @@ func handleResetPassword(db *gorm.DB) gin.HandlerFunc {
 		userID, ok := parseUserID(c)
 		if !ok {
 			return
+		}
+		// 普通管理员不能重置超管密码（2026-12-03）：否则可以直接接管超管账号。
+		if actor, _ := currentUser(db, c); true {
+			if err := guardSuperTarget(db, actor, userID); err != nil {
+				response.ErrorForbidden(c, err.Error())
+				return
+			}
 		}
 		if err := ResetPassword(db, userID, req.NewPassword); err != nil {
 			if errors.Is(err, ErrPasswordTooShort) || errors.Is(err, ErrPasswordTooLong) {
@@ -579,9 +615,15 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 	authGroup.PUT("/auth/password", handleChangePassword(db))
 	authGroup.POST("/auth/apikey", handleRegenerateAPIKey(db))
 
-	adminGroup.GET("/users", handleGetAllUsers(db))
-	adminGroup.PUT("/users/:id", handleUpdateUser(db))
-	adminGroup.DELETE("/users/:id", handleDeleteUser(db))
-	adminGroup.PUT("/users/:id/status", handleToggleStatus(db))
-	adminGroup.PUT("/users/:id/password", handleResetPassword(db))
+	// 用户管理相关接口按 AdminPermUsers 细粒度放行（2026-12-03）：
+	// 超管恒通过，普通管理员要勾了「用户管理」才能用。
+	userPerm := RequireAdminPerm(db, AdminPermUsers)
+	adminGroup.GET("/users", userPerm, handleGetAllUsers(db))
+	adminGroup.PUT("/users/:id", userPerm, handleUpdateUser(db))
+	adminGroup.DELETE("/users/:id", userPerm, handleDeleteUser(db))
+	adminGroup.PUT("/users/:id/status", userPerm, handleToggleStatus(db))
+	adminGroup.PUT("/users/:id/password", userPerm, handleResetPassword(db))
+
+	// 超管专属（设超管、给管理员授权）与权限自述。
+	RegisterAdminPermRoutes(authGroup, adminGroup, db)
 }

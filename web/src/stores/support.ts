@@ -26,9 +26,12 @@ const {
   dismissedVersion: KEY_DISMISSED_VERSION,
   permanentSuppressed: KEY_PERMANENT_SUPPRESSED,
   autoPromptVersion: KEY_AUTO_PROMPT_VERSION,
+  bannerDismissedVersion: KEY_BANNER_DISMISSED_VERSION,
   updateDismissed: KEY_UPDATE_DISMISSED,
 } = SUPPORT_STORAGE_KEYS
 const KEY_LEGACY_PROMPT_DISMISSED = PROVABLE_RENTAL_LEGACY_KEYS[0]
+const KEY_LEGACY_BANNER_SEEN_VERSION = 'rental.donate_banner_seen_version'
+const KEY_LEGACY_BANNER_DISMISSED = 'rental.donate_banner_dismissed'
 
 function lsGet(key: string): string | null {
   try {
@@ -69,17 +72,18 @@ export const useSupportStore = defineStore('support', () => {
   // ---- 服务端版本 ----
   const appVersion = ref('')
 
-  // 记忆的版本号：最近一次「已支持」上报成功时的应用版本
+  // 记忆的版本号：最近一次点击「已支持」时的应用版本
   const supportedVersion = ref(lsGet(KEY_SUPPORTED_VERSION) || '')
   // 当前版本是否已支持
   const donateSupported = ref(false)
 
-  // ---- 赞赏横幅（常驻展示，关闭不持久化）----
+  // ---- 赞赏横幅（按版本展示，关闭只记录当前版本）----
   const bannerVisible = ref(false)
+  const bannerDismissedVersion = ref(lsGet(KEY_BANNER_DISMISSED_VERSION) || '')
   const permanentSuppressed = ref(lsGet(KEY_PERMANENT_SUPPRESSED) === '1')
   const autoPromptVersion = ref(lsGet(KEY_AUTO_PROMPT_VERSION) || '')
 
-  /** 只有已支持意图/成功才写永久标记。 */
+  /** 只有已支持意图才写永久标记；旧 supported_version 的迁移也走这里。 */
   function markPermanentSuppressed() {
     lsSet(KEY_PERMANENT_SUPPRESSED, '1')
     permanentSuppressed.value = true
@@ -90,6 +94,12 @@ export const useSupportStore = defineStore('support', () => {
     if (!appVersion.value) return
     autoPromptVersion.value = appVersion.value
     lsSet(KEY_AUTO_PROMPT_VERSION, appVersion.value)
+  }
+
+  function markBannerDismissed() {
+    if (!appVersion.value) return
+    bannerDismissedVersion.value = appVersion.value
+    lsSet(KEY_BANNER_DISMISSED_VERSION, appVersion.value)
   }
 
   // ---- 新版本提示条 ----
@@ -246,10 +256,10 @@ export const useSupportStore = defineStore('support', () => {
     migrateLegacyPromptState()
     refreshSupported()
 
-    if (!donateSupported.value) {
-      maybeShowBanner()
-      // 未支持过的用户按版本自动弹；版本接口失败时不自动弹。
-      if (appVersion.value && !permanentSuppressed.value) setTimeout(scheduleModal, 1500)
+    maybeShowBanner()
+    // 未支持过的用户按版本自动弹；版本接口失败时不自动弹。
+    if (appVersion.value && !permanentSuppressed.value && !donateSupported.value) {
+      setTimeout(scheduleModal, 1500)
     }
     maybeCheckUpdate()
   }
@@ -269,23 +279,47 @@ export const useSupportStore = defineStore('support', () => {
 
   /** 旧 supported_version 视为已支持；旧 dismissed 记录与含糊永久键不再永久抑制。 */
   function migrateLegacyPromptState() {
+    if (supportedVersion.value === 'unknown' && appVersion.value) {
+      supportedVersion.value = appVersion.value
+      lsSet(KEY_SUPPORTED_VERSION, appVersion.value)
+    }
     if (supportedVersion.value) markPermanentSuppressed()
+    if (!autoPromptVersion.value) {
+      const legacyDismissedVersion = lsGet(KEY_DISMISSED_VERSION)
+      if (legacyDismissedVersion) {
+        autoPromptVersion.value = legacyDismissedVersion
+        lsSet(KEY_AUTO_PROMPT_VERSION, legacyDismissedVersion)
+      }
+    }
+    if (!bannerDismissedVersion.value) {
+      const legacyBannerDismissedVersion = lsGet(KEY_LEGACY_BANNER_SEEN_VERSION)
+        || lsGet(KEY_LEGACY_BANNER_DISMISSED)
+      if (legacyBannerDismissedVersion) {
+        bannerDismissedVersion.value = legacyBannerDismissedVersion
+        lsSet(KEY_BANNER_DISMISSED_VERSION, legacyBannerDismissedVersion)
+      }
+    }
     lsRemove(KEY_LEGACY_PROMPT_DISMISSED)
     lsRemove(KEY_DISMISSED_START)
     lsRemove(KEY_DISMISSED_VERSION)
+    lsRemove(KEY_LEGACY_BANNER_SEEN_VERSION)
+    lsRemove(KEY_LEGACY_BANNER_DISMISSED)
+    lsRemove('rental.donate_prompt_seen')
+    lsRemove('rental.donate_support_seen')
     permanentSuppressed.value = lsGet(KEY_PERMANENT_SUPPRESSED) === '1' || !!supportedVersion.value
   }
 
   function maybeShowBanner() {
-    // 横幅常驻展示：未支持当前版本前每次进入都显示；关闭不记忆
-    if (donateSupported.value) return
-    bannerVisible.value = true
+    bannerVisible.value = !!appVersion.value
+      && !donateSupported.value
+      && bannerDismissedVersion.value !== appVersion.value
   }
 
   /** 关闭横幅：只记当前版本已提示，升级后仍会再弹。 */
   function dismissBanner() {
     bannerVisible.value = false
     markVersionPrompted()
+    markBannerDismissed()
   }
 
   async function maybeCheckUpdate() {
@@ -310,6 +344,16 @@ export const useSupportStore = defineStore('support', () => {
     if (updateInfo.value?.latest) lsSet(KEY_UPDATE_DISMISSED, updateInfo.value.latest)
   }
 
+  /** 点击【已支持】的意图即永久抑制，并隐藏当前版本横幅；金额上报失败也不回滚。 */
+  function supportedIntent() {
+    markPermanentSuppressed()
+    supportedVersion.value = appVersion.value || 'unknown'
+    lsSet(KEY_SUPPORTED_VERSION, supportedVersion.value)
+    refreshSupported()
+    bannerVisible.value = false
+    errorText.value = ''
+  }
+
   /** 【暂不支持】/ 关闭弹窗：只记当前版本已提示，升级后仍会再弹。 */
   function dismiss() {
     show.value = false
@@ -319,7 +363,6 @@ export const useSupportStore = defineStore('support', () => {
 
   /** 【已支持】上报匿名支持计数（amount 为赞赏金额，元）。 */
   async function confirmSupported(amount?: number): Promise<boolean> {
-    markPermanentSuppressed()
     sending.value = true
     errorText.value = ''
     let ok = false
@@ -331,9 +374,6 @@ export const useSupportStore = defineStore('support', () => {
     }
     sending.value = false
     if (ok) {
-      supportedVersion.value = appVersion.value
-      lsSet(KEY_SUPPORTED_VERSION, appVersion.value)
-      refreshSupported()
       show.value = false
       bannerVisible.value = false
     } else {
@@ -345,6 +385,8 @@ export const useSupportStore = defineStore('support', () => {
   /** 横幅/设置页入口：手动打开只记当前版本已提示，不永久抑制。 */
   function open() {
     markVersionPrompted()
+    markBannerDismissed()
+    bannerVisible.value = false
     errorText.value = ''
     show.value = true
   }
@@ -392,7 +434,7 @@ export const useSupportStore = defineStore('support', () => {
     bannerVisible,
     permanentSuppressed,
     autoPromptVersion,
-    markPermanentSuppressed,
+    supportedIntent,
     updateInfo,
     updateBannerVisible,
     updateDialogVisible,

@@ -156,7 +156,7 @@ const SETTING_GROUPS: SettingGroup[] = [
     items: [
       {
         key: 'rental_pay_cycle', label: '缴费周期', type: 'select',
-        hint: '月付每月一张账单；季付/半年付/年付每 3/6/12 个月收一次固定费，水电梯度仍按月抄。',
+        hint: '月付每月一张账单；两月付/季付/半年付/年付每 2/3/6/12 个月收一次固定费，水电梯度仍按月抄。',
         // 选项从 utils/cycle.ts 的 payCycleOptions 派生（与后端 ConfigDef.Options、
         // cycleLabel 同一张词表），新增周期时只改那一处，系统配置与台账配置不会走偏。
         options: payCycleOptions.map((o) => ({ value: o.value, label: `${o.label}（每 ${cycleMonths(o.value)} 个月一张账单）` })),

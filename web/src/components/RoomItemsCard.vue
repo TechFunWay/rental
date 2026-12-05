@@ -112,6 +112,16 @@
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">物品名称 *</label>
           <input v-model="form.name" class="input-field" :maxlength="60" placeholder="如 路由器 / 洗衣机 / 钥匙" />
+          <!-- 常用设施快捷勾选（issue #9）：点一下就填进名称，省得每次手打。
+               只是「填名称」的便捷入口，不改变物品台账的数据结构。 -->
+          <div class="flex flex-wrap gap-1.5 mt-1.5">
+            <button
+              v-for="preset in itemPresets" :key="preset" type="button"
+              class="text-[11px] px-2 py-1 rounded-full border border-border text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+              :class="form.name === preset ? '!bg-brand-500/10 !text-brand-600 dark:!text-brand-300 !border-brand-500/40' : ''"
+              @click="form.name = preset"
+            >{{ preset }}</button>
+          </div>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
@@ -400,6 +410,14 @@ async function save() {
     saving.value = false
   }
 }
+
+// 常用设施预设（issue #9）：粉丝反馈「房屋设施 添加 比如 床 衣柜 冰箱 洗衣机
+// 油烟机 等 提供勾选」。点一下就填进物品名称，仍是普通物品行，不新增数据结构。
+const itemPresets = [
+  '床', '床垫', '衣柜', '沙发', '茶几', '餐桌', '书桌', '空调',
+  '冰箱', '洗衣机', '热水器', '油烟机', '燃气灶', '电视', '微波炉', '路由器',
+  '钥匙', '门禁卡', '电表卡', '水卡',
+]
 
 const confirmState = ref({ show: false, message: '', action: null as null | (() => Promise<void>) })
 

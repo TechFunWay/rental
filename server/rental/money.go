@@ -33,6 +33,15 @@ func usage(last, now float64) float64 {
 	return now - last
 }
 
+// nonNegative 负数归零：按账单金额（issue #8）只接受非负金额，前端传负数
+// 时按 0 处理（= 不启用该表种的金额计费），不让脏数据影响计费。
+func nonNegative(v float64) float64 {
+	if v < 0 || math.IsNaN(v) {
+		return 0
+	}
+	return v
+}
+
 // meterFee = round2(max(0, now-last) × price)。
 func meterFee(last, now, price float64) float64 {
 	return round2(usage(last, now) * price)

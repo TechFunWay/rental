@@ -8,6 +8,7 @@
 import { getBillingDefaults } from '../api/rental'
 import type { RoomBilling } from '../api/rental'
 import { cycleLabel, cycleMonths, normalizeCycle, type PayCycle } from './cycle'
+import { normalizePaymentRounding, type PaymentRoundingMode } from './payment'
 
 export type WaterMode = 'meter' | 'monthly'
 
@@ -47,6 +48,8 @@ export interface BillingDefaults {
   elecEnabled: boolean
   /** 是否启用燃气表（同上） */
   gasEnabled: boolean
+  /** 收款金额抹零方式 */
+  paymentRounding: PaymentRoundingMode
 }
 
 export const defaultBilling: BillingDefaults = {
@@ -55,6 +58,7 @@ export const defaultBilling: BillingDefaults = {
   payCycle: 'monthly', payDay: 0, remindDays: 3,
   // 表种默认启用：与后端 ConfigDef 默认值一致，避免首屏闪一下再消失。
   elecEnabled: true, gasEnabled: true,
+  paymentRounding: 'off',
 }
 
 function toNumber(v: string, fallback: number): number {
@@ -87,6 +91,7 @@ export async function fetchBillingDefaults(): Promise<BillingDefaults> {
       // 那种严格判断，否则老台账会被误判成「已关闭」而隐藏整块抄表输入）。
       elecEnabled: d.elec_enabled !== false,
       gasEnabled: d.gas_enabled !== false,
+      paymentRounding: normalizePaymentRounding(d.payment_rounding),
     }
   } catch {
     return { ...defaultBilling }

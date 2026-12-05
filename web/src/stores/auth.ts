@@ -120,12 +120,7 @@ export const useAuthStore = defineStore('auth', () => {
             // 服务端只在本应用确实靠网关注入身份登录时才回 gateway；其余情况
             // （直连端口、应用自己的令牌）都算应用会话。
             sessionSource.value = res.data.data?.session_source === 'gateway' ? 'gateway' : 'app'
-            try {
-              const secRes = await getSecurityQuestions()
-              if (secRes.data?.code === 0) {
-                hasSecurityQuestions.value = !!secRes.data.data?.has_questions
-              }
-            } catch {}
+            await loadSecurityQuestions()
             try {
               const metaRes = await getUserConfigMeta()
               if (metaRes.data?.code === 0 && Array.isArray(metaRes.data.data)) {
@@ -261,18 +256,34 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(DISMISS_KEY, String(Date.now()))
   }
 
-  function refreshSecurityQuestions() {
-    if (!token.value) return
-    getSecurityQuestions()
-      .then(res => {
-        if (res.data?.code === 0) {
-          hasSecurityQuestions.value = !!res.data.data?.has_questions
-          if (hasSecurityQuestions.value) {
-            localStorage.removeItem(DISMISS_KEY)
-          }
+  async function loadSecurityQuestions() {
+    try {
+      const res = await getSecurityQuestions()
+      if (res.data?.code === 0 && typeof res.data.data?.has_questions === 'boolean') {
+        hasSecurityQuestions.value = res.data.data.has_questions
+        if (hasSecurityQuestions.value) {
+          securityPromptDismissed.value = false
+          localStorage.removeItem(DISMISS_KEY)
         }
-      })
-      .catch(() => {})
+        return
+      }
+    } catch {}
+
+    // 老版本或网关会话的兼容兜底：/auth/me 同样返回权威的 has_security_questions。
+    // 不能因为安全问题接口短暂失败就把“已设置”误判成“未设置”。
+    try {
+      const res = await getCurrentUser()
+      if (res.data?.code === 0 && typeof res.data.data?.has_security_questions === 'boolean') {
+        hasSecurityQuestions.value = res.data.data.has_security_questions
+      }
+    } catch {}
+  }
+
+  function refreshSecurityQuestions() {
+    // 飞牛网关域没有本地 token，但 user 已由 /auth/check 回填；这里必须认 user，
+    // 否则个人资料页保存后 store 仍是旧值，返回总览会继续弹“未设置”。
+    if (!user.value) return Promise.resolve()
+    return loadSecurityQuestions()
   }
 
   return { token, user, requireLogin, allowRegister, registerPhoneEnabled, registerPhoneRequired, tenantPortalEnabled, setupRequired, siteTitle, hasSecurityQuestions, securityPromptDismissed, sessionSource, isAuthenticated, isAdmin, isTenant, isLandlord, isPendingUser, init, resetInit, setToken, setUser, endSession, logout, checkSetupRequired, dismissSecurityPrompt, refreshSecurityQuestions }

@@ -75,22 +75,35 @@ func meterSwitchesFor(db *gorm.DB, ledgerID uint) meterSwitches {
 // MeterRecord 每房每月的三表读数。(room, period) 唯一，
 // 重复录入按覆盖处理（改数即重新保存）。UserID 是「录入人」戳。
 type MeterRecord struct {
-	ID       uint    `gorm:"primarykey" json:"id"`
-	UserID   uint    `gorm:"index" json:"-"`
-	LedgerID uint    `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	RoomID   uint    `gorm:"index" json:"room_id"`
-	Period   string  `gorm:"not null;index" json:"period"` // YYYY-MM
+	ID       uint   `gorm:"primarykey" json:"id"`
+	UserID   uint   `gorm:"index" json:"-"`
+	LedgerID uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	RoomID   uint   `gorm:"index" json:"room_id"`
+	Period   string `gorm:"not null;index" json:"period"` // YYYY-MM
 	// ReadAt 抄表时间（2026-10-30 粉丝反馈「水表能不能添加上抄时间」）。
 	//
 	// 账期只说明「这是哪个月的表」，回答不了「几号上门抄的」——房东与租客核对
 	// 读数争议（换表、漏抄、代抄）要看时点。存 YYYY-MM-DD（日期粒度足够，
 	// 手填成本最低），空串 = 没填（老数据或用户不想记）。
 	// **不参与任何计费**，纯粹是台账凭证。
-	ReadAt   string  `gorm:"size:10" json:"read_at"`
-	Water    float64 `gorm:"default:0" json:"water"`
-	Elec     float64 `gorm:"default:0" json:"elec"`
-	Gas      float64 `gorm:"default:0" json:"gas"`
-	Note     string  `json:"note"`
+	ReadAt string  `gorm:"size:10" json:"read_at"`
+	Water  float64 `gorm:"default:0" json:"water"`
+	Elec   float64 `gorm:"default:0" json:"elec"`
+	Gas    float64 `gorm:"default:0" json:"gas"`
+	Note   string  `json:"note"`
+
+	// 按账单金额计费（GitHub issue #8，2026-12-03 粉丝需求）。
+	//
+	// 场景：水电气由水务/电力/燃气公司上门抄表并在官方小程序出账，房东只需照抄
+	// 最终金额；且是阶梯差价 + 固定排污附加费，按固定单价换算根本对不上。
+	//
+	// 语义：某表种的 BillXxxAmount **> 0 时**，本期该表种直接按这个金额收，
+	// 读数（Water/Elec/Gas）只作备注留存、不参与计算；为 0 时行为与改造前完全
+	// 一致（按读数差 × 单价）。用「0 = 未启用」而不是加一个全局开关：房东可能
+	// 这月照抄金额、下月又想按读数算，逐月逐表种独立更灵活，且存量数据零影响。
+	BillWaterAmount float64 `gorm:"default:0" json:"bill_water_amount"`
+	BillElecAmount  float64 `gorm:"default:0" json:"bill_elec_amount"`
+	BillGasAmount   float64 `gorm:"default:0" json:"bill_gas_amount"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -304,6 +317,14 @@ func fillMeterRows(db *gorm.DB, c *gin.Context, rows []meterRow) {
 	}
 }
 
+// float64PtrValue 取可选数值的值；未传按 0，负数归零。
+func float64PtrValue(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return nonNegative(*v)
+}
+
 // meterUsage 本期用量：倒挂（换表）按 0。
 func meterUsage(prev, now float64) float64 {
 	if now < prev {
@@ -316,15 +337,19 @@ func meterUsage(prev, now float64) float64 {
 func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
-			RoomID uint    `json:"room_id" binding:"required"`
-			Period string  `json:"period" binding:"required"`
+			RoomID uint   `json:"room_id" binding:"required"`
+			Period string `json:"period" binding:"required"`
 			// ReadAt 抄表时间（YYYY-MM-DD，选填）；ReadAtSet 让「显式清空」与
 			// 「没传」区分开——编辑时用户可能要把填错的日期删掉。
-			ReadAt    *string `json:"read_at"`
-			Water     float64 `json:"water"`
-			Elec      float64 `json:"elec"`
-			Gas       float64 `json:"gas"`
-			Note      string  `json:"note"`
+			ReadAt *string `json:"read_at"`
+			Water  float64 `json:"water"`
+			Elec   float64 `json:"elec"`
+			Gas    float64 `json:"gas"`
+			Note   string  `json:"note"`
+			// 按账单金额计费（issue #8）：>0 时本期该表种直接按金额收，读数只作备注。
+			BillWaterAmount *float64 `json:"bill_water_amount"`
+			BillElecAmount  *float64 `json:"bill_elec_amount"`
+			BillGasAmount   *float64 `json:"bill_gas_amount"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请选择房间与账期")
@@ -354,6 +379,17 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 		err := q.First(&rec).Error
 		if err == nil {
 			rec.Water, rec.Elec, rec.Gas, rec.Note = req.Water, req.Elec, req.Gas, strings.TrimSpace(req.Note)
+			// 金额是部分更新语义：旧客户端只改备注/读数时不能把已填金额清成 0；
+			// 显式传 0 才表示清零。
+			if req.BillWaterAmount != nil {
+				rec.BillWaterAmount = nonNegative(*req.BillWaterAmount)
+			}
+			if req.BillElecAmount != nil {
+				rec.BillElecAmount = nonNegative(*req.BillElecAmount)
+			}
+			if req.BillGasAmount != nil {
+				rec.BillGasAmount = nonNegative(*req.BillGasAmount)
+			}
 			// 只覆盖客户端显式传了的抄表时间：没传就保留原值，
 			// 免得「只改读数」把之前记的时间弄丢。
 			if req.ReadAt != nil {
@@ -370,6 +406,10 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 			UserID: currentUserID(c), LedgerID: room.LedgerID, RoomID: room.ID, Period: req.Period, // UserID 录入人戳
 			ReadAt: readAt,
 			Water:  req.Water, Elec: req.Elec, Gas: req.Gas, Note: strings.TrimSpace(req.Note),
+
+			BillWaterAmount: float64PtrValue(req.BillWaterAmount),
+			BillElecAmount:  float64PtrValue(req.BillElecAmount),
+			BillGasAmount:   float64PtrValue(req.BillGasAmount),
 		}
 		if err := db.Create(&rec).Error; err != nil {
 			response.ErrorInternal(c, "保存抄表记录失败")
@@ -453,6 +493,7 @@ func settleMeterRecord(db *gorm.DB, bill *Bill) {
 		UserID: bill.UserID, LedgerID: bill.LedgerID, RoomID: bill.RoomID, Period: bill.Period,
 		ReadAt: time.Now().Format("2006-01-02"),
 		Water:  bill.WaterNow, Elec: bill.ElecNow, Gas: bill.GasNow,
+		BillWaterAmount: bill.BillWaterAmount, BillElecAmount: bill.BillElecAmount, BillGasAmount: bill.BillGasAmount,
 		Note: "随账单生成",
 	})
 }
@@ -467,7 +508,7 @@ func settleMeterRecord(db *gorm.DB, bill *Bill) {
 // 与 settleMeterRecord 的「已有记录不覆盖」相反，这里是**用户刚刚改过的读数**，
 // 账单即最新意图，台账必须跟上；备注等其它字段不动。
 // 失败只记日志、不影响账单保存主流程（与 settle 同一容错口径）。
-func syncMeterRecordFromBill(db *gorm.DB, bill *Bill) {
+func syncMeterRecordFromBill(db *gorm.DB, bill *Bill, syncAmounts bool) {
 	var rec MeterRecord
 	q := db.Where("room_id = ? AND period = ?", bill.RoomID, bill.Period)
 	if ledgerColumnReady(db, "meter_records") {
@@ -489,6 +530,22 @@ func syncMeterRecordFromBill(db *gorm.DB, bill *Bill) {
 	if rec.Gas != bill.GasNow {
 		rec.Gas = bill.GasNow
 		changed = true
+	}
+	// 只有请求显式带了金额字段才同步金额；旧客户端/只改备注的请求不能
+	// 用账单里的旧 0 值覆盖抄表台账已填的官方账单金额。
+	if syncAmounts {
+		if rec.BillWaterAmount != bill.BillWaterAmount {
+			rec.BillWaterAmount = bill.BillWaterAmount
+			changed = true
+		}
+		if rec.BillElecAmount != bill.BillElecAmount {
+			rec.BillElecAmount = bill.BillElecAmount
+			changed = true
+		}
+		if rec.BillGasAmount != bill.BillGasAmount {
+			rec.BillGasAmount = bill.BillGasAmount
+			changed = true
+		}
 	}
 	if !changed {
 		return

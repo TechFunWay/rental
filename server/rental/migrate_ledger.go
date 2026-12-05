@@ -25,6 +25,8 @@ import (
 var ledgerScopedTables = []string{
 	"rooms", "tenants", "contracts", "tenant_attachments", "tenant_applications",
 	"meter_records", "bills", "bill_items", "payments", "fee_items",
+	"rental_custom_meters", "rental_custom_meter_readings",
+	"rental_custom_meter_allocations", "rental_custom_meter_shares",
 }
 
 // oldGlobalIndexes 是 v0.3.3 建立的**全局**唯一索引，0.5.1 要换成按台账版本。

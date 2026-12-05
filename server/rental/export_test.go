@@ -63,6 +63,17 @@ func setupExportEnv(t *testing.T) *exportTestEnv {
 
 	// 与生产同一条装配路径：SetupAdmin → setupExportRoutes。
 	engine := gin.New()
+	// 导出存档现在需要 backup 管理权限；测试夹具显式造一个超管上下文，
+	// 保持原用例考的是导出逻辑而不是权限闸。
+	super := database.User{Username: "export-super", Password: "x", Role: "admin", Status: 1, IsSuper: true}
+	if err := db.Create(&super).Error; err != nil {
+		t.Fatalf("seed export super: %v", err)
+	}
+	engine.Use(func(c *gin.Context) {
+		c.Set("userID", super.ID)
+		c.Set("role", super.Role)
+		c.Next()
+	})
 	setupExportRoutes(engine.Group("/api"), db)
 
 	return &exportTestEnv{r: engine, db: db, dir: dir}

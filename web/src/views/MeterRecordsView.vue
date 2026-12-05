@@ -179,6 +179,23 @@
         <p v-if="readingBackwards" class="text-xs text-amber-600 dark:text-amber-300">
           有读数小于上期，如为换表请忽略；用量将按 0 计。
         </p>
+        <!-- 按账单金额计费（issue #8）：水电气由官方出账时，直接照抄金额，
+             读数只作备注不参与计算。填 0 或留空 = 仍按读数 × 单价算。 -->
+        <div class="space-y-2 rounded-xl border border-border p-2.5 sm:p-3">
+          <div>
+            <span class="text-xs font-semibold text-muted-foreground">按账单金额（选填）</span>
+            <p class="text-[11px] text-muted-foreground mt-0.5">
+              水电气由水务/电力/燃气公司出账时，直接填本期实际金额即可，上面读数只作备注、不参与计算。
+              留空或填 0 表示仍按「读数差 × 单价」计费。
+            </p>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div v-for="m in meterFields" :key="`amt-${m.key}`">
+              <label class="text-xs font-semibold text-muted-foreground block mb-1.5">{{ m.label }}金额（元）</label>
+              <input v-model.number="form[m.amountKey]" type="number" step="0.01" min="0" class="input-field" placeholder="留空按读数算" />
+            </div>
+          </div>
+        </div>
         <!-- 表盘照片（选填）：现场拍照留档，日后和读数互相印证 -->
         <div class="space-y-2 rounded-xl border border-border p-2.5 sm:p-3">
           <div>
@@ -233,6 +250,9 @@
       </div>
     </Modal>
 
+    <!-- 自定义表（issue #10）：额外的表（如热水器电表）与跨房共用表 -->
+    <CustomMetersCard :rooms="allRooms" :can-edit="canEditMeters" class="mt-3" @changed="load(page)" />
+
     <ConfirmDialog
       v-model="confirmState.show"
       title="删除抄表记录"
@@ -246,6 +266,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import CustomMetersCard from '../components/CustomMetersCard.vue'
 import DateField from '../components/DateField.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import MeterPhotoPicker from '../components/MeterPhotoPicker.vue'
@@ -342,6 +363,8 @@ const saving = ref(false)
 const formError = ref('')
 const form = reactive({
   id: 0, room_id: 0, period: '', read_at: '', water: 0, elec: 0, gas: 0, note: '',
+  // 按账单金额计费（issue #8）：>0 时本期该表种按金额收，读数只作备注。
+  bill_water_amount: 0, bill_elec_amount: 0, bill_gas_amount: 0,
 })
 // 用户改过读数后才显示倒挂提醒，避免刚打开弹窗就见警告。
 const formTouched = ref(false)
@@ -351,9 +374,9 @@ const formPrev = ref<{ water: number; elec: number; gas: number } | null>(null)
 // 录入表单里的表种字段：关掉的表不渲染输入框（也就不会被误填）。
 const meterFields = computed(() =>
   [
-    { key: 'water' as const, label: '水表读数', unit: '吨' },
-    { key: 'elec' as const, label: '电表读数', unit: '度' },
-    { key: 'gas' as const, label: '燃气表读数', unit: '方' },
+    { key: 'water' as const, label: '水表读数', unit: '吨', amountKey: 'bill_water_amount' as const },
+    { key: 'elec' as const, label: '电表读数', unit: '度', amountKey: 'bill_elec_amount' as const },
+    { key: 'gas' as const, label: '燃气表读数', unit: '方', amountKey: 'bill_gas_amount' as const },
   ].filter((m) => (m.key === 'elec' ? elecEnabled.value : m.key === 'gas' ? gasEnabled.value : true)),
 )
 
@@ -401,6 +424,9 @@ function openForm(r?: MeterRecord) {
     form.elec = r.elec
     form.gas = r.gas
     form.note = r.note
+    form.bill_water_amount = r.bill_water_amount ?? 0
+    form.bill_elec_amount = r.bill_elec_amount ?? 0
+    form.bill_gas_amount = r.bill_gas_amount ?? 0
     guessPrev(r.room_id, r.period)
   } else {
     form.id = 0
@@ -413,6 +439,9 @@ function openForm(r?: MeterRecord) {
     form.elec = 0
     form.gas = 0
     form.note = ''
+    form.bill_water_amount = 0
+    form.bill_elec_amount = 0
+    form.bill_gas_amount = 0
     if (form.room_id) guessPrev(form.room_id, form.period)
   }
   showForm.value = true
@@ -477,6 +506,9 @@ async function save() {
       read_at: form.read_at,
       water: Number(form.water) || 0, elec: Number(form.elec) || 0, gas: Number(form.gas) || 0,
       note: form.note,
+      bill_water_amount: Number(form.bill_water_amount) || 0,
+      bill_elec_amount: Number(form.bill_elec_amount) || 0,
+      bill_gas_amount: Number(form.bill_gas_amount) || 0,
     })
     if (res.data?.code === 0) {
       showForm.value = false

@@ -32,6 +32,9 @@ type billingConfig struct {
 	// 不再每月一张，而是每个缴费周期一张（季付每 3 个月一张），固定费与包月
 	// 水费按周期月数计、读数是一个周期的累计用量，提醒也只在周期到期前出现。
 	CycleBilling bool
+	// AnchorDay 出账日锚点（1-28，1=按自然月整月）。
+	// 见 Tenant.BillingAnchorDay 与 bill_period.go 的说明。
+	AnchorDay int
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +247,16 @@ func activeRoomTenants(db *gorm.DB, roomID uint, ledgerID *uint) []Tenant {
 	return tenants
 }
 
+// firstActiveTenant 该房第一个在租租户（按 id 升序，与 activeRoomTenants 同口径）。
+// 用于取入住/退租日期做按天折算；没有在租租户返回 nil。
+func firstActiveTenant(db *gorm.DB, room *Room) *Tenant {
+	tenants := activeRoomTenants(db, room.ID, roomLedgerRef(room))
+	if len(tenants) == 0 {
+		return nil
+	}
+	return &tenants[0]
+}
+
 // tenantWaterAmount 租户对指定计费方式显式设置的金额；未设置返回 0。
 func tenantWaterAmount(t Tenant, mode string) float64 {
 	if normalizeWaterMode(mode) == waterModeMonthly {
@@ -353,6 +366,15 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		remind = clampRemindDays(ledgerConfigInt(db, "rental_remind_days", room.LedgerID, defaultRemindDays))
 	}
 
+	// 出账日锚点：取第一个设置了非默认锚点的在租租户；都没有则为 1（整月）。
+	anchorDay := 1
+	for _, t := range tenants {
+		if t.BillingAnchorDay > 1 {
+			anchorDay = anchorDayClamp(t.BillingAnchorDay)
+			break
+		}
+	}
+
 	return billingConfig{
 		WaterMode:    mode,
 		WaterAmount:  amount,
@@ -360,6 +382,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		PayDay:       clampPayDay(payDay),
 		RemindDays:   clampRemindDays(remind),
 		CycleBilling: roomCycleBilling(tenants),
+		AnchorDay:    anchorDay,
 	}
 }
 
@@ -416,6 +439,7 @@ func handleBillingDefaults(db *gorm.DB) gin.HandlerFunc {
 			"elec_valley_price": d.ElecValleyPrice,
 			"gas_price":         d.GasPrice,
 			"remind_days":       d.RemindDays,
+			"payment_rounding":  d.PaymentRounding,
 			// 表种启停（2026-10-30 粉丝反馈）：抄表开票、房源表单、账单列表
 			// 都要据此隐藏用不到的表，跟着计费默认一起下发最省一次请求。
 			"elec_enabled": sw.ElecEnabled,
@@ -445,7 +469,7 @@ func validateTenantBilling(waterMode string, waterPrice, waterMonthlyFee float64
 		return "水费金额不能为负数"
 	}
 	if payCycle != "" && parsePayCycle(payCycle) == "" {
-		return "缴费周期无效，应为月付（monthly）、季付（quarterly）、半年付（semiannual）或年付（annual）"
+		return "缴费周期无效，应为月付（monthly）、两月付（bimonthly）、季付（quarterly）、半年付（semiannual）或年付（annual）"
 	}
 	if payDay < tenantFollowGlobal || payDay > payDayMax {
 		return "缴费日应为 1-28 号，0 表示不提醒，-1 表示跟随全局默认"

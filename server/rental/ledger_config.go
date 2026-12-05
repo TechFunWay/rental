@@ -124,6 +124,7 @@ type ledgerBillingDefaults struct {
 	PayCycle        string  `json:"pay_cycle"`
 	PayDay          int     `json:"pay_day"`
 	RemindDays      int     `json:"remind_days"`
+	PaymentRounding string  `json:"payment_rounding"`
 	HasOverride     bool    `json:"has_override"` // 该台账是否有任何覆盖值
 }
 
@@ -141,6 +142,7 @@ func ledgerBillingDefaultsFor(db *gorm.DB, ledgerID uint) ledgerBillingDefaults 
 		PayCycle:        normalizePayCycle(ledgerConfigString(db, "rental_pay_cycle", ledgerID, payCycleMonthly)),
 		PayDay:          clampPayDay(ledgerConfigInt(db, "rental_pay_day", ledgerID, 0)),
 		RemindDays:      clampRemindDays(ledgerConfigInt(db, "rental_remind_days", ledgerID, defaultRemindDays)),
+		PaymentRounding: normalizePaymentRounding(ledgerConfigString(db, paymentRoundingConfigKey, ledgerID, paymentRoundingOff)),
 	}
 	for _, key := range rentalConfigKeys {
 		if _, ok := ledgerConfigValue(db, key, ledgerID); ok {
@@ -157,6 +159,7 @@ var rentalConfigKeys = []string{
 	"rental_pay_cycle", "rental_pay_day",
 	"rental_elec_price", "rental_elec_peak_price", "rental_elec_valley_price",
 	"rental_gas_price", "rental_remind_days",
+	paymentRoundingConfigKey,
 	"rental_property_name", "rental_contact", "rental_receipt_note",
 	// 表种启停（2026-10-30 粉丝反馈）：必须列在这里，否则台账设置接口的
 	// 白名单会把开关挡掉——房东在界面上点了关，后端 400，以为关了其实没关。

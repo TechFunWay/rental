@@ -47,6 +47,15 @@ var (
 	ErrPasswordTooShort = errors.New("密码长度不能少于6位")
 	ErrPasswordTooLong  = errors.New("密码长度不能超过72字节")
 	ErrLastAdmin        = errors.New("不能降级、禁用或删除最后一个管理员")
+	// ErrLastSuper 最后一个仍启用的超级管理员不能被降级、停用或删除。
+	// 管理员可以有多个，但系统至少必须保留一个能授权他人的超管。
+	ErrLastSuper = errors.New("不能降级、禁用或删除最后一个超级管理员")
+	// ErrFirstUserMustAdmin 空实例的第一个账号必须是超级管理员，不能注册成租户，
+	// 否则实例会没有任何账号能进入后台完成初始化。
+	ErrFirstUserMustAdmin = errors.New("首个账号必须注册为管理员，不能注册为租户")
+	// ErrCannotTouchSuper 普通管理员试图编辑/停用/删除/重置超管账号时的统一提示。
+	// 只有超级管理员可以操作超级管理员（见 admin_perm_guard.go）。
+	ErrCannotTouchSuper = errors.New("只有超级管理员可以操作超级管理员账号")
 	ErrUserNotFound     = errors.New("用户不存在")
 	// ErrTenantPortalDisabled 是「租户门户已关闭」——管理员可通过系统配置
 	// rental_tenant_portal_enabled 关掉租客注册入口（关掉后已有租户账号不受影响）。
@@ -205,6 +214,12 @@ func RegisterWithRole(db *gorm.DB, username string, password string, phone strin
 		if err := tx.Model(&database.User{}).Count(&userCount).Error; err != nil {
 			return err
 		}
+		// 空实例的第一个账号决定后续谁能管理系统，因此不允许被注册成租户。
+		// 见 ErrFirstUserMustAdmin：这是「拒绝」而不是静默改成 admin，避免用户
+		// 以为自己注册的是租户，最后却拿到一个管理员账号。
+		if userCount == 0 && role == RoleTenant {
+			return ErrFirstUserMustAdmin
+		}
 
 		if userCount > 0 {
 			allowRegister, err := sysconfig.GetConfig(tx, "allow_register", 0)
@@ -271,12 +286,17 @@ func RegisterWithRole(db *gorm.DB, username string, password string, phone strin
 			status = 2
 		}
 
+		// 第一个注册的用户是**超级管理员**（2026-12-03 用户需求）：
+		// 「第一次注册的用户为超级管理员」。他拥有全部管理权限，并且是唯一能
+		// 授予/收回管理员身份的角色。后续管理员由超管在用户管理里添加或提权。
+		isSuper := userCount == 0 && assignedRole == RoleAdmin
 		user := database.User{
 			Username:    username,
 			Password:    hashedPassword,
 			Phone:       phone,
 			Role:        assignedRole,
 			Status:      status,
+			IsSuper:     isSuper,
 			APIKey:      auth.GenerateAPIKey(),
 			AuthVersion: 1,
 		}
@@ -617,6 +637,10 @@ type UserResponse struct {
 	// 手机号默认必填，却在任何界面都看不到，等于白收——现在随用户列表下发，
 	// 管理后台的用户列表与「等待审核」列表都能看到。
 	Phone string `json:"phone"`
+	// IsSuper 是否超级管理员（2026-12-03）：超管拥有全部管理权限且能授权他人。
+	IsSuper bool `json:"is_super"`
+	// AdminPerms 管理员细分权限项（超管忽略此字段）。
+	AdminPerms []string `json:"admin_perms"`
 }
 
 func GetAllUsers(db *gorm.DB, page int, pageSize int, search string) ([]UserResponse, int64, error) {
@@ -640,12 +664,14 @@ func GetAllUsers(db *gorm.DB, page int, pageSize int, search string) ([]UserResp
 	userResponses := make([]UserResponse, 0, len(users))
 	for _, u := range users {
 		userResponses = append(userResponses, UserResponse{
-			ID:        u.ID,
-			Username:  u.Username,
-			Role:      u.Role,
-			Status:    u.Status,
-			CreatedAt: u.CreatedAt.Format("2006-01-02 15:04:05"),
-			Phone:     u.Phone,
+			ID:         u.ID,
+			Username:   u.Username,
+			Role:       u.Role,
+			Status:     u.Status,
+			CreatedAt:  u.CreatedAt.Format("2006-01-02 15:04:05"),
+			Phone:      u.Phone,
+			IsSuper:    u.IsSuper,
+			AdminPerms: u.AdminPerms,
 		})
 	}
 
@@ -683,6 +709,15 @@ func UpdateUser(db *gorm.DB, userID uint, role *string, status *int) error {
 		if err := ensureAdminRemains(tx, target, role, status); err != nil {
 			return err
 		}
+		// 角色降级必须同步清理超管标识与细分权限，否则账号会留下"角色是普通用户、
+		// 数据库里却仍是超管"的脏状态；将来重新提为管理员时也可能意外恢复旧权限。
+		// 反向从普通用户提为管理员时同样清空，确保新管理员从零权限开始，由超管显式授权。
+		if role != nil {
+			if *role != RoleAdmin || target.Role != RoleAdmin {
+				updates["is_super"] = false
+				updates["admin_perms"] = "[]"
+			}
+		}
 		// v0.6.10：租户账号若已关联租户档案，禁止改角色。
 		//
 		// 为什么拦而不是顺手解绑：改了角色后，「档案绑着这个账号」与「这个账号
@@ -714,6 +749,17 @@ func ensureAdminRemains(db *gorm.DB, target database.User, newRole *string, newS
 	stillActive := newStatus == nil || *newStatus == 1
 	if stillAdmin && stillActive {
 		return nil
+	}
+	// 超级管理员是唯一能授权他人的角色，因此最后一个"仍启用的超管"比
+	// "最后一个管理员"更严格：即便还有普通管理员，也不能把唯一超管降级或停用。
+	if target.IsSuper {
+		n, err := countActiveSuperAdmins(db)
+		if err != nil {
+			return err
+		}
+		if n <= 1 {
+			return ErrLastSuper
+		}
 	}
 	var count int64
 	if err := db.Model(&database.User{}).Where("role = ? AND status = ?", "admin", 1).Count(&count).Error; err != nil {

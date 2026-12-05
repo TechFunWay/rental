@@ -483,7 +483,9 @@ func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defE
 		db.Model(&bill).UpdateColumn("receipt_no", receiptNo(bill.Period, bill.RoomNo, bill.ID))
 		// 新账单也落一份费用明细，单据/详情与合计同源（此前导入的新账单没有
 		// bill_items，单据只能走「固定列汇总」回退分支）。
-		syncBillItems(db, &bill, nil)
+		if err := syncBillItems(db, &bill, nil); err != nil {
+			return false, "保存账单明细失败"
+		}
 	} else {
 		if err := db.Save(&bill).Error; err != nil {
 			return false, "更新账单失败"
