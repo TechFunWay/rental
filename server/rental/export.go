@@ -46,6 +46,7 @@ import (
 	"smallgo/server/response"
 	"smallgo/server/scheduler"
 	"smallgo/server/sysconfig"
+	"smallgo/server/user"
 )
 
 // exportDirName 导出存档目录名，与框架备份的 backups/ 刻意不同名。
@@ -322,10 +323,14 @@ func runScheduledExport() {
 // 落到 adminGroup → 与框架 /api/backups 同一层鉴权（已登录 + 管理员）。
 func setupExportRoutes(admin *gin.RouterGroup, db *gorm.DB) {
 	exportDB = db
-	admin.GET("/rental/exports", handleListExports(db))
-	admin.POST("/rental/exports", handleCreateExport(db))
-	admin.GET("/rental/exports/:name/download", handleDownloadExport(db))
-	admin.DELETE("/rental/exports/:name", handleDeleteExport(db))
+	// 导出存档与备份同属"备份管理"权限；不能只挂在裸 adminGroup 上，
+	// 否则零权限管理员也能下载整库存档。
+	backupAdmin := admin.Group("")
+	backupAdmin.Use(user.RequireAdminPerm(db, user.AdminPermBackup))
+	backupAdmin.GET("/rental/exports", handleListExports(db))
+	backupAdmin.POST("/rental/exports", handleCreateExport(db))
+	backupAdmin.GET("/rental/exports/:name/download", handleDownloadExport(db))
+	backupAdmin.DELETE("/rental/exports/:name", handleDeleteExport(db))
 }
 
 // handleListExports 列出存档，并回带当前配置（前端配置区直接用这份数据渲染）。

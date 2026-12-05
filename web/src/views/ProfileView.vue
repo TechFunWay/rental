@@ -166,6 +166,9 @@ const apiKeySuccess = ref(false)
 const ownPhone = ref('')
 
 onMounted(async () => {
+  // 个人资料页与总览共用同一份安全问题状态。这里显式同步，避免页面显示
+  // “已设置”但 auth store 仍是旧值，返回总览又弹出未设置引导。
+  await authStore.refreshSecurityQuestions()
   try {
     const me = await getCurrentUser()
     if (me.data?.code === 0) ownPhone.value = me.data.data?.phone || ''

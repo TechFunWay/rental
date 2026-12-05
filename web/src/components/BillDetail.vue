@@ -5,7 +5,7 @@
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2 min-w-0">
           <span class="text-base font-bold text-foreground">{{ bill.room_no }}</span>
-          <span v-if="coveredMonths(bill.period, bill.pay_cycle, bill.coverage_end) > 1" class="badge !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle">{{ cycleLabel(bill.pay_cycle) }}</span>
+          <span v-if="coveredMonths(bill.period, bill.pay_cycle, bill.coverage_end, bill.coverage_start) > 1" class="badge !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle">{{ cycleLabel(bill.pay_cycle) }}</span>
         </div>
         <span class="badge shrink-0" :class="statusClass">{{ statusText }}</span>
       </div>
@@ -125,7 +125,7 @@
 import { computed } from 'vue'
 import MeterPhotoGallery from './MeterPhotoGallery.vue'
 import { arrearsOf, carryInOf, fmtMoney, isArrears, payableOf, type Bill, type BillItemDetail, type FeeItem } from '../api/rental'
-import { coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, cycleShort as cycleShortFn } from '../utils/cycle'
+import { coveredMonths, coveredPeriodText, cycleLabel, cycleShort as cycleShortFn } from '../utils/cycle'
 
 // 账单详情：全部费用项目（含自定义项目）逐项列出金额/已收/欠缴，
 // 附收款流水。数据来自 /api/rental/bills/:id（服务端算好分摊）。
@@ -150,12 +150,12 @@ const statusClass = computed(() => {
   return 'bg-rose-500/10 text-rose-600 dark:text-rose-300'
 })
 
-const coveredText = computed(() => coveredPeriodText(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end))
+const coveredText = computed(() => coveredPeriodText(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end, props.bill.coverage_start))
 // 角标 title：显示文字只有周期名，而年付房在非到期月出的水电账单同样带「年付」
 // 角标，所以 title 要说清「周期只管固定费，本单水电仍按月」，避免被误读成整单
 // 收了 N 个月租金。
 const cycleBadgeTitle = computed(() => {
-  const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end)
+  const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end, props.bill.coverage_start)
   // 整单按周期出账的账单（2026-12-01 粉丝反馈）：水电读数与包月水费也是这一整个
   // 周期的量，不能再说「本单水电按月」。
   if (props.bill.cycle_billing) {
@@ -166,9 +166,14 @@ const cycleBadgeTitle = computed(() => {
 // 缴费周期文案：多月周期写清覆盖区间与月数（季付 3 / 半年付 6 / 年付 12），
 // 月付直接显示周期名——不再把「非月付」一律说成季付。
 const cycleText = computed(() => {
-  const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end)
+  const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end, props.bill.coverage_start)
   const label = cycleLabel(props.bill.pay_cycle)
-  return months > 1 ? `${label}（${coveredText.value}，共 ${months} 个月）` : label
+  // 锚点日出账的月付也把真实日期与月数写出来：10-16~11-15 共 1 个月，
+  // 避免租客误以为仍是自然月。老账期没有精确日期时保持原文案。
+  if (months > 1 || /^\d{4}-\d{2}-\d{2}$/.test(props.bill.coverage_start || '')) {
+    return `${label}（${coveredText.value}，共 ${months} 个月）`
+  }
+  return label
 })
 
 // 明细行的周期缩写统一走 cycleShort（月/季/半/年）。

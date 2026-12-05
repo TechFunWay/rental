@@ -1,21 +1,23 @@
 <template>
   <div class="auth-root">
     <!-- Immersive background layers -->
-    <div class="bg-base"></div>
-    <div class="aurora aurora-1"></div>
-    <div class="aurora aurora-2"></div>
-    <div class="aurora aurora-3"></div>
-    <div class="grid-overlay"></div>
-    <div class="grain"></div>
-    <div class="vignette"></div>
+    <div class="auth-background" aria-hidden="true">
+      <div class="bg-base"></div>
+      <div class="aurora aurora-1"></div>
+      <div class="aurora aurora-2"></div>
+      <div class="aurora aurora-3"></div>
+      <div class="grid-overlay"></div>
+      <div class="grain"></div>
+      <div class="vignette"></div>
+    </div>
 
     <!-- Content -->
     <!-- 手机端（<640px）整页收紧：页边距 24→16、上下留白 48→20，品牌区与卡片
          内边距同步缩小，目标是登录/注册一屏内不出滚动条（375×667）。 -->
     <div class="auth-content relative z-10 flex flex-col items-center justify-center px-4 py-5 sm:px-6 sm:py-12">
-      <div class="w-full max-w-md">
+      <div class="auth-shell">
         <!-- Brand -->
-        <div class="flex flex-col items-center text-center mb-3.5 sm:mb-7 animate-fade-in">
+        <div class="auth-brand flex flex-col items-center text-center mb-3.5 sm:mb-7 animate-fade-in">
           <div class="logo-badge">
             <span class="font-display font-extrabold text-lg sm:text-xl text-white">{{ siteInitial }}</span>
           </div>
@@ -27,9 +29,9 @@
           <div class="card-glow"></div>
           <div class="auth-card">
             <div class="relative z-10">
-              <h2 class="font-display text-[1.35rem] sm:text-[1.75rem] leading-tight font-extrabold tracking-tight text-white">{{ title }}</h2>
-              <p v-if="subtitle" class="mt-1 sm:mt-2 text-xs sm:text-sm leading-5 text-white/50">{{ subtitle }}</p>
-              <div class="mt-4 sm:mt-7">
+              <h2 class="auth-card-title font-display text-[1.35rem] sm:text-[1.75rem] leading-tight font-extrabold tracking-tight text-white">{{ title }}</h2>
+              <p v-if="subtitle" class="auth-card-subtitle mt-1 sm:mt-2 text-xs sm:text-sm leading-5 text-white/50">{{ subtitle }}</p>
+              <div class="auth-card-body mt-4 sm:mt-7">
                 <slot />
               </div>
             </div>
@@ -37,7 +39,7 @@
         </div>
 
         <!-- Footer -->
-        <div v-if="$slots.footer" class="mt-4 sm:mt-7 text-center text-xs sm:text-sm text-white/50">
+        <div v-if="$slots.footer" class="auth-footer mt-4 sm:mt-7 text-center text-xs sm:text-sm text-white/50">
           <slot name="footer" />
         </div>
       </div>
@@ -66,15 +68,29 @@ const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUppe
   position: relative;
   min-height: 100vh;
   min-height: 100dvh; /* 手机端浏览器工具栏收展时 100vh 会超出可视区，dvh 跟随可视高度 */
-  overflow: hidden;
   background: #05050b;
   color: #fff;
+}
+
+/* 背景单独裁切：页面本身不设 overflow，避免浏览器预留滚动条槽把表单推离屏幕中线。 */
+.auth-background {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 /* content：与 auth-root 同高，dvh 跟随手机端可视高度（键盘弹出/工具栏收展不抖） */
 .auth-content {
   min-height: 100vh;
   min-height: 100dvh;
+}
+
+/* 认证表单按视口宽度流式缩放，并在所有尺寸下水平居中；不做 transform 缩放，
+   避免把手机端 16px 输入字号一起缩小导致 iOS/WebView 聚焦时页面放大。 */
+.auth-shell {
+  width: min(100%, 88vw, 28rem);
+  margin-inline: auto;
 }
 
 /* base radial wash */
@@ -253,6 +269,12 @@ const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUppe
    因此背景层 absolute（见上）、模糊滤镜全部只留桌面端，网格与噪点纹理层
    在手机端直接不渲染。 */
 @media (max-width: 640px) {
+  .auth-content {
+    padding-top: max(1.25rem, env(safe-area-inset-top));
+    padding-right: max(1rem, env(safe-area-inset-right));
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+    padding-left: max(1rem, env(safe-area-inset-left));
+  }
   .aurora {
     animation: none;
     will-change: auto;
@@ -265,6 +287,9 @@ const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUppe
     -webkit-backdrop-filter: none;
     /* 毛玻璃撤掉后把底色加实，保持卡片与背景的层次 */
     background: rgba(15, 15, 26, 0.92);
+  }
+  .card-glow {
+    inset: -28px 0;
   }
   .grid-overlay,
   .grain {
@@ -286,4 +311,50 @@ const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUppe
     border-radius: 1.1rem;
   }
 }
+
+/* 短屏（含 320×568 小屏与手机横屏）自动收紧纵向间距，让表单尽量保持居中；
+   内容仍高于视口时由页面自然滚动，绝不裁掉输入框或提交按钮。 */
+@media (max-height: 700px) and (max-width: 900px) {
+  .auth-content {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+  .auth-brand {
+    margin-bottom: 0.5rem;
+  }
+  .logo-badge {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 0.75rem;
+  }
+  .auth-card {
+    padding: 0.875rem;
+    border-radius: 1rem;
+  }
+  .auth-card-title {
+    font-size: 1.125rem;
+  }
+  .auth-card-subtitle {
+    margin-top: 0.25rem;
+    line-height: 1.25rem;
+  }
+  .auth-card-body {
+    margin-top: 0.75rem;
+  }
+  :deep(.auth-card-body form > :not([hidden]) ~ :not([hidden])) {
+    margin-top: 0.5rem;
+  }
+  :deep(.auth-card-body input) {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+  :deep(.auth-card-body .btn-premium) {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+  .auth-footer {
+    margin-top: 0.75rem;
+  }
+}
+
 </style>

@@ -130,7 +130,13 @@
                 </div>
               </td>
               <td class="py-3.5 px-4">
-                <span class="badge" :class="roleBadgeClass(user.role)">{{ roleLabel(user.role) }}</span>
+                <span class="badge" :class="roleBadgeClass(user.role)">
+                  {{ user.is_super ? '超级管理员' : roleLabel(user.role) }}
+                </span>
+                <!-- 普通管理员显示已授权的权限数量，一眼看出他能干什么 -->
+                <div v-if="user.role === 'admin' && !user.is_super" class="text-[11px] text-muted-foreground mt-1">
+                  {{ (user.admin_perms || []).length ? `已授权 ${user.admin_perms.length} 项` : '未授权任何权限' }}
+                </div>
               </td>
               <td class="py-3.5 px-4">
                 <span v-if="user.status === 2" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
@@ -146,14 +152,23 @@
               <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ user.created_at }}</td>
               <td class="py-3.5 px-6">
                 <div class="flex items-center justify-end gap-1">
-                  <button @click="handleToggleStatus(user)" :title="user.status === 1 ? '禁用' : '启用'" class="icon-btn hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10">
+                  <button v-if="canTouch(user)" @click="handleToggleStatus(user)" :title="user.status === 1 ? '禁用' : '启用'" class="icon-btn hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10">
                     <svg v-if="user.status === 1" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728L5.636 5.636"/></svg>
                     <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                   </button>
-                  <button @click="handleResetPassword(user)" title="重置密码" class="icon-btn hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10">
+                  <button v-if="canTouch(user)" @click="handleResetPassword(user)" title="重置密码" class="icon-btn hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
                   </button>
-                  <button @click="handleDelete(user)" title="删除" class="icon-btn hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10">
+                  <!-- 权限管理（2026-12-03）：只有超管能改角色与授权 -->
+                  <button
+                    v-if="myPerms.is_super && user.id !== myId"
+                    @click="openPermPanel(user)"
+                    :title="user.role === 'admin' ? '管理权限' : '设为管理员'"
+                    class="icon-btn hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-500/10"
+                  >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                  </button>
+                  <button v-if="canTouch(user)" @click="handleDelete(user)" title="删除" class="icon-btn hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                   </button>
                 </div>
@@ -246,6 +261,50 @@
       @confirm="doRejectLandlord"
     />
   </div>
+
+    <!-- 权限管理弹窗（2026-12-03）：超管把用户设为管理员，或给管理员勾选权限 -->
+    <Modal v-model="showPermPanel" :title="permTarget ? '权限管理 · ' + permTarget.username : '权限管理'">
+      <div v-if="permTarget" class="space-y-3">
+        <div class="rounded-xl border border-border p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-foreground">管理员身份</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">
+                普通用户没有后台权限；设为管理员后可勾选具体能做什么。
+              </p>
+            </div>
+            <label class="flex items-center gap-1.5 text-xs shrink-0">
+              <input v-model="permIsAdmin" type="checkbox" class="rounded" />
+              <span>是管理员</span>
+            </label>
+          </div>
+          <label v-if="permIsAdmin" class="flex items-center gap-1.5 text-xs pt-1 border-t border-border">
+            <input v-model="permIsSuper" type="checkbox" class="rounded" />
+            <span>设为超级管理员（拥有全部权限，且能管理其他管理员）</span>
+          </label>
+        </div>
+
+        <div v-if="permIsAdmin && !permIsSuper" class="rounded-xl border border-border p-3 space-y-2">
+          <p class="text-xs font-semibold text-foreground">可执行的管理操作</p>
+          <label v-for="d in permDefs" :key="d.key" class="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" class="mt-0.5 rounded" :value="d.key" v-model="permChecked" />
+            <span class="min-w-0">
+              <span class="text-xs font-medium text-foreground">{{ d.label }}</span>
+              <span class="block text-[11px] text-muted-foreground">{{ d.desc }}</span>
+            </span>
+          </label>
+        </div>
+
+        <p v-if="permError" class="text-sm text-destructive">{{ permError }}</p>
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="btn-ghost flex-1" @click="showPermPanel = false">取消</button>
+          <button type="button" class="btn-brand flex-1" :disabled="permSaving" @click="savePermPanel">
+            {{ permSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </Modal>
+
 </template>
 
 <script setup lang="ts">
@@ -256,8 +315,11 @@
 // 「成员与权限」里勾选（入口在顶栏的台账切换器里）。
 import { ref, computed, onMounted } from 'vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import {
+  getUsers, updateUser, toggleUserStatus, deleteUser, resetUserPassword,
+  getMyAdminPerms, setUserSuper, setUserAdminPerms, type AdminPermDef, type MyAdminPerms,
+} from '../api/user'
 import Modal from '../components/Modal.vue'
-import { getUsers, toggleUserStatus, deleteUser, resetUserPassword } from '../api/user'
 import { approveUser, getPendingUsers, rejectUser, type PendingUser } from '../api/ledger'
 import {
   approveLandlordApplication, getLandlordApplications, rejectLandlordApplication,
@@ -266,8 +328,10 @@ import {
 import { roleBadgeClass, roleLabel } from '../utils/role'
 import { passwordValidationError } from '../utils/password'
 import { toast } from '../utils/toast'
+import request from '../api/request'
 
 const users = ref<any[]>([])
+// 当前账号的管理权限（决定「权限管理」按钮是否显示）
 // 房东入驻申请（平台化）
 const landlordApps = ref<LandlordApplication[]>([])
 const rejectLandlordTarget = ref<LandlordApplication | null>(null)
@@ -278,6 +342,102 @@ const total = ref(0)
 const totalPages = computed(() => Math.ceil(total.value / pageSize.value) || 1)
 
 const pendingUsers = ref<PendingUser[]>([])
+
+// ---- 超级管理员与权限授权（2026-12-03）----
+// 只有超管能看到「权限管理」按钮；普通管理员只能看自己的权限（决定菜单显隐）。
+const myPerms = ref<MyAdminPerms>({ is_super: false, is_admin: false, perms: [], all: [] })
+const myId = ref(0)
+
+const showPermPanel = ref(false)
+const permTarget = ref<any>(null)
+const permIsAdmin = ref(false)
+const permIsSuper = ref(false)
+const permChecked = ref<string[]>([])
+const permSaving = ref(false)
+const permError = ref('')
+
+const permDefs = computed<AdminPermDef[]>(() => myPerms.value.all || [])
+
+async function loadMyPerms() {
+  try {
+    const res = await getMyAdminPerms()
+    if (res.data?.code === 0 && res.data.data) {
+      myPerms.value = res.data.data as MyAdminPerms
+    }
+  } catch {
+    // 读不到就按「无权限」处理：宁可少显示入口，也不要让管理员点了才发现 403
+  }
+  // 自己的 id：从 /auth/me 拿不到时退化为「超管不能改自己」这条规则由后端兜底
+  try {
+    const me = await request.get('/api/auth/me')
+    const j = me.data
+    if (j?.data?.id) myId.value = Number(j.data.id)
+  } catch {
+    // 忽略
+  }
+}
+
+// canTouch 普通管理员不能操作超级管理员（2026-12-03 用户需求）：
+// 启停、重置密码、删除三个按钮对超管账号一律隐藏，避免点了才报 403。
+// 超管自己不受限（可以管其他超管）。
+function canTouch(user: any): boolean {
+  if (myPerms.value.is_super) return true
+  return !(user.role === 'admin' && user.is_super)
+}
+
+function openPermPanel(user: any) {
+  permError.value = ''
+  permTarget.value = user
+  permIsAdmin.value = user.role === 'admin'
+  permIsSuper.value = !!user.is_super
+  permChecked.value = [...(user.admin_perms || [])]
+  showPermPanel.value = true
+}
+
+async function savePermPanel() {
+  if (!permTarget.value) return
+  permSaving.value = true
+  permError.value = ''
+  try {
+    const id = permTarget.value.id
+    // 第一步：角色（普通用户 ↔ 管理员）
+    const wantAdmin = permIsAdmin.value
+    const isAdmin = permTarget.value.role === 'admin'
+    if (wantAdmin !== isAdmin) {
+      const res = await updateUser(id, { role: wantAdmin ? 'admin' : 'user' })
+      if (res.data?.code !== 0) {
+        permError.value = res.data?.message || '修改角色失败'
+        return
+      }
+    }
+    // 第二步：超管身份（只在已是管理员时有效）
+    if (wantAdmin) {
+      const wasSuper = !!permTarget.value.is_super
+      if (permIsSuper.value !== wasSuper) {
+        const res = await setUserSuper(id, permIsSuper.value)
+        if (res.data?.code !== 0) {
+          permError.value = res.data?.message || '设置超级管理员失败'
+          return
+        }
+      }
+      // 第三步：细分权限（超管忽略，不必调）
+      if (!permIsSuper.value) {
+        const res = await setUserAdminPerms(id, permChecked.value)
+        if (res.data?.code !== 0) {
+          permError.value = res.data?.message || '保存权限失败'
+          return
+        }
+      }
+    }
+    showPermPanel.value = false
+    toast('已保存权限设置')
+    await loadUsers()
+  } catch {
+    permError.value = '保存失败，请重试'
+  } finally {
+    permSaving.value = false
+  }
+}
 
 const adminCount = computed(() => users.value.filter((u) => u.role === 'admin').length)
 const activeCount = computed(() => users.value.filter((u) => u.status === 1).length)
@@ -500,6 +660,7 @@ async function loadPending() {
 }
 
 onMounted(() => {
+  void loadMyPerms()
   void loadUsers()
   void loadPending()
   void loadLandlordApps()

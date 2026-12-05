@@ -54,21 +54,23 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   echo "Building ${OUTPUT_NAME}..."
 
   if [ "$GOOS" = "linux" ]; then
-    # Use Docker for Linux targets (CGO cross-compilation)
-    # GOPROXY 默认走 goproxy.cn：容器内直连 proxy.golang.org 会超时（本机实测
-    # dial tcp ... i/o timeout），模块缓存未命中时会整个构建失败。
-    docker run --rm \
-      -v "${ROOT_DIR}/server:/src" \
-      -v "go-build-cache:/root/.cache/go-build" \
-      -v "go-mod-cache:/go/pkg/mod" \
-      -w /src \
-      --platform "linux/${GOARCH}" \
-      -e "LDFLAGS=${LDFLAGS}" \
-      -e "GOARCH=${GOARCH}" \
-      -e "APP_NAME=${APP_NAME}" \
-      -e "GOPROXY=${GOPROXY:-https://goproxy.cn,direct}" \
-      golang:1.26-alpine \
-      sh -c 'apk add --no-cache gcc musl-dev && CGO_ENABLED=1 go build -ldflags "$LDFLAGS -extldflags -static" -o "${APP_NAME}-linux-${GOARCH}" .'
+    # Linux 交叉编译统一用本机 zig cc：Apple Silicon 上 docker --platform linux/amd64
+    # 会走 QEMU，Go 1.26 在 QEMU 下曾出现 bulkBarrierPreWrite 崩溃；zig 原生交叉编译
+    # 更稳也更快（与 build-fnpack.sh 同一口径）。
+    ZIG="${ZIG:-${ROOT_DIR}/../tmp/tools/zig-aarch64-macos-0.17.0/zig}"
+    if [ ! -x "$ZIG" ]; then
+      echo "错误：未找到 zig 编译器：$ZIG" >&2
+      exit 1
+    fi
+    case "$GOARCH" in
+      amd64) ZIG_TARGET="x86_64-linux-musl" ;;
+      arm64) ZIG_TARGET="aarch64-linux-musl" ;;
+      *) echo "错误：不支持的 Linux 架构：$GOARCH" >&2; exit 1 ;;
+    esac
+    cd server
+    CGO_ENABLED=1 GOOS=linux GOARCH="$GOARCH" CC="$ZIG cc -target $ZIG_TARGET" \
+      go build -ldflags "${LDFLAGS} -extldflags -static" -o "${BINARY_NAME}" .
+    cd "$ROOT_DIR"
   elif [ "$GOOS" = "windows" ]; then
     # Windows 也必须开 CGO：SQLite 驱动是 mattn/go-sqlite3，没有纯 Go 实现。交叉编译
     # 时 CGO_ENABLED 默认是 0，编出来的是官方 stub——程序能启动，一碰数据库就报

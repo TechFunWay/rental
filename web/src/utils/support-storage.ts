@@ -4,6 +4,7 @@ export const SUPPORT_STORAGE_KEYS = {
   dismissedVersion: 'rental.donate_dismissed_version',
   permanentSuppressed: 'rental.donate_permanent_suppressed',
   autoPromptVersion: 'rental.donate_auto_prompt_version',
+  bannerDismissedVersion: 'rental.donate_banner_dismissed_version',
   updateDismissed: 'rental.update_banner_dismissed',
 } as const
 

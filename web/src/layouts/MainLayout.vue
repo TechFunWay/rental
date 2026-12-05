@@ -76,12 +76,12 @@
             <span class="ml-auto text-[10px] text-muted-foreground">我是租客</span>
           </RouterLink>
 
-            <template v-if="authStore.isAdmin">
+            <template v-if="authStore.isAdmin && visibleAdminNav.length">
               <div class="px-3 pt-6 pb-2">
                 <span class="text-[11px] font-bold text-muted-foreground uppercase tracking-widest">系统管理</span>
               </div>
               <RouterLink
-                v-for="item in adminNav"
+                v-for="item in visibleAdminNav"
                 :key="item.to"
                 :to="item.to"
                 class="nav-link group"
@@ -169,7 +169,7 @@
                        不再只在检测到新版本时才出现升级条，平时也能点开看版本、手动检查。
                        有新版本时常驻入口高亮成品牌色并带一个小圆点提示。 -->
                   <button
-                    v-if="versionInfo && authStore.isAdmin"
+                    v-if="versionInfo && hasAdminPerm('update')"
                     type="button"
                     class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium tabular-nums border transition-colors"
                     :class="supportStore.updateInfo?.has_update
@@ -235,7 +235,7 @@
            sm 起恢复 p-6 / pb-8。顶栏在窄屏是两行（约 106px），页边距收紧一点补回来。 -->
       <main class="flex-1 p-3 pb-24 sm:p-6 sm:pb-28 lg:pb-8 xl:p-8 overflow-auto">
         <!-- 新版本提示条（管理员，每个最新版本一次）；一键更新 + 多下载入口 -->
-        <div v-if="supportStore.updateBannerVisible" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3">
+        <div v-if="supportStore.updateBannerVisible && hasAdminPerm('update')" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3">
           <div class="text-sm text-foreground min-w-0">
             <span>
               🎉 发现新版本 <strong>{{ supportStore.updateInfo?.latest }}</strong>（当前 {{ supportStore.updateInfo?.current }}），建议升级以获得最新功能和修复。
@@ -353,6 +353,7 @@ import type { ModuleKey } from '../api/rental'
 import { getVersion } from '../api/config'
 import { getStats } from '../api/rental'
 import { getPortalStatus } from '../api/tenant'
+import { getMyAdminPerms, type MyAdminPerms } from '../api/user'
 import { permScore } from '../utils/perm'
 import { landingRouteName } from '../router'
 import { useSupportStore } from '../stores/support'
@@ -376,6 +377,25 @@ const sidebarOpen = ref(false)
 const menuOpen = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
 const versionInfo = ref('')
+// 管理端菜单与后端 AdminPerm 使用同一份权限自述：超管恒显示全部，
+// 普通管理员只显示已授权页面；零权限管理员不渲染"系统管理"分组。
+const myPerms = ref<MyAdminPerms>({ is_super: false, is_admin: false, perms: [], all: [] })
+function hasAdminPerm(perm: string): boolean {
+  return myPerms.value.is_super || myPerms.value.perms.includes(perm)
+}
+
+async function loadMyPerms() {
+  if (!authStore.isAdmin) return
+  try {
+    const res = await getMyAdminPerms()
+    if (res.data?.code === 0 && res.data.data) {
+      const data = res.data.data as MyAdminPerms
+      myPerms.value = { ...data, perms: Array.isArray(data.perms) ? data.perms : [] }
+    }
+  } catch {
+    // 读取失败按零权限处理，避免侧栏显示点不进去的管理入口。
+  }
+}
 
 // 缴费提醒角标：待提醒的缴费笔数，挂在「抄表账单」导航项上。
 // 轮询 + 路由切换时刷新，失败静默（角标只是提醒，不阻塞任何页面）。
@@ -411,7 +431,11 @@ onMounted(async () => {
   } catch {}
   // 赞赏提示与新版本检查：仅管理员可见（store 内部只对管理员生效）
   await authStore.init()
+  // 登录/注册是 setToken + setUser 直接进入本布局的，init 可能已在未登录态
+  // 执行过；这里补拉一次，确保新登录用户的安全问题状态也是权威值。
+  if (authStore.isAuthenticated) await authStore.refreshSecurityQuestions()
   await ledgerStore.ensureLoaded()
+  await loadMyPerms()
   if (authStore.isAuthenticated && authStore.user?.role === 'user') {
     try {
       const res = await getPortalStatus()
@@ -497,11 +521,14 @@ const mainNav = [
 ]
 
 const adminNav = [
-  { to: '/admin/users', label: '用户管理', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>' },
-  { to: '/admin/configs', label: '系统配置', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>' },
-  { to: '/admin/backups', label: '备份管理', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>' },
-  { to: '/admin/audit', label: '操作日志', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>' },
+  { to: '/admin/users', label: '用户管理', perm: 'users', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>' },
+  { to: '/admin/configs', label: '系统配置', perm: 'configs', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>' },
+  { to: '/admin/backups', label: '备份管理', perm: 'backup', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>' },
+  { to: '/admin/audit', label: '操作日志', perm: 'audit', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>' },
 ]
+
+const visibleAdminNav = computed(() =>
+  adminNav.filter((item) => myPerms.value.is_super || myPerms.value.perms.includes(item.perm)))
 
 const titleMap: Record<string, string> = {
   '/admin': '总览',
@@ -551,9 +578,9 @@ const showSecurityModal = ref(false)
 watch(
   () => authStore.isAuthenticated && !authStore.hasSecurityQuestions && !authStore.securityPromptDismissed,
   (shouldShow) => {
-    if (shouldShow) {
-      showSecurityModal.value = true
-    }
+    // 状态纠正为“已设置”时也要主动关弹窗；否则个人资料页刷新到已设置后，
+    // 返回总览仍会被上一次打开的模态框盖住。
+    showSecurityModal.value = shouldShow
   },
   { immediate: true }
 )

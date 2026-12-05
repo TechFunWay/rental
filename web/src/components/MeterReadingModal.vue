@@ -113,7 +113,7 @@
                 <span class="text-[11px] px-1.5 py-0.5 rounded-md bg-brand-500/10 text-brand-600 dark:text-brand-300">峰谷</span>
               </span>
               <span class="text-[11px] tabular-nums text-muted-foreground">
-                费用 <strong class="text-foreground">{{ fmtMoney(feeExcluded('elec') ? 0 : touPreviewFee(readingForm)) }}</strong> 元
+                费用 <strong class="text-foreground">{{ fmtMoney(feeExcluded('elec') ? 0 : elecPreview(readingForm)) }}</strong> 元
               </span>
             </div>
             <p v-if="feeExcluded('elec')" class="text-[11px] text-muted-foreground mb-1">
@@ -165,7 +165,7 @@
             <div class="flex items-center justify-between mb-1">
               <span class="text-sm font-medium text-foreground">{{ m.label }}</span>
               <span class="text-[11px] tabular-nums text-muted-foreground">
-                费用 <strong class="text-foreground">{{ fmtMoney(feeExcluded(m.feeKey) ? 0 : previewFee(readingForm[m.lastKey], readingForm[m.nowKey], readingForm[m.priceKey])) }}</strong> 元
+                费用 <strong class="text-foreground">{{ fmtMoney(feeExcluded(m.feeKey) ? 0 : (m.feeKey === 'elec' ? elecPreview(readingForm) : gasPreview(readingForm))) }}</strong> 元
               </span>
             </div>
             <p v-if="feeExcluded(m.feeKey)" class="text-[11px] text-muted-foreground mb-1">
@@ -196,6 +196,31 @@
                 :can-edit="canEditMeterPhotos"
               />
             </div>
+          </div>
+        </div>
+        <!-- 按账单金额计费（issue #8）：官方出账时直接填金额，读数只作备注。
+             留空或 0 仍按读数差 × 单价算。 -->
+        <div class="rounded-xl border border-border p-2.5 sm:p-3.5 space-y-2">
+          <div>
+            <p class="text-xs font-semibold text-muted-foreground">按账单金额（选填）</p>
+            <p class="text-[11px] text-muted-foreground mt-0.5">
+              水电气由水务/电力/燃气公司出账时，直接填本期实际金额；上面读数只作备注、不参与计算。
+              留空或填 0 表示仍按「读数差 × 单价」计费。
+            </p>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">水费金额（元）</span>
+              <input v-model.number="readingForm.bill_water_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+            </label>
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">电费金额（元）</span>
+              <input v-model.number="readingForm.bill_elec_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+            </label>
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">燃气费金额（元）</span>
+              <input v-model.number="readingForm.bill_gas_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+            </label>
           </div>
         </div>
         <!-- 租金与备注可改：租金对应"本次覆盖的租期"（多月周期一次收 N 个月），
@@ -264,7 +289,7 @@
       <p v-if="readingError" class="text-sm text-destructive">{{ readingError }}</p>
       <div class="flex gap-3 pt-1">
         <button type="button" class="btn-ghost flex-1" @click="close">取消</button>
-        <button type="submit" class="btn-brand flex-1" :disabled="saving || !readingForm">{{ saving ? '保存中…' : '保存读数' }}</button>
+        <button type="submit" class="btn-brand flex-1" :disabled="saving || !readingForm || previewLoading">{{ saving ? '保存中…' : (previewLoading ? '计算中…' : '保存读数') }}</button>
       </div>
     </form>
   </Modal>
@@ -381,6 +406,10 @@ function applyServerPrefill(bill: Bill, roomId: number, period: string) {
   f.elec_peak_price = bill.elec_peak_price
   f.elec_valley_price = bill.elec_valley_price
   f.gas_price = bill.gas_price
+  // 继承抄表记录里已填写的账单金额；用户手动改过时 manualEdit 会阻止覆盖。
+  f.bill_water_amount = bill.bill_water_amount || 0
+  f.bill_elec_amount = bill.bill_elec_amount || 0
+  f.bill_gas_amount = bill.bill_gas_amount || 0
   f.sanitation_fee = bill.sanitation_fee
   f.management_fee = bill.management_fee
   f.water_mode = bill.water_mode || f.water_mode
@@ -482,8 +511,9 @@ function feeExcluded(key: string): boolean {
 //   - 整单按周期出账（cycle_billing，2026-12-01 粉丝反馈）：这张单覆盖一整个
 //     周期，包月水费本来就该按 N 个月收，服务端也这样算。
 // 按吨按用量 × 单价（与服务端同一口径，读数本身就是周期累计用量，不额外乘）。
-function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle'> & { cycle_billing?: boolean } | null): number {
+function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle' | 'bill_water_amount'> & { cycle_billing?: boolean } | null): number {
   if (!f) return 0
+  if ((f.bill_water_amount || 0) > 0) return Math.round((f.bill_water_amount || 0) * 100) / 100
   if (f.water_mode === 'monthly') {
     const months = f.cycle_billing ? cycleMonths(f.pay_cycle) : 1
     return Math.round((f.water_price || 0) * Math.max(1, months) * 100) / 100
@@ -491,7 +521,20 @@ function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 
   return previewFee(f.water_last, f.water_now, f.water_price)
 }
 
-// 当前表单的缴费周期覆盖月数（月付 1 / 季付 3 / 半年付 6 / 年付 12）：
+// 电/燃气费预估：账单金额优先，否则按读数差 × 单价（电费分峰谷）。
+function elecPreview(f: Bill | null): number {
+  if (!f) return 0
+  if ((f.bill_elec_amount || 0) > 0) return Math.round((f.bill_elec_amount || 0) * 100) / 100
+  return f.elec_tou ? touPreviewFee(f) : previewFee(f.elec_last, f.elec_now, f.elec_price)
+}
+
+function gasPreview(f: Bill | null): number {
+  if (!f) return 0
+  if ((f.bill_gas_amount || 0) > 0) return Math.round((f.bill_gas_amount || 0) * 100) / 100
+  return previewFee(f.gas_last, f.gas_now, f.gas_price)
+}
+
+// 当前表单的缴费周期覆盖月数（月付 1 / 两月付 2 / 季付 3 / 半年付 6 / 年付 12）：
 // 租金输入框用它标注"本期覆盖 N 个月"，文案不再写死季付 ×3。
 const readingCycleMonths = computed(() => cycleMonths(readingForm.value?.pay_cycle))
 
@@ -652,6 +695,7 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
       elec_peak_last: peakLast, elec_peak_now: peakLast,
       elec_valley_last: valleyLast, elec_valley_now: valleyLast,
       pay_cycle: payCycle,
+      bill_water_amount: 0, bill_elec_amount: 0, bill_gas_amount: 0,
       water_mode: waterMode, water_price: waterAmount,
       elec_price: (room.elec_price || 0) > 0 ? room.elec_price : billingDefaults.value.elecPrice,
       elec_peak_price: (room.elec_peak_price || 0) > 0 ? room.elec_peak_price : billingDefaults.value.elecPeakPrice,
@@ -750,8 +794,8 @@ function readingTotal(): number {
   const builtin =
     (feeExcluded('rent') ? 0 : (f.rent || 0)) +
     (feeExcluded('water') ? 0 : waterPreview(f)) +
-    (feeExcluded('elec') ? 0 : (f.elec_tou ? touPreviewFee(f) : previewFee(f.elec_last, f.elec_now, f.elec_price))) +
-    (feeExcluded('gas') ? 0 : previewFee(f.gas_last, f.gas_now, f.gas_price)) +
+    (feeExcluded('elec') ? 0 : elecPreview(f)) +
+    (feeExcluded('gas') ? 0 : gasPreview(f)) +
     (feeExcluded('sanitation') ? 0 : (f.sanitation_fee || 0)) +
     (feeExcluded('management') ? 0 : (f.management_fee || 0))
   // 自定义收费项目/押金（逐项或兜底汇总）+ 上期结转，均来自服务端预览。
@@ -774,6 +818,9 @@ async function saveReading() {
   f.elec_peak_price = num(f.elec_peak_price)
   f.elec_valley_price = num(f.elec_valley_price)
   f.gas_price = num(f.gas_price)
+  f.bill_water_amount = num(f.bill_water_amount)
+  f.bill_elec_amount = num(f.bill_elec_amount)
+  f.bill_gas_amount = num(f.bill_gas_amount)
   f.water_now = num(f.water_now)
   f.water_last = num(f.water_last)
   f.elec_now = num(f.elec_now)
@@ -787,11 +834,11 @@ async function saveReading() {
   f.remark = text(f.remark)
   // 包月水费不看抄表，读数倒挂不拦；峰谷电表按分路校验；
   // 关掉的表种也不拦（界面上本来就不显示，残留的历史读数不该拦住本期开票）。
-  if (f.water_mode !== 'monthly' && (f.water_now ?? 0) < (f.water_last ?? 0)) {
+  if ((f.bill_water_amount || 0) <= 0 && f.water_mode !== 'monthly' && (f.water_now ?? 0) < (f.water_last ?? 0)) {
     readingError.value = '本月读数不能小于上月读数，请核对后再保存'
     return
   }
-  if (elecEnabled.value) {
+  if (elecEnabled.value && (f.bill_elec_amount || 0) <= 0) {
     const elecBackwards = f.elec_tou
       ? ((f.elec_peak_now ?? 0) < (f.elec_peak_last ?? 0) || (f.elec_valley_now ?? 0) < (f.elec_valley_last ?? 0))
       : (f.elec_now ?? 0) < (f.elec_last ?? 0)
@@ -800,7 +847,7 @@ async function saveReading() {
       return
     }
   }
-  if (gasEnabled.value && (f.gas_now ?? 0) < (f.gas_last ?? 0)) {
+  if (gasEnabled.value && (f.bill_gas_amount || 0) <= 0 && (f.gas_now ?? 0) < (f.gas_last ?? 0)) {
     readingError.value = '本月读数不能小于上月读数，请核对后再保存'
     return
   }
@@ -819,6 +866,9 @@ async function saveReading() {
           elec_valley_price: f.elec_tou ? f.elec_valley_price : undefined,
           water_mode: f.water_mode === 'monthly' ? 'monthly' : 'meter',
           water_price: f.water_price, elec_price: f.elec_price, gas_price: f.gas_price,
+          bill_water_amount: f.bill_water_amount,
+          bill_elec_amount: f.bill_elec_amount,
+          bill_gas_amount: f.bill_gas_amount,
           rent: f.rent, remark: f.remark,
         })
       : await updateBill(f.id, f)

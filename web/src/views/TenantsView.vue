@@ -296,11 +296,22 @@
               </select>
             </div>
             <div>
+              <label class="text-xs text-muted-foreground block mb-1.5">出账日（几号起算）</label>
+              <input
+                v-model.number="form.billing_anchor_day" type="number" min="0" max="28" class="input-field !py-2"
+                placeholder="自动取入住日"
+              />
+              <p class="text-[11px] text-muted-foreground mt-1">
+                留空或 0 = 自动取入住日：16 号入住就按「16 号到次月 15 号」出。填 1 = 固定按自然月。
+              </p>
+            </div>
+            <div>
               <label class="text-xs text-muted-foreground block mb-1.5">缴费日（几号）</label>
               <input
                 v-model="payDayInput" type="number" min="0" max="28" class="input-field !py-2"
                 placeholder="跟随全局"
               />
+              <p class="text-[11px] text-muted-foreground mt-1">填了出账日后，出账日优先。</p>
             </div>
             <div>
               <label class="text-xs text-muted-foreground block mb-1.5">提前提醒天数</label>
@@ -329,7 +340,7 @@
                 <span class="block text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
                   {{ cycleBillingApplicable
                     ? `勾选后这间房${billingIntervalText(formCycleResolved, true)}只出一张账单：房租与包月水费按 ${cycleMonths(formCycleResolved)} 个月计，水电抄表也${billingIntervalText(formCycleResolved, true)}一次，缴费提醒只在周期到期前出现。不勾选则每月一张账单、水电按月收。`
-                    : '缴费周期为月付时，整单按周期与每月一张等价；先把缴费周期选成季付 / 半年付 / 年付（或让全局默认是多月周期）才用得上。' }}
+                    : '缴费周期为月付时，整单按周期与每月一张等价；先把缴费周期选成两月付 / 季付 / 半年付 / 年付（或让全局默认是多月周期）才用得上。' }}
                 </span>
               </span>
             </label>
@@ -363,9 +374,35 @@
             />
           </div>
           <div>
-            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">押金（元）</label>
-            <input v-model.number="form.deposit" type="number" step="0.01" min="0" class="input-field" placeholder="0" />
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">押金合计（元）</label>
+            <input
+              v-model.number="form.deposit" type="number" step="0.01" min="0" class="input-field" placeholder="0"
+              :disabled="depositItemsList.length > 0"
+            />
+            <p v-if="depositItemsList.length" class="text-[11px] text-muted-foreground mt-1">
+              已按下分明细自动合计；要手填总额请先清空明细。
+            </p>
           </div>
+        </div>
+        <!-- 押金细分（issue #9）：「押金还有细分 钥匙押金 租房押金」——逐笔登记，
+             退租时按笔核对退还；不填则只用上面的合计，行为与以前一致。 -->
+        <div class="rounded-xl border border-border p-2.5 sm:p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-muted-foreground">押金明细（选填）</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">如「租房押金 / 钥匙押金 / 水电押金」分开记，退租时逐笔核对。</p>
+            </div>
+            <button type="button" class="btn-ghost !py-1 !px-2 text-xs shrink-0" @click="addDepositItem">+ 加一笔</button>
+          </div>
+          <div v-if="!depositItemsList.length" class="text-[11px] text-muted-foreground">还没有明细，押金按上面的合计收。</div>
+          <div v-for="(it, i) in depositItemsList" :key="`dep-${i}`" class="flex items-center gap-2">
+            <input v-model="it.name" class="input-field !py-1.5 flex-1" placeholder="名称，如 钥匙押金" maxlength="20" />
+            <input v-model.number="it.amount" type="number" step="0.01" min="0" class="input-field !py-1.5 w-28" placeholder="金额" />
+            <button type="button" class="btn-ghost !py-1.5 !px-2 text-xs shrink-0" @click="removeDepositItem(i)">删</button>
+          </div>
+          <p v-if="depositItemsList.length" class="text-[11px] text-muted-foreground tabular-nums">
+            明细合计 {{ fmtDeposit(depositItemsSum) }} 元
+          </p>
         </div>
         <!-- 入住表底数（Gitee issue IKW41H 需求 7）：「入住登记的时候，顺便记录水电
              煤气各类项目的起始读数」。填了就在该租户的首期账单里当作「上月读数」，
@@ -989,7 +1026,7 @@ const formWaterGlobalAmount = computed(() => formWaterMode.value === 'monthly'
   : billingDefaults.value.waterMeterPrice)
 
 // 表单当前生效的缴费周期：租户显式选择则用它，'' 表示跟随全局默认。
-// 「整单按缴费周期出账」只在多月周期（季付/半年付/年付）下有意义——月付时
+// 「整单按缴费周期出账」只在多月周期（两月付/季付/半年付/年付）下有意义——月付时
 // 它与「每月一张账单」完全等价，所以开关按这个生效值禁用/启用。
 const formCycleResolved = computed<PayCycle>(() =>
   form.value.pay_cycle ? normalizeCycle(form.value.pay_cycle) : normalizeCycle(billingDefaults.value.payCycle))
@@ -1033,12 +1070,14 @@ function openCreate() {
     name: '', phone: '', id_card: '', room_id: allRooms.value[0]?.id,
     address: '', emergency_contact: '', emergency_phone: '',
     move_in_date: '', lease_end_date: '', deposit: 0,
+    // 押金明细（issue #9）：填了就按明细合计，deposit 由 computed 同步
+    deposit_items: [] as Array<{ name: string; amount: number }>,
     // 入住表底数（Gitee issue IKW41H 需求 7）：0 = 没填，首期账单回落到房间底数/上期读数
     init_water: 0, init_elec: 0, init_gas: 0,
     // 空串/-1 = 跟随全局默认；金额按全局默认预填，切到显式方式时直接可用
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
-    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1,
+    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1, billing_anchor_day: undefined,
     tags: [],
     notes: '',
   }
@@ -1224,9 +1263,10 @@ function convertToTenant(a: TenantApplication) {
     address: a.address || '', emergency_contact: '', emergency_phone: '',
     room_id: a.room_id || allRooms.value[0]?.id,
     move_in_date: '', lease_end_date: '', deposit: 0,
+    deposit_items: [] as Array<{ name: string; amount: number }>,
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
-    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1,
+    pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1, billing_anchor_day: undefined,
     tags: [], notes: '',
   }
   formLeaseTerm.value = 0
@@ -1250,6 +1290,28 @@ function rejectApplication(a: TenantApplication) {
 // 押金显示：带千分位，0 不显示（在列表里以 — 呈现）
 function fmtDeposit(v: number): string {
   return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+// 押金明细（issue #9）：逐笔登记，合计自动同步到 deposit（后端也按明细合计兜底）。
+const depositItemsList = computed(() => form.value.deposit_items || [])
+const depositItemsSum = computed(() =>
+  (form.value.deposit_items || []).reduce((s, it) => s + (Number(it.amount) || 0), 0),
+)
+function addDepositItem() {
+  if (!form.value.deposit_items) form.value.deposit_items = []
+  form.value.deposit_items.push({ name: '', amount: 0 })
+}
+function removeDepositItem(i: number) {
+  form.value.deposit_items?.splice(i, 1)
+  syncDepositTotal()
+}
+// 明细变动后同步合计：有明细时 deposit = 明细之和，清空明细后恢复可手填。
+watch(depositItemsSum, (v) => {
+  if ((form.value.deposit_items || []).length > 0) form.value.deposit = Math.round(v * 100) / 100
+})
+function syncDepositTotal() {
+  if ((form.value.deposit_items || []).length === 0) return
+  form.value.deposit = Math.round(depositItemsSum.value * 100) / 100
 }
 
 // 租约到期状态：已过期红 / 30 天内到期橙；未约定或非在租不提示
@@ -1348,6 +1410,7 @@ async function save() {
       water_price: mode === 'meter' ? Number(form.value.water_price) || 0 : 0,
       water_monthly_fee: mode === 'monthly' ? Number(form.value.water_monthly_fee) || 0 : 0,
       pay_day: Number(form.value.pay_day ?? -1),
+      billing_anchor_day: Number(form.value.billing_anchor_day ?? 0) || 0,
       remind_days: Number(form.value.remind_days ?? -1),
       // 整单按缴费周期出账：月付时与「每月一张」等价，一律按不勾存，
       // 免得库里留下一个「开了但毫无效果」的开关让人误会。

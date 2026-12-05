@@ -138,7 +138,9 @@ func dedupeSharedData(db *gorm.DB) error {
 		if err := db.Save(&keep).Error; err != nil {
 			return err
 		}
-		syncBillItems(db, &keep, nil)
+		if err := syncBillItems(db, &keep, nil); err != nil {
+			return err
+		}
 	}
 
 	// 抄表：同 (room_id, period) 保留最早一条，其余删除（同房同月的重复读数

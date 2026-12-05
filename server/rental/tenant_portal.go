@@ -445,7 +445,9 @@ func portalBillingSummary(db *gorm.DB, room *Room) string {
 	cfg := effectiveRoomBilling(db, room)
 	parts := []string{waterModeLabel(cfg.WaterMode) + " " + formatAmount(cfg.WaterAmount)}
 	parts = append(parts, cycleLabel(cfg.PayCycle))
-	if cfg.PayDay >= 1 && cfg.PayDay <= 28 {
+	if cfg.AnchorDay > 1 {
+		parts = append(parts, fmt.Sprintf("每月 %d 号起算", cfg.AnchorDay))
+	} else if cfg.PayDay >= 1 && cfg.PayDay <= 28 {
 		parts = append(parts, fmt.Sprintf("每月 %d 号收", cfg.PayDay))
 	}
 	return strings.Join(parts, " · ")

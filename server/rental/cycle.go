@@ -21,7 +21,10 @@ import (
 // 四者的覆盖月数见 cycleMonths；未知值一律降级为月付，老库里的
 // quarterly 等存量值不受影响。
 const (
-	payCycleMonthly    = "monthly"
+	payCycleMonthly = "monthly"
+	// payCycleBimonthly 两月付（2026-12-03 用户需求）：工厂宿舍等流动大的场景，
+	// 两个月收一次。放在季付之前，保持「周期由短到长」的阅读顺序。
+	payCycleBimonthly  = "bimonthly"
 	payCycleQuarterly  = "quarterly"
 	payCycleSemiannual = "semiannual"
 	payCycleAnnual     = "annual"
@@ -43,6 +46,8 @@ const (
 // 的职责：写库前先 parse，落库值本就是规范小写）。
 func normalizePayCycle(cycle string) string {
 	switch strings.TrimSpace(cycle) {
+	case payCycleBimonthly:
+		return payCycleBimonthly
 	case payCycleQuarterly:
 		return payCycleQuarterly
 	case payCycleSemiannual:
@@ -58,6 +63,8 @@ func normalizePayCycle(cycle string) string {
 // 未知周期经 normalizePayCycle 降级为月付，因此恒返回上表中的值。
 func cycleMonths(cycle string) int {
 	switch normalizePayCycle(cycle) {
+	case payCycleBimonthly:
+		return 2
 	case payCycleQuarterly:
 		return 3
 	case payCycleSemiannual:
@@ -72,6 +79,8 @@ func cycleMonths(cycle string) int {
 // cycleLabel 缴费周期的中文名(导出 CSV 与提醒文案用)。
 func cycleLabel(cycle string) string {
 	switch normalizePayCycle(cycle) {
+	case payCycleBimonthly:
+		return "两月付"
 	case payCycleQuarterly:
 		return "季付"
 	case payCycleSemiannual:
@@ -87,6 +96,8 @@ func cycleLabel(cycle string) string {
 // 未识别或未填写返回空串,由调用方决定缺省口径。
 func parsePayCycle(v string) string {
 	switch strings.TrimSpace(strings.ToLower(v)) {
+	case payCycleBimonthly, "两月付", "双月付":
+		return payCycleBimonthly
 	case payCycleQuarterly, "季付":
 		return payCycleQuarterly
 	case payCycleSemiannual, "半年付":
@@ -221,7 +232,8 @@ type PaymentDueItem struct {
 // 它加一个周期(下一期若也已收清,继续向后推进,兼容提前补账的场景);
 // 没有任何账单时以待收账期为当前月。
 func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time) *PaymentDueItem {
-	if cfg.PayDay < 1 || cfg.PayDay > payDayMax {
+	// 出账日锚点优先：设了锚点（>1）就按锚点日出账，不看缴费日是否启用。
+	if cfg.AnchorDay <= 1 && (cfg.PayDay < 1 || cfg.PayDay > payDayMax) {
 		return nil
 	}
 	// 归一到今天零点,让 DaysLeft 是精确的整天差(与租约到期提醒同口径)。
@@ -238,8 +250,20 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 	}
 
 	months := cycleMonths(cfg.PayCycle)
-	lastPeriod, last, hasLast := lastBillPeriod(db, room)
+	_, last, hasLast := lastBillPeriod(db, room)
 	period := today.Format("2006-01")
+	if !hasLast && cfg.AnchorDay > 1 {
+		// 锚点模式从未开账时，首期待收账期是入住日所在月，不能直接取“当前月”。
+		// 否则 10-16 入住、11-20 才首次打开提醒时，会跳过 10-16~11-15 首期。
+		var first Tenant
+		fq := db.Where("room_id = ? AND active = ?", room.ID, true)
+		if ledgerColumnReady(db, "tenants") {
+			fq = fq.Where("org_id = ?", room.LedgerID)
+		}
+		if err := fq.Where("move_in_date <> ''").Order("move_in_date ASC, id ASC").First(&first).Error; err == nil {
+			period = first.MoveInDate[:7]
+		}
+	}
 	if hasLast {
 		// 最多向后推进 12 个账单，防止脏数据导致死循环。
 		// 每期步长 = cycleMonths：月付最多推进 12 个月，年付每步 12 个月、
@@ -249,7 +273,7 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 				period = last.Period
 				break
 			}
-			next := addMonths(last.Period, months)
+			next := nextBillPeriodAfter(last, months)
 			var nb Bill
 			nq := db.Where("room_id = ? AND period = ?", room.ID, next)
 			if ledgerColumnReady(db, "bills") {
@@ -264,11 +288,10 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 				break
 			}
 			last = nb
-			lastPeriod = nb.Period
 		}
 		// 全部已收清(推进 12 次仍未跳出):回到最近账单的下一期。
 		if last.Status == billStatusPaid {
-			period = addMonths(lastPeriod, months)
+			period = nextBillPeriodAfter(last, months)
 		}
 	}
 
@@ -276,7 +299,20 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 	if err != nil {
 		return nil
 	}
-	dueDate := time.Date(due.Year(), due.Month(), cfg.PayDay, 0, 0, 0, 0, time.Local)
+	// 锚点模式的缴费日是“期末次日”：10-16~11-15 的账单在 11-16 收，
+	// 11-16~12-15 的账单在 12-16 收，与用户原话一致。锚点为 1 的老数据仍按
+	// 原缴费日算，行为不变。
+	dueDay := cfg.PayDay
+	var dueDate time.Time
+	if cfg.AnchorDay > 1 {
+		_, fullEnd := coverageRange(period, cfg.AnchorDay, months)
+		if end, ok := parseCoverageDate(fullEnd, true); ok {
+			dueDate = end.AddDate(0, 0, 1)
+		}
+	}
+	if dueDate.IsZero() {
+		dueDate = time.Date(due.Year(), due.Month(), dueDay, 0, 0, 0, 0, time.Local)
+	}
 
 	item := &PaymentDueItem{
 		RoomID:       room.ID,
@@ -291,7 +327,7 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 		DaysLeft:     int(dueDate.Sub(today).Hours() / 24),
 		CycleBilling: cfg.CycleBilling,
 	}
-	item.ExpectedAmount = expectedBillAmount(room, cfg)
+	item.ExpectedAmount = expectedBillAmount(db, room, cfg, period)
 	var existing Bill
 	eq := db.Where("room_id = ? AND period = ?", room.ID, period)
 	if ledgerColumnReady(db, "bills") {
@@ -303,11 +339,25 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 	return item
 }
 
+// nextBillPeriodAfter 下一张账单的账期：正常周期按 last.Period + months；
+// 首期短周期（入住日不在锚点上）按实际覆盖结束日的次日推进，避免留洞。
+func nextBillPeriodAfter(last Bill, months int) string {
+	if last.BillingAnchorDay > 1 && len(last.CoverageStart) == 10 && len(last.CoverageEnd) == 10 {
+		expectedStart, _ := coverageRange(last.Period, last.BillingAnchorDay, 1)
+		if last.CoverageStart != expectedStart {
+			if end, ok := parseCoverageDate(last.CoverageEnd, true); ok {
+				return end.AddDate(0, 0, 1).Format("2006-01")
+			}
+		}
+	}
+	return addMonths(last.Period, months)
+}
+
 // expectedBillAmount 预计应缴:租金/卫生费/管理费等固定费项目按月数放大
 // (月数 = 该房生效周期 cycleMonths,月付 1、季付 3、半年付 6、年付 12);
 // 水电（含包月水费）属于按月收取的项目，包月只按每月金额计，按吨按抄表另计，
 // 都**不随周期放大**——水电梯度恒按月，账单每月一张，读数类每月单独收。
-func expectedBillAmount(room *Room, cfg billingConfig) float64 {
+func expectedBillAmount(db *gorm.DB, room *Room, cfg billingConfig, period string) float64 {
 	months := float64(cycleMonths(cfg.PayCycle))
 	amount := (room.DefaultRent + room.DefaultSanitationFee + room.DefaultManagementFee) * months
 	if cfg.WaterMode == waterModeMonthly {
@@ -318,6 +368,21 @@ func expectedBillAmount(room *Room, cfg billingConfig) float64 {
 		} else {
 			amount += cfg.WaterAmount
 		}
+	}
+	// 首期/末期按实际居住天数折算，提醒预计金额不能仍显示整期。
+	fullStart, fullEnd := coverageRange(period, cfg.AnchorDay, cycleMonths(cfg.PayCycle))
+	if t := tenantForBillPeriod(db, room, fullStart, fullEnd); t != nil {
+		actualStart, actualEnd := fullStart, fullEnd
+		if moveIn := normalizeDate(t.MoveInDate); moveIn != "" && moveIn > fullStart && moveIn <= fullEnd {
+			actualStart = moveIn
+			if end := firstPartialPeriodEnd(moveIn, cfg.AnchorDay); end != "" && end < actualEnd {
+				actualEnd = end
+			}
+		}
+		if moveOut := normalizeDate(t.MoveOutDate); moveOut != "" && moveOut < actualEnd && moveOut >= actualStart {
+			actualEnd = moveOut
+		}
+		amount *= proratedRatio(actualStart, actualEnd, fullStart, fullEnd)
 	}
 	return round2(amount)
 }

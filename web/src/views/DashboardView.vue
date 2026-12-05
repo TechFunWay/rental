@@ -136,7 +136,7 @@
                 <span class="text-xs text-muted-foreground truncate">{{ p.tenant_name || '—' }}</span>
               </div>
               <div class="text-[11px] text-muted-foreground mt-0.5 tabular-nums truncate">
-                {{ cycleLabel(p.pay_cycle) }} · {{ coveredPeriodText(p.period, p.pay_cycle) }} · {{ billingIntervalText(p.pay_cycle, p.cycle_billing) }} {{ p.pay_day }} 号收 · 预计 {{ fmtMoney(p.expected_amount) }} 元
+                {{ cycleLabel(p.pay_cycle) }} · {{ coveredPeriodText(p.period, p.pay_cycle) }} · {{ billingIntervalText(p.pay_cycle, p.cycle_billing) }} {{ p.due_date }} 收 · 预计 {{ fmtMoney(p.expected_amount) }} 元
               </div>
             </div>
             <span class="text-xs font-medium tabular-nums shrink-0 ml-2" :class="p.days_left < 0 ? 'text-rose-500' : 'text-amber-500'">

@@ -102,7 +102,10 @@ func paymentDigestMessage(items []PaymentDueItem) notify.Message {
 			when = "今天到期"
 		}
 		monthDay := ""
-		if t, err := parsePeriod(item.Period); err == nil {
+		if d, err := time.ParseInLocation("2006-01-02", item.DueDate, time.Local); err == nil {
+			monthDay = d.Format("1月2日")
+		} else if t, err := parsePeriod(item.Period); err == nil && item.PayDay > 0 {
+			// 老数据兼容：没有 due_date 时才按缴费日拼。
 			monthDay = (t.AddDate(0, 0, item.PayDay-1)).Format("1月2日")
 		}
 		line := fmt.Sprintf("· %s %s：%s应缴约 ¥%s（%s，水电按抄表另计），%s",

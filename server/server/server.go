@@ -420,8 +420,11 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 	adminGroup.Use(audit.MutationLogger(db))
 
 	// Config: public read is rate-limited; user config read & write require
-	// auth; system config read & metadata require admin.
-	sysconfig.RegisterRoutes(publicGroup, authGroup, adminGroup, db)
+	// auth; system config read & metadata require admin **且要有系统配置权限**
+	// （2026-12-03 管理员细分权限：超管恒通过）。
+	configAdminGroup := adminGroup.Group("")
+	configAdminGroup.Use(user.RequireAdminPerm(db, user.AdminPermConfigs))
+	sysconfig.RegisterRoutes(publicGroup, authGroup, configAdminGroup, db)
 
 	// Security questions: forgot-password flow is public (rate limited); managing
 	// one's own questions requires auth.
@@ -440,20 +443,27 @@ func NewRouter(cfg config.Config, db *gorm.DB, jwtSecret string) *gin.Engine {
 
 	// 版本检查（升级提示条）：需要登录，检查失败优雅降级。
 	update.RegisterRoutes(authGroup)
-	// 一键自更新（下载发行包 → 替换自身 → 原地重启）只允许管理员触发
-	update.RegisterApplyRoutes(adminGroup)
+	// 一键自更新（下载发行包 → 替换自身 → 原地重启）需要「系统更新」权限。
+	updateAdminGroup := adminGroup.Group("")
+	updateAdminGroup.Use(user.RequireAdminPerm(db, user.AdminPermUpdate))
+	update.RegisterApplyRoutes(updateAdminGroup)
 
 	// 赞赏支持计数：需要登录（前端入口仅对管理员显示）。
 	stats.RegisterRoutes(authGroup, db)
 
-	// 数据库备份管理：仅管理员。
-	backup.RegisterRoutes(adminGroup, db, cfg.DataDir)
+	// 数据库备份管理：需要「备份管理」权限。
+	backupAdminGroup := adminGroup.Group("")
+	backupAdminGroup.Use(user.RequireAdminPerm(db, user.AdminPermBackup))
+	backup.RegisterRoutes(backupAdminGroup, db, cfg.DataDir)
 
-	// Admin operation log (browse + CSV export).
-	audit.RegisterRoutes(adminGroup, db)
+	// Admin operation log (browse + CSV export)：需要「操作日志」权限。
+	auditAdminGroup := adminGroup.Group("")
+	auditAdminGroup.Use(user.RequireAdminPerm(db, user.AdminPermAudit))
+	audit.RegisterRoutes(auditAdminGroup, db)
 
 	// Admin upgrade history: every applied one-off data migration, newest first.
-	adminGroup.GET("/upgrade-history", func(c *gin.Context) {
+	// 需要「升级历史」权限。
+	adminGroup.GET("/upgrade-history", user.RequireAdminPerm(db, user.AdminPermUpgrade), func(c *gin.Context) {
 		records, err := database.ListUpgradeRecords(db)
 		if err != nil {
 			response.ErrorInternal(c, "读取升级历史失败")

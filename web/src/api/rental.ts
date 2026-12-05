@@ -109,6 +109,11 @@ export interface RoomBilling {
   cycle_billing: boolean
   /** 1-28 号；0 = 不提醒 */
   pay_day: number
+  /**
+   * 出账日锚点（1-28）。16 表示账单按「16 号到次月 15 号」出，不再按自然月；
+   * 1（默认）= 按自然月整月出账。登记时留空会自动取入住日的「日」。
+   */
+  billing_anchor_day?: number
   /** 提前提醒天数 0-30 */
   remind_days: number
   /** 不参与计费的收费项目 key（租户勾选，空 = 全部参与） */
@@ -156,6 +161,11 @@ export interface Tenant {
   lease_end_date: string
   move_out_date: string
   deposit: number
+  /**
+   * 押金明细（issue #9）：如「租房押金 / 钥匙押金」分开记，退租逐笔核对。
+   * 填了明细时后端以明细求和覆盖 deposit；空数组 = 只用合计，行为与以前一致。
+   */
+  deposit_items?: DepositItem[]
   /** 入住时抄的水/电/燃气表底数（0 = 没填，首期账单回落到房间底数或上期读数） */
   init_water: number
   init_elec: number
@@ -176,6 +186,11 @@ export interface Tenant {
   cycle_billing?: boolean
   /** 缴费日 1-28 号，0 = 不提醒，-1 = 跟随全局默认 */
   pay_day: number
+  /**
+   * 出账日锚点（1-28）。16 表示账单按「16 号到次月 15 号」出，不再按自然月；
+   * 1（默认）= 按自然月整月出账。登记时留空会自动取入住日的「日」。
+   */
+  billing_anchor_day?: number
   /** 提前提醒天数 0-30，-1 = 跟随全局默认 */
   remind_days: number
   /** 不参与计费的收费项目 key 列表（空 = 全部参与；勾选 UI 的反向存储） */
@@ -237,6 +252,13 @@ export interface Contract {
   created_at: string
 }
 
+/** 一笔押金明细（issue #9） */
+export interface DepositItem {
+  name: string
+  amount: number
+  note?: string
+}
+
 export interface MeterRecord {
   id: number
   room_id: number
@@ -247,6 +269,13 @@ export interface MeterRecord {
   elec: number
   gas: number
   note: string
+  /**
+   * 按账单金额计费（issue #8）：>0 时本期该表种直接按这个金额收，
+   * 读数只作备注不参与计算；0 = 仍按「读数差 × 单价」算。
+   */
+  bill_water_amount: number
+  bill_elec_amount: number
+  bill_gas_amount: number
   created_at: string
   updated_at: string
   /** 以下由列表接口补充 */
@@ -308,6 +337,10 @@ export interface Bill {
   elec_valley_now: number
   elec_peak_price: number
   elec_valley_price: number
+  /** 按账单金额计费快照（>0 时该表种直接按金额收，读数仅留存） */
+  bill_water_amount: number
+  bill_elec_amount: number
+  bill_gas_amount: number
   water_fee: number
   elec_fee: number
   gas_fee: number
@@ -852,6 +885,10 @@ export function upsertMeterRecord(data: {
   elec: number
   gas: number
   note?: string
+  /** 按账单金额计费（issue #8）：>0 时该表种直接按金额收，读数只作备注 */
+  bill_water_amount?: number
+  bill_elec_amount?: number
+  bill_gas_amount?: number
 }) {
   return request.post(withLedgerUrl('/api/rental/meter-records'), data)
 }
@@ -945,6 +982,8 @@ export function createBill(roomId: number, period: string, readings?: {
   water_now?: number; elec_now?: number; gas_now?: number
   water_mode?: 'meter' | 'monthly'
   water_price?: number; elec_price?: number; gas_price?: number
+  /** 按账单金额计费：>0 时该表种直接按金额收，读数仅留存 */
+  bill_water_amount?: number; bill_elec_amount?: number; bill_gas_amount?: number
   /** 峰谷分时：TOU 房建账时传本月峰/谷读数与单价 */
   elec_peak_now?: number; elec_valley_now?: number
   elec_peak_price?: number; elec_valley_price?: number
@@ -1468,6 +1507,7 @@ export interface BillingDefaultsPayload {
    *  前端据此隐藏抄表/账单/房源里的对应输入与列（缺省按启用，与后端默认一致） */
   elec_enabled?: boolean
   gas_enabled?: boolean
+  payment_rounding?: 'off' | 'down' | 'nearest' | 'up'
 }
 
 export function getBillingDefaults() {
@@ -1566,4 +1606,69 @@ export function deleteRoomItemPhoto(id: number) {
 export async function fetchRoomItemPhotoBlob(id: number): Promise<Blob> {
   const res = await request.get(withLedgerUrl(`/api/rental/room-item-photos/${id}/file`), { responseType: 'blob' })
   return res.data as Blob
+}
+
+/** 自定义表（issue #10）：一房一表或跨房共用，按人头分摊 */
+export interface CustomMeter {
+  id: number
+  name: string
+  unit: string
+  fee_key: string
+  price: number
+  room_id: number
+  room_ids: number[]
+  split_by_head: boolean
+  enabled: boolean
+  sort: number
+  /** 列表接口补充 */
+  room_no?: string
+  room_nos?: string
+  last_read?: number
+  tenant_sum?: number
+}
+
+export interface CustomMeterReading {
+  id: number
+  meter_id: number
+  period: string
+  last: number
+  now: number
+  amount: number
+  read_at: string
+  note: string
+}
+
+export function getCustomMeters() {
+  return request.get(withLedgerUrl("/api/rental/custom-meters"))
+}
+
+export function saveCustomMeter(data: Partial<CustomMeter>) {
+  return request.post(withLedgerUrl("/api/rental/custom-meters"), data)
+}
+
+export function deleteCustomMeter(id: number) {
+  return request.delete(withLedgerUrl(`/api/rental/custom-meters/${id}`))
+}
+
+export function getCustomMeterReadings(params: { meter_id?: number; period?: string } = {}) {
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+    .join("&")
+  return request.get(withLedgerUrl(`/api/rental/custom-meter-readings${qs ? "?" + qs : ""}`))
+}
+
+export function upsertCustomMeterReading(data: {
+  meter_id: number
+  period: string
+  now?: number
+  amount?: number
+  read_at?: string
+  note?: string
+}) {
+  return request.post(withLedgerUrl("/api/rental/custom-meter-readings"), data)
+}
+
+export function deleteCustomMeterReading(id: number) {
+  return request.delete(withLedgerUrl(`/api/rental/custom-meter-readings/${id}`))
 }

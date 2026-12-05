@@ -52,14 +52,14 @@ func setupBillRoutes(api *gin.RouterGroup, db *gorm.DB) {
 //
 // 特例：RoomID / Period 是定位与账期，必须显式给（binding:required）。
 type billRequest struct {
-	RoomID        uint     `json:"room_id" binding:"required"`
-	Period        string   `json:"period" binding:"required"`
-	TenantName    *string  `json:"tenant_name"`
-	Rent          *float64 `json:"rent"`
-	WaterLast     *float64 `json:"water_last"`
-	WaterNow      *float64 `json:"water_now"`
-	ElecLast      *float64 `json:"elec_last"`
-	ElecNow       *float64 `json:"elec_now"`
+	RoomID     uint     `json:"room_id" binding:"required"`
+	Period     string   `json:"period" binding:"required"`
+	TenantName *string  `json:"tenant_name"`
+	Rent       *float64 `json:"rent"`
+	WaterLast  *float64 `json:"water_last"`
+	WaterNow   *float64 `json:"water_now"`
+	ElecLast   *float64 `json:"elec_last"`
+	ElecNow    *float64 `json:"elec_now"`
 	// 峰谷分时读数与单价（仅 ElecTou 账单计费；非 TOU 账单传入会被忽略计费，
 	// 字段仍会落库以便随时切回分时后核对）。
 	ElecTou         *bool    `json:"elec_tou"`
@@ -71,12 +71,16 @@ type billRequest struct {
 	ElecValleyPrice *float64 `json:"elec_valley_price"`
 	GasLast         *float64 `json:"gas_last"`
 	GasNow          *float64 `json:"gas_now"`
-	WaterMode     string   `json:"water_mode"`
-	WaterPrice    *float64 `json:"water_price"`
-	ElecPrice     *float64 `json:"elec_price"`
-	GasPrice      *float64 `json:"gas_price"`
-	SanitationFee *float64 `json:"sanitation_fee"`
-	ManagementFee *float64 `json:"management_fee"`
+	WaterMode       string   `json:"water_mode"`
+	WaterPrice      *float64 `json:"water_price"`
+	ElecPrice       *float64 `json:"elec_price"`
+	GasPrice        *float64 `json:"gas_price"`
+	// 按账单金额计费（issue #8）：编辑账单时也可显式修改/清零。
+	BillWaterAmount *float64 `json:"bill_water_amount"`
+	BillElecAmount  *float64 `json:"bill_elec_amount"`
+	BillGasAmount   *float64 `json:"bill_gas_amount"`
+	SanitationFee   *float64 `json:"sanitation_fee"`
+	ManagementFee   *float64 `json:"management_fee"`
 	// DepositFee 押金：只在首张账单上有值。传了才覆盖，不传原样保留
 	// ——否则「只改读数」的编辑会把押金清零。
 	DepositFee *float64 `json:"deposit_fee"`
@@ -109,10 +113,9 @@ func (b *Bill) recalc() {
 	b.SanitationFee = excludedAmount(b.SanitationFee, excluded[feeKeySanitation])
 	b.ManagementFee = excludedAmount(b.ManagementFee, excluded[feeKeyManagement])
 	b.WaterFee = excludedAmount(b.waterFee(), excluded[feeKeyWater])
-	b.ElecFee = excludedAmount(elecFee(b.ElecTou, b.ElecLast, b.ElecNow, b.ElecPrice,
-		b.ElecPeakLast, b.ElecPeakNow, b.ElecValleyLast, b.ElecValleyNow,
-		b.ElecPeakPrice, b.ElecValleyPrice), excluded[feeKeyElec])
-	b.GasFee = excludedAmount(meterFee(b.GasLast, b.GasNow, b.GasPrice), excluded[feeKeyGas])
+	// 电费/燃气费同样支持「按账单金额」（issue #8）：金额 >0 时直接取金额。
+	b.ElecFee = excludedAmount(b.elecFee(), excluded[feeKeyElec])
+	b.GasFee = excludedAmount(b.gasFee(), excluded[feeKeyGas])
 	b.TotalAmount = round2(b.Rent + b.WaterFee + b.ElecFee + b.GasFee + b.SanitationFee + b.ManagementFee + b.DepositFee + b.ExtraAmount)
 	// 应缴与缴纳状态都按「本期费用 + 上期结转」算：租户欠的是应缴额，不是本期费用。
 	// CarryIn 是开票快照（carryover.go），本期费用变化不改变它。
@@ -148,6 +151,10 @@ func (b *Bill) fixedItemsDue(db *gorm.DB, room *Room) bool {
 // 口径提醒：前端 waterPreview 必须按 b.cycle_billing 判断要不要 ×N，否则预览
 // 与落库金额对不上。
 func (b *Bill) waterFee() float64 {
+	// 按账单金额计费（issue #8）优先：房东照抄官方账单金额，不按读数换算。
+	if b.BillWaterAmount > 0 {
+		return round2(b.BillWaterAmount)
+	}
 	if normalizeWaterMode(b.WaterMode) == waterModeMonthly {
 		if b.CycleBilling {
 			return round2(b.WaterPrice * float64(billCoveredMonths(*b)))
@@ -155,6 +162,24 @@ func (b *Bill) waterFee() float64 {
 		return round2(b.WaterPrice)
 	}
 	return meterFee(b.WaterLast, b.WaterNow, b.WaterPrice)
+}
+
+// elecFee 电费：按账单金额（issue #8）优先，否则按读数差（含峰谷分时）计算。
+func (b *Bill) elecFee() float64 {
+	if b.BillElecAmount > 0 {
+		return round2(b.BillElecAmount)
+	}
+	return elecFee(b.ElecTou, b.ElecLast, b.ElecNow, b.ElecPrice,
+		b.ElecPeakLast, b.ElecPeakNow, b.ElecValleyLast, b.ElecValleyNow,
+		b.ElecPeakPrice, b.ElecValleyPrice)
+}
+
+// gasFee 燃气费：按账单金额（issue #8）优先，否则按读数差 × 单价。
+func (b *Bill) gasFee() float64 {
+	if b.BillGasAmount > 0 {
+		return round2(b.BillGasAmount)
+	}
+	return meterFee(b.GasLast, b.GasNow, b.GasPrice)
 }
 
 // configFloat 读取数值配置，读不到或非法时返回默认值。租房设置已升级为
@@ -247,6 +272,20 @@ func prefillReadings(db *gorm.DB, room *Room, period string) (waterLast, elecLas
 	return waterLast, elecLast, gasLast, peakLast, valleyLast, prevTOU
 }
 
+// billAmountsFor 取某房某账期抄表记录里「按账单金额」填的三个金额（issue #8）。
+// 没录抄表或没填金额时返回 0，调用方按读数计费，行为与改造前一致。
+func billAmountsFor(db *gorm.DB, room *Room, period string) (water, elec, gas float64) {
+	var rec MeterRecord
+	q := db.Where("room_id = ? AND period = ?", room.ID, period)
+	if ledgerColumnReady(db, "meter_records") {
+		q = q.Where("org_id = ?", room.LedgerID)
+	}
+	if err := q.First(&rec).Error; err != nil {
+		return 0, 0, 0
+	}
+	return rec.BillWaterAmount, rec.BillElecAmount, rec.BillGasAmount
+}
+
 // tenantInitialReadings 该房租户「入住时抄的表底数」，只用于这个租户的首张账单。
 //
 // 判定两个条件同时成立才返回：
@@ -310,6 +349,37 @@ func tenantInitialReadings(db *gorm.DB, room *Room, period string) (water, elec,
 // （多月周期房的上一张是 N 个月前，用量跨一个周期）。
 func newBillFromRoom(db *gorm.DB, room *Room, period string) *Bill {
 	cfg := effectiveRoomBilling(db, room)
+	// 真实退租后租户已 Active=false，effectiveRoomBilling 只看在租租户会回落到
+	// 全局默认（锚点 1），导致末期单又变回自然月、无法按天折算。这里在没有
+	// 在租租户时，只回退到“居住区间与本账期相交”的最近租户；空置房补很早以前
+	// 或退租很久以后的历史单，不能套用旧租户的姓名、周期与计费设置。
+	var fallbackTenant *Tenant
+	if len(activeRoomTenants(db, room.ID, roomLedgerRef(room))) == 0 {
+		var t Tenant
+		periodStart := coverageStartFromPeriod(period)
+		periodEnd := coverageEndFromPeriod(period)
+		q := db.Where("room_id = ?", room.ID)
+		if ledgerColumnReady(db, "tenants") {
+			q = q.Where("org_id = ?", room.LedgerID)
+		}
+		q = q.Where("(move_in_date = '' OR move_in_date <= ?) AND (move_out_date = '' OR move_out_date >= ?)", periodEnd, periodStart)
+		if err := q.Order("move_in_date DESC, id DESC").First(&t).Error; err == nil {
+			fallbackTenant = &t
+			if t.BillingAnchorDay > 1 {
+				cfg.AnchorDay = anchorDayClamp(t.BillingAnchorDay)
+			}
+			if cycle := parsePayCycle(t.PayCycle); cycle != "" {
+				cfg.PayCycle = cycle
+			}
+			if mode := parseWaterMode(t.WaterMode); mode != "" {
+				cfg.WaterMode = mode
+				if amount := tenantWaterAmount(t, mode); amount > 0 {
+					cfg.WaterAmount = amount
+				}
+			}
+			cfg.CycleBilling = t.CycleBilling
+		}
+	}
 	waterLast, elecLast, gasLast, peakLast, valleyLast, prevTOU := prefillReadings(db, room, period)
 	_, elec, gas := defaultPrices(db)
 	if room.ElecPrice > 0 {
@@ -324,46 +394,66 @@ func newBillFromRoom(db *gorm.DB, room *Room, period string) *Bill {
 	if !fixedDue {
 		months = 0
 	}
-	coverageEnd := period
-	if fixedDue {
-		coverageEnd = addMonths(period, cycleMonths(cfg.PayCycle)-1)
+	// 覆盖区间按出账日锚点算（2026-12-03 用户需求）：
+	// 锚点 16、月付 → 2026-10 期覆盖 10-16 ~ 11-15，而不是 10-01 ~ 10-31。
+	// 锚点 1（默认）时就是整月，与改造前完全一致。
+	coverageMonths := cycleMonths(cfg.PayCycle)
+	if !fixedDue {
+		// 非到期月：只覆盖账期本身这一个月（读数类费用按实际用量，与周期无关）。
+		coverageMonths = 1
 	}
+	coverageStart, coverageEnd := coverageRange(period, cfg.AnchorDay, coverageMonths)
+	depositFee, depositItems := firstBillDepositSnapshot(db, room, period)
 	// 整单按周期出账（2026-12-01 粉丝反馈）：这张单覆盖一整个缴费周期，
 	// 水电读数与包月水费都按同一个周期算，覆盖区间恒为完整周期。
 	// 只在「按周期出单」时如此——月账单仍是单月，行为不变。
 	cycleBilling := cfg.CycleBilling && fixedDue
+	tenantName := activeTenantNames(db, room.ID, room.LedgerID)
+	if tenantName == "" && fallbackTenant != nil {
+		tenantName = fallbackTenant.Name
+	}
 	b := &Bill{
 		UserID: room.UserID,
 		// 账单归属随房间：派生账单（一键生成/开票预填）也不会跨台账。
-		LedgerID:      room.LedgerID,
-		RoomID:        room.ID,
-		Period:        period,
-		CoverageStart: period,
-		CoverageEnd:   coverageEnd,
-		RoomNo:        room.RoomNo,
-		TenantName:    activeTenantNames(db, room.ID, room.LedgerID),
-		Rent:          round2(room.DefaultRent * months),
-		DepositFee:    firstBillDeposit(db, room, period),
-		WaterLast:     waterLast,
-		WaterNow:      waterLast,
-		ElecLast:      elecLast,
-		ElecNow:       elecLast,
-		GasLast:       gasLast,
-		GasNow:        gasLast,
-		PayCycle:      cfg.PayCycle,
-		CycleBilling:  cycleBilling,
-		WaterMode:     cfg.WaterMode,
-		WaterPrice:    cfg.WaterAmount,
-		ElecPrice:     elec,
-		GasPrice:      gas,
-		SanitationFee: round2(room.DefaultSanitationFee * months),
-		ManagementFee: round2(room.DefaultManagementFee * months),
+		LedgerID:         room.LedgerID,
+		RoomID:           room.ID,
+		Period:           period,
+		CoverageStart:    coverageStart,
+		CoverageEnd:      coverageEnd,
+		BillingAnchorDay: cfg.AnchorDay,
+		RoomNo:           room.RoomNo,
+		TenantName:       tenantName,
+		Rent:             round2(room.DefaultRent * months),
+		DepositFee:       depositFee,
+		DepositItems:     depositItems,
+		WaterLast:        waterLast,
+		WaterNow:         waterLast,
+		ElecLast:         elecLast,
+		ElecNow:          elecLast,
+		GasLast:          gasLast,
+		GasNow:           gasLast,
+		PayCycle:         cfg.PayCycle,
+		CycleBilling:     cycleBilling,
+		WaterMode:        cfg.WaterMode,
+		WaterPrice:       cfg.WaterAmount,
+		ElecPrice:        elec,
+		GasPrice:         gas,
+		SanitationFee:    round2(room.DefaultSanitationFee * months),
+		ManagementFee:    round2(room.DefaultManagementFee * months),
 		// 不参与计费的项目随账单快照：租户勾选的排除项（被排除的内置项目
 		// 在 recalc 清零），历史账单不随租户后续改动而变化。
 		ExcludedFees: effectiveRoomExcludedFees(db, room),
 		// 台账停用的收费项目同样快照（粉丝反馈：停用燃气费后账单与单据还在收）：
 		// recalc 会把它们清零，并在明细里不生成对应行。
 		DisabledFees: disabledBuiltInFeeKeys(db, room.LedgerID),
+	}
+	if fallbackTenant != nil {
+		b.ExcludedFees = append([]string(nil), fallbackTenant.ExcludedFees...)
+	}
+	// 按账单金额计费（issue #8）：本期抄表里填了金额的表种，开票直接按金额收。
+	// 放在读数赋值之后——金额优先，读数只作备注留存。
+	if wa, ea, ga := billAmountsFor(db, room, period); wa > 0 || ea > 0 || ga > 0 {
+		b.BillWaterAmount, b.BillElecAmount, b.BillGasAmount = wa, ea, ga
 	}
 	// 峰谷分时电价：房源开启时快照 TOU 标志与生效峰/谷单价；读数衔接见下。
 	if room.ElecTou {
@@ -372,6 +462,12 @@ func newBillFromRoom(db *gorm.DB, room *Room, period string) *Bill {
 		b.ElecPeakLast, b.ElecValleyLast = elecTOULastFor(room, elecLast, peakLast, valleyLast, prevTOU)
 		b.ElecPeakNow, b.ElecValleyNow = b.ElecPeakLast, b.ElecValleyLast
 		syncElecTOUTotals(b)
+	}
+	// 住不满整期按天折算（2026-12-03 用户需求）：入住日不在锚点上时，
+	// 首期收到下一个锚点日前一天并按天折算；真实退租后（Active=false）也能找到
+	// 对应租户并按退租日收窄。锚点为 1 时保持改造前的整月口径。
+	if cfg.AnchorDay > 1 {
+		applyOccupancyCoverage(db, room, b, coverageStart, coverageEnd)
 	}
 	b.recalc()
 	// 结转（issue #5 需求 7）：把上期少交/多交带入本期应缴。
@@ -423,15 +519,29 @@ func syncElecTOUTotals(b *Bill) {
 //
 // 刻意不做的事：不给已存在的历史账单补收押金（历史账单原样不动）。
 func firstBillDeposit(db *gorm.DB, room *Room, period string) float64 {
+	amount, _ := firstBillDepositSnapshot(db, room, period)
+	return amount
+}
+
+// firstBillDepositSnapshot 返回首张账单的押金与明细快照。
+// 明细必须和金额来自同一个租户，避免多人房「金额取第二人、拆行取第一人」。
+func firstBillDepositSnapshot(db *gorm.DB, room *Room, period string) (float64, []DepositItem) {
 	var existing int64
 	q := db.Model(&Bill{}).Where("room_id = ?", room.ID)
 	if ledgerColumnReady(db, "bills") {
 		q = q.Where("org_id = ?", room.LedgerID)
 	}
 	if err := q.Count(&existing).Error; err != nil || existing > 0 {
-		return 0
+		return 0, nil
 	}
-	return activeRoomDeposit(db, room)
+	tenants := activeRoomTenants(db, room.ID, roomLedgerRef(room))
+	for _, t := range tenants {
+		if t.Deposit > 0 {
+			items := append([]DepositItem(nil), t.DepositItems...)
+			return round2(t.Deposit), items
+		}
+	}
+	return 0, nil
 }
 
 // activeRoomDeposit 该房在租租户的押金：多人同住取第一位的押金（与
@@ -452,7 +562,14 @@ func activeRoomDeposit(db *gorm.DB, room *Room) float64 {
 func applyCustomFees(db *gorm.DB, room *Room, bill *Bill) []BillItem {
 	customs, extra := customBillItems(db, room, bill.Period)
 	bill.ExtraAmount = round2(bill.ExtraAmount + extra)
-	return customs
+	// 自定义表 / 共用表分摊（issue #10）：一张表可以挂多房共用，按人头分摊后
+	// 只把本房那一份并进账单。与自定义收费项目一样进 ExtraAmount（不影响
+	// 内置六项的合计口径），明细行单独列出。
+	meterItems := customMeterCharges(db, room, bill.Period)
+	for _, it := range meterItems {
+		bill.ExtraAmount = round2(bill.ExtraAmount + it.Amount)
+	}
+	return append(customs, meterItems...)
 }
 
 func handleBillList(db *gorm.DB) gin.HandlerFunc {
@@ -712,7 +829,7 @@ func handleBillPreview(db *gorm.DB) gin.HandlerFunc {
 		bill := newBillFromRoom(db, room, period)
 		customs := applyCustomFees(db, room, bill)
 		bill.recalc()
-		items := billBuiltInItems(*bill)
+		items := billBuiltInItems(db, *bill)
 		items = append(items, customs...)
 		response.Success(c, gin.H{
 			"exists": false,
@@ -743,13 +860,17 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 			ElecValleyNow   *float64 `json:"elec_valley_now"`
 			ElecPeakPrice   *float64 `json:"elec_peak_price"`
 			ElecValleyPrice *float64 `json:"elec_valley_price"`
-			GasNow     *float64 `json:"gas_now"`
-			WaterMode  *string  `json:"water_mode"`
-			WaterPrice *float64 `json:"water_price"`
-			ElecPrice  *float64 `json:"elec_price"`
-			GasPrice   *float64 `json:"gas_price"`
-			Rent       *float64 `json:"rent"`
-			Remark     *string  `json:"remark"`
+			GasNow          *float64 `json:"gas_now"`
+			WaterMode       *string  `json:"water_mode"`
+			WaterPrice      *float64 `json:"water_price"`
+			ElecPrice       *float64 `json:"elec_price"`
+			GasPrice        *float64 `json:"gas_price"`
+			Rent            *float64 `json:"rent"`
+			Remark          *string  `json:"remark"`
+			// 按账单金额计费（issue #8）：>0 时该表种本期直接按金额收，读数只作备注。
+			BillWaterAmount *float64 `json:"bill_water_amount"`
+			BillElecAmount  *float64 `json:"bill_elec_amount"`
+			BillGasAmount   *float64 `json:"bill_gas_amount"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请选择房间与账期")
@@ -821,6 +942,17 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 		if req.GasNow != nil {
 			bill.GasNow = *req.GasNow
 		}
+		// 按账单金额计费（issue #8）：抄表开票时直接传官方账单金额，>0 即生效。
+		// 显式传 0 表示「本期仍按读数算」，与不传等价；负数归零防脏数据。
+		if req.BillWaterAmount != nil {
+			bill.BillWaterAmount = nonNegative(*req.BillWaterAmount)
+		}
+		if req.BillElecAmount != nil {
+			bill.BillElecAmount = nonNegative(*req.BillElecAmount)
+		}
+		if req.BillGasAmount != nil {
+			bill.BillGasAmount = nonNegative(*req.BillGasAmount)
+		}
 		// 计费方式可覆盖：传了非法值直接拒绝；改了方式但没给金额（或给 0）时，
 		// 按新方式重新取该房生效设置的金额（在租租户 → 全局默认），避免包月房
 		// 沿用元/吨单价（或反之）算出离谱水费。
@@ -867,21 +999,25 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 		}
 		// 包月水费不看抄表，读数倒挂不再拦；按吨仍要求本月不小于上月。
 		// TOU 房电表倒挂按峰/谷分路校验（合计列由 sync 维护，可能等于分路之和）。
-		if bill.WaterNow < bill.WaterLast && normalizeWaterMode(bill.WaterMode) == waterModeMeter {
+		if bill.BillWaterAmount <= 0 && bill.WaterNow < bill.WaterLast && normalizeWaterMode(bill.WaterMode) == waterModeMeter {
 			response.ErrorBadRequest(c, "本月读数不能小于上月读数")
 			return
 		}
-		if bill.ElecTou {
-			if bill.ElecPeakNow < bill.ElecPeakLast || bill.ElecValleyNow < bill.ElecValleyLast {
+		if bill.ElecTou && bill.BillElecAmount <= 0 {
+			if bill.BillElecAmount <= 0 && (bill.ElecPeakNow < bill.ElecPeakLast || bill.ElecValleyNow < bill.ElecValleyLast) {
 				response.ErrorBadRequest(c, "本月电表读数不能小于上月读数")
 				return
 			}
-		} else if bill.ElecNow < bill.ElecLast {
+		} else if bill.BillElecAmount <= 0 && bill.ElecNow < bill.ElecLast {
 			response.ErrorBadRequest(c, "本月读数不能小于上月读数")
 			return
 		}
-		if bill.GasNow < bill.GasLast {
+		if bill.BillGasAmount <= 0 && bill.GasNow < bill.GasLast {
 			response.ErrorBadRequest(c, "本月读数不能小于上月读数")
+			return
+		}
+		if err := ensureCustomMeterAllocations(db, room, bill.Period); err != nil {
+			response.ErrorInternal(c, "计算自定义表分摊失败")
 			return
 		}
 		customs := applyCustomFees(db, room, bill)
@@ -893,7 +1029,10 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 		// 单据号依赖账单 ID，落库后补写。
 		bill.ReceiptNo = receiptNo(bill.Period, bill.RoomNo, bill.ID)
 		db.Model(bill).UpdateColumn("receipt_no", bill.ReceiptNo)
-		syncBillItems(db, bill, customs)
+		if err := syncBillItems(db, bill, customs); err != nil {
+			response.ErrorInternal(c, "保存账单明细失败")
+			return
+		}
 		// 当期读数沉淀进抄表台账（该月已有记录时不覆盖）。
 		settleMeterRecord(db, bill)
 		response.Success(c, bill)
@@ -925,8 +1064,11 @@ func generateBillForRoom(db *gorm.DB, room *Room, period string, userID uint) (*
 		return nil, false, nil
 	}
 	bill := newBillFromRoom(db, room, period)
-	bill.UserID = userID         // 录入人戳（定时任务传系统值）
+	bill.UserID = userID          // 录入人戳（定时任务传系统值）
 	bill.LedgerID = room.LedgerID // 归属继承房间
+	if err := ensureCustomMeterAllocations(db, room, period); err != nil {
+		return nil, false, err
+	}
 	customs := applyCustomFees(db, room, bill)
 	bill.recalc()
 	if err := db.Create(bill).Error; err != nil {
@@ -946,7 +1088,9 @@ func generateBillForRoom(db *gorm.DB, room *Room, period string, userID uint) (*
 	if err := db.Model(bill).UpdateColumn("receipt_no", bill.ReceiptNo).Error; err != nil {
 		return nil, false, err
 	}
-	syncBillItems(db, bill, customs)
+	if err := syncBillItems(db, bill, customs); err != nil {
+		return nil, false, err
+	}
 	return bill, true, nil
 }
 
@@ -1092,6 +1236,15 @@ func handleBillUpdate(db *gorm.DB) gin.HandlerFunc {
 		setIf(&bill.WaterPrice, req.WaterPrice)
 		setIf(&bill.ElecPrice, req.ElecPrice)
 		setIf(&bill.GasPrice, req.GasPrice)
+		if req.BillWaterAmount != nil {
+			bill.BillWaterAmount = nonNegative(*req.BillWaterAmount)
+		}
+		if req.BillElecAmount != nil {
+			bill.BillElecAmount = nonNegative(*req.BillElecAmount)
+		}
+		if req.BillGasAmount != nil {
+			bill.BillGasAmount = nonNegative(*req.BillGasAmount)
+		}
 		setIf(&bill.SanitationFee, req.SanitationFee)
 		setIf(&bill.ManagementFee, req.ManagementFee)
 		// 押金：传了才覆盖。不传保留原值，保证「只改读数」不会把押金弄丢。
@@ -1142,11 +1295,11 @@ func handleBillUpdate(db *gorm.DB) gin.HandlerFunc {
 		// TOU 账单：分路读数落库前把合计列对齐为峰+谷（抄表台账与旧展示依赖合计）。
 		if bill.ElecTou {
 			syncElecTOUTotals(bill)
-			if bill.ElecPeakNow < bill.ElecPeakLast || bill.ElecValleyNow < bill.ElecValleyLast {
+			if bill.BillElecAmount <= 0 && (bill.ElecPeakNow < bill.ElecPeakLast || bill.ElecValleyNow < bill.ElecValleyLast) {
 				response.ErrorBadRequest(c, "本月电表读数不能小于上月读数")
 				return
 			}
-		} else if bill.ElecNow < bill.ElecLast {
+		} else if bill.BillElecAmount <= 0 && bill.ElecNow < bill.ElecLast {
 			response.ErrorBadRequest(c, "本月电表读数不能小于上月读数")
 			return
 		}
@@ -1156,25 +1309,32 @@ func handleBillUpdate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "保存账单失败")
 			return
 		}
-		syncBillItemsOnUpdate(db, bill)
+		if err := syncBillItemsOnUpdate(db, bill); err != nil {
+			response.ErrorInternal(c, "保存账单明细失败")
+			return
+		}
 		// 读数同步回抄表台账：抄表弹窗第二遍抄电走的就是这里（账单已存在时
 		// 更新而非建账），不回写会让「抄表记录」页停留在旧读数（2026-10-31
 		// 粉丝反馈，详见 syncMeterRecordFromBill 注释）。
-		syncMeterRecordFromBill(db, bill)
+		syncMeterRecordFromBill(db, bill, req.BillWaterAmount != nil || req.BillElecAmount != nil || req.BillGasAmount != nil)
 		response.Success(c, bill)
 	}
 }
 
 // syncBillItemsOnUpdate 编辑保存后重建明细：内置六项按新值重生成，
 // 自定义项目明细行保留原金额（编辑表单不含自定义项）。
-func syncBillItemsOnUpdate(db *gorm.DB, bill *Bill) {
+func syncBillItemsOnUpdate(db *gorm.DB, bill *Bill) error {
 	customs := make([]BillItem, 0)
-	cq := db.Where("bill_id = ? AND fee_key LIKE ?", bill.ID, "custom_%")
+	// 保留所有「非内置」明细：自定义收费项目与自定义表都可能是任意 fee_key，
+	// 不能再只用 custom_% 前缀过滤，否则 shared_water 之类自定义表明细会在
+	// 编辑账单后丢失，而 ExtraAmount 仍在，导致账面金额与明细对不上。
+	builtin := []string{feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement, feeKeyDeposit}
+	cq := db.Where("bill_id = ? AND fee_key NOT IN ? AND fee_key NOT LIKE ?", bill.ID, builtin, "deposit:%")
 	if ledgerColumnReady(db, "bill_items") {
 		cq = cq.Where("org_id = ?", bill.LedgerID)
 	}
 	cq.Find(&customs)
-	syncBillItems(db, bill, customs)
+	return syncBillItems(db, bill, customs)
 }
 
 // handleBillPay 登记一笔收款：写入收款流水（可按项目分摊），累加已收金额并联动状态。
@@ -1195,6 +1355,12 @@ func handleBillPay(db *gorm.DB) gin.HandlerFunc {
 		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.Amount <= 0 {
 			response.ErrorBadRequest(c, "收款金额必须大于 0")
+			return
+		}
+		roundingMode := normalizePaymentRounding(ledgerConfigString(db, paymentRoundingConfigKey, bill.LedgerID, paymentRoundingOff))
+		payAmount := roundPaymentAmount(req.Amount, roundingMode)
+		if payAmount <= 0 {
+			response.ErrorBadRequest(c, "抹零后收款金额必须大于 0")
 			return
 		}
 
@@ -1225,6 +1391,9 @@ func handleBillPay(db *gorm.DB) gin.HandlerFunc {
 				return
 			}
 		}
+		if name, delta := paymentRoundingAdjustment(req.Amount, payAmount, roundingMode); name != "" {
+			shares = append(shares, PaymentItem{Key: "__rounding__", Name: name, Amount: delta})
+		}
 
 		// 收款金额校验（issue #5 需求 7 调整）。
 		//
@@ -1247,15 +1416,20 @@ func handleBillPay(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		const maxSinglePayment = 100000000 // 1 亿元：仅挡明显误输入
-		if round2(bill.PaidAmount+req.Amount) > maxSinglePayment {
+		if round2(bill.PaidAmount+payAmount) > maxSinglePayment {
 			response.ErrorBadRequest(c, "收款金额过大，请核对后重试")
 			return
 		}
 
-		bill.PaidAmount = round2(bill.PaidAmount + req.Amount)
+		bill.PaidAmount = round2(bill.PaidAmount + payAmount)
 		now := time.Now()
 		bill.PaidAt = &now
-		bill.recalc()
+		// 收款只改变“已收/应缴/状态”，绝不重算费用快照。
+		// 历史账单的 water_fee/total_amount 是开票当时的事实；老锚点周期单在
+		// 旧版本里可能只存了 1 个月水费，收款时若 recalc 会按新口径变成 3 个月，
+		// 造成账单金额与 bill_items 明细不一致。
+		bill.syncPayable()
+		bill.Status = billStatus(bill.Payable, bill.PaidAmount)
 
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Save(bill).Error; err != nil {
@@ -1265,7 +1439,7 @@ func handleBillPay(db *gorm.DB) gin.HandlerFunc {
 				UserID: currentUserID(c), BillID: bill.ID, // UserID 收款人戳
 				// 收款流水继承账单台账：账单在哪个台账，钱就记在哪个台账。
 				LedgerID: bill.LedgerID,
-				PaidAt:   now, Amount: round2(req.Amount),
+				PaidAt:   now, Amount: round2(payAmount),
 				Items: paymentItemsJSON(shares), Note: strings.TrimSpace(req.Note),
 			}).Error
 		})
@@ -1339,7 +1513,10 @@ func handleBillDelete(db *gorm.DB) gin.HandlerFunc {
 				return err
 			}
 			pq, _ := scopeLedger(tx.Where("bill_id = ?", bill.ID), c)
-			return pq.Delete(&Payment{}).Error
+			if err := pq.Delete(&Payment{}).Error; err != nil {
+				return err
+			}
+			return cleanupCustomMeterAllocationsWithoutBills(tx, bill.LedgerID, bill.Period)
 		})
 		if err != nil {
 			response.ErrorInternal(c, "删除账单失败")

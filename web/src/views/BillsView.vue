@@ -90,8 +90,8 @@
           <tbody class="divide-y divide-border">
             <tr v-for="b in bills" :key="b.id" class="hover:bg-muted/30 transition-colors" :class="isArrears(b) ? 'bg-rose-500/[0.03]' : ''">
               <td class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
-                <span :title="coveredPeriodText(b.period, b.pay_cycle, b.coverage_end)">{{ b.period }}</span>
-                <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing)">{{ cycleLabel(b.pay_cycle) }}</span>
+                <span :title="coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start)">{{ b.period }}</span>
+                <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
               </td>
               <td class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
               <td class="py-2.5 px-3 text-foreground whitespace-nowrap max-w-[120px] truncate" :title="b.tenant_name">{{ b.tenant_name || '—' }}</td>
@@ -142,8 +142,8 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
                 <span class="text-sm font-semibold text-foreground">{{ b.room_no }}</span>
-                <span class="text-[11px] text-muted-foreground tabular-nums">{{ coveredPeriodText(b.period, b.pay_cycle, b.coverage_end) }}</span>
-                <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end) > 1" class="badge shrink-0 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing)">{{ cycleLabel(b.pay_cycle) }}</span>
+                <span class="text-[11px] text-muted-foreground tabular-nums">{{ coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</span>
+                <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
                 <span class="text-[11px] text-muted-foreground truncate">{{ b.tenant_name || '—' }}</span>
               </div>
             </div>
@@ -208,7 +208,7 @@
                   ? `${cycleLabel(editForm.pay_cycle)}整单：房租、包月水费与水电读数都按 ${cycleMonths(editForm.pay_cycle)} 个月一次`
                   : `${cycleLabel(editForm.pay_cycle)}账单覆盖 ${cycleMonths(editForm.pay_cycle)} 个月，租金与包月费用按 ${cycleMonths(editForm.pay_cycle)} 个月计（水电仍按月）`"
               >
-                {{ cycleLabel(editForm.pay_cycle) }}<template v-if="editForm.cycle_billing">整单</template> · {{ coveredPeriodText(editForm.period, editForm.pay_cycle, editForm.coverage_end) }}
+                {{ cycleLabel(editForm.pay_cycle) }}<template v-if="editForm.cycle_billing">整单</template> · {{ coveredPeriodText(editForm.period, editForm.pay_cycle, editForm.coverage_end, editForm.coverage_start) }}
               </span>
             </div>
           </div>
@@ -432,6 +432,9 @@
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本次收款合计（元）*</label>
           <input v-model.number="payAmount" type="number" step="0.01" min="0.01" class="input-field" required />
           <p v-if="payItems.length" class="text-[11px] text-muted-foreground mt-1">勾选项目的金额合计应等于本次收款合计；收款会记入收款记录。</p>
+          <div v-if="payRoundingHint" class="mt-2 rounded-lg border border-brand-500/20 bg-brand-500/10 px-3 py-2 text-xs leading-5 text-brand-700 dark:text-brand-200">
+            {{ payRoundingHint }}
+          </div>
         </div>
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
@@ -603,6 +606,7 @@ import ReceiptPaperPicker from '../components/ReceiptPaperPicker.vue'
 import { toast } from '../utils/toast'
 import { billToText, billsBundleToText, downloadTextFile, safeTextFilename } from '../utils/receipt-text'
 import { copyPlainText } from '../utils/clipboard'
+import { paymentRoundingLabel, roundPaymentAmount } from '../utils/payment'
 import {
   applyReceiptPaper, loadCustomPaper, loadReceiptPaper, paperSummary, saveReceiptPaper,
   type CustomPaper, type ReceiptPaper,
@@ -668,6 +672,15 @@ const payBillRow = ref<Bill | null>(null)
 const payAmount = ref(0)
 const payNote = ref('')
 const payError = ref('')
+const roundedPayAmount = computed(() => roundPaymentAmount(payAmount.value, billingDefaults.value.paymentRounding))
+const payRoundingHint = computed(() => {
+  const mode = billingDefaults.value.paymentRounding
+  if (mode === 'off') return ''
+  const delta = Math.round((roundedPayAmount.value - payAmount.value) * 100) / 100
+  if (Math.abs(delta) < 0.005) return `已开启${paymentRoundingLabel(mode)}，当前金额无需调整`
+  const sign = delta > 0 ? '+' : ''
+  return `已开启${paymentRoundingLabel(mode)}：原始 ¥${fmtMoney(payAmount.value)}，实际记账 ¥${fmtMoney(roundedPayAmount.value)}（${sign}${fmtMoney(delta)}）。项目分摊保持原始金额，差额单独记为抹零调整。`
+})
 
 const showReceipt = ref(false)
 const receiptBill = ref<Bill | null>(null)
@@ -741,9 +754,9 @@ const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 // 账单带着「年付」角标，容易被误读成"这月收了 12 个月租金"。
 // cycleBadgeTitle 周期角标的 title。默认口径是「固定费每 N 个月收一次、水电按月」；
 // 整单按周期出账的账单（2026-12-01 粉丝反馈）里水电也是整周期的量，必须换文案。
-function cycleBadgeTitle(cycle: string | undefined | null, period: string, coverageEnd?: string, cycleBilling?: boolean): string {
-  const months = cycleMonths(cycle)
-  const covered = coveredPeriodText(period, cycle, coverageEnd)
+function cycleBadgeTitle(cycle: string | undefined | null, period: string, coverageEnd?: string, cycleBilling?: boolean, coverageStart?: string): string {
+  const months = coveredMonths(period, cycle, coverageEnd, coverageStart)
+  const covered = coveredPeriodText(period, cycle, coverageEnd, coverageStart)
   if (cycleBilling) {
     return `${cycleLabel(cycle)}整单：房租与水电都按 ${months} 个月一次收 · 覆盖 ${covered}`
   }
@@ -815,11 +828,11 @@ const editDisabledNames = computed(() => {
 // 只有「整单按缴费周期出账」的账单才按覆盖月数放大（季付 ×3 / 半年付 ×6 /
 // 年付 ×12）；默认的月账单仍是单月金额。按吨按用量 × 单价，不额外乘周期。
 // ——与服务端 Bill.waterFee 同一口径（2026-12-01 粉丝反馈）。
-function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle'> & { cycle_billing?: boolean; period?: string; coverage_end?: string } | null): number {
+function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 'water_price' | 'pay_cycle'> & { cycle_billing?: boolean; period?: string; coverage_start?: string; coverage_end?: string } | null): number {
   if (!f) return 0
   if (f.water_mode === 'monthly') {
     const months = f.cycle_billing
-      ? coveredMonths(f.period ?? '', f.pay_cycle, f.coverage_end)
+      ? coveredMonths(f.period ?? '', f.pay_cycle, f.coverage_end, f.coverage_start)
       : 1
     return Math.round((f.water_price || 0) * Math.max(1, months) * 100) / 100
   }

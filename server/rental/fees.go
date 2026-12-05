@@ -49,15 +49,15 @@ const (
 // 改周期（fixed 类）、停用；自定义项目由用户添加（宽带费、停车费等）。
 // 数据共享后收费项目全员一套：UserID 是「录入人」戳，内置项目种子为 0。
 type FeeItem struct {
-	ID            uint      `gorm:"primarykey" json:"id"`
-	UserID        uint      `gorm:"index" json:"-"`
-	LedgerID      uint      `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	Key           string    `gorm:"not null;index" json:"key"`
-	Name          string    `gorm:"not null" json:"name"`
-	Kind          string    `gorm:"not null" json:"kind"`            // fixed / meter
-	Unit          string    `json:"unit"`                            // meter 类计量单位（吨/度/方），fixed 为空
-	Cycle         string    `gorm:"default:monthly" json:"cycle"`    // fixed 类收费周期；meter 类恒月付
-	DefaultAmount float64   `gorm:"default:0" json:"default_amount"` // fixed 类默认金额（元/期）
+	ID            uint    `gorm:"primarykey" json:"id"`
+	UserID        uint    `gorm:"index" json:"-"`
+	LedgerID      uint    `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	Key           string  `gorm:"not null;index" json:"key"`
+	Name          string  `gorm:"not null" json:"name"`
+	Kind          string  `gorm:"not null" json:"kind"`            // fixed / meter
+	Unit          string  `json:"unit"`                            // meter 类计量单位（吨/度/方），fixed 为空
+	Cycle         string  `gorm:"default:monthly" json:"cycle"`    // fixed 类收费周期；meter 类恒月付
+	DefaultAmount float64 `gorm:"default:0" json:"default_amount"` // fixed 类默认金额（元/期）
 	// 生效月份窗口（1-12，0=不限）——「取暖费只在供暖季收」这类按季节出账的项目用它
 	// （GitHub issue #5 需求 6）。
 	//
@@ -323,6 +323,21 @@ func cycleAnchorDue(db *gorm.DB, room *Room, period string, months int) bool {
 	if err != nil {
 		return true // 首账月
 	}
+	// 首期入住日不在锚点上时，第一期是“短周期”（如 10-20~11-15）。
+	// 下一张多月周期单应从实际结束日的次日（11-16）开始，而不是死按
+	// last.Period + months（1-16）推进，否则中间会留一个月的空档。
+	if last.BillingAnchorDay > 1 && len(last.CoverageStart) == 10 && len(last.CoverageEnd) == 10 {
+		expectedStart, _ := coverageRange(last.Period, last.BillingAnchorDay, 1)
+		if last.CoverageStart != expectedStart {
+			if end, ok := parseCoverageDate(last.CoverageEnd, true); ok {
+				nextPeriod := end.AddDate(0, 0, 1).Format("2006-01")
+				if period <= last.Period {
+					return true // 补历史账
+				}
+				return period >= nextPeriod
+			}
+		}
+	}
 	return anchorIntervalDue(last.Period, period, months)
 }
 
@@ -578,14 +593,14 @@ func handleFeeItemDelete(db *gorm.DB) gin.HandlerFunc {
 // syncBillItems 把账单各项落成明细快照（先删后插，账单编辑后调用）。
 // 内置六项从 bills 固定列生成；自定义 fixed 项目金额已在 ExtraAmount，
 // 明细从传 入的 custom 行生成。
-func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) {
+func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) error {
 	// 明细重建只清本账单 + 本台账的旧行，不误删跨台账孤儿明细。
 	dq := db.Where("bill_id = ?", bill.ID)
 	if ledgerColumnReady(db, "bill_items") {
 		dq = dq.Where("org_id = ?", bill.LedgerID)
 	}
 	dq.Delete(&BillItem{})
-	items := billBuiltInItems(*bill)
+	items := billBuiltInItems(db, *bill)
 	items = append(items, customs...)
 	for i := range items {
 		items[i].UserID = bill.UserID
@@ -594,23 +609,24 @@ func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) {
 		items[i].LedgerID = bill.LedgerID
 	}
 	if len(items) > 0 {
-		db.Create(&items)
+		return db.Create(&items).Error
 	}
+	return nil
 }
 
 // billBuiltInItems 由 bills 固定列生成内置六项明细（金额为 0 的项不生成，
 // 让"该账单收哪些项目"一目了然）。
-func billBuiltInItems(b Bill) []BillItem {
+func billBuiltInItems(db *gorm.DB, b Bill) []BillItem {
 	// 覆盖月数以账单自己的 coverage_start/end 为准（v0.7.9 起）：
 	// 整单按周期出账时它是一整个缴费周期，而「月账单」永远只有 1 个月——
 	// 用 PayCycle 反推会把月账单也标成"覆盖 3 个月"。coverage 缺失时回退周期。
 	months := billCoveredMonths(b)
-	covered := coveredPeriodText(b.Period, b.PayCycle)
+	covered := billCoverageText(b)
 	items := make([]BillItem, 0, 6)
 	if b.Rent > 0 {
 		items = append(items, BillItem{FeeKey: feeKeyRent, Name: "租金", Kind: feeKindFixed,
 			Amount: b.Rent, Cycle: b.PayCycle,
-			Detail: coveredItemDetail(covered, months, "")})
+			Detail: billFixedItemDetail(b, covered, months, "")})
 	}
 	if normalizeWaterMode(b.WaterMode) == waterModeMonthly {
 		if b.WaterFee > 0 {
@@ -626,9 +642,12 @@ func billBuiltInItems(b Bill) []BillItem {
 				Detail: detail})
 		}
 	} else if b.WaterFee > 0 {
+		detail := "读数 " + fmtAmount(b.WaterLast) + " → " + fmtAmount(b.WaterNow) + " 吨 · 单价 " + fmtAmount(b.WaterPrice) + " 元/吨"
+		if b.BillWaterAmount > 0 {
+			detail = "按账单金额 " + fmtAmount(b.BillWaterAmount) + " 元（读数仅留存）"
+		}
 		items = append(items, BillItem{FeeKey: feeKeyWater, Name: "水费", Kind: feeKindMeter,
-			Amount: b.WaterFee, Cycle: payCycleMonthly,
-			Detail: "读数 " + fmtAmount(b.WaterLast) + " → " + fmtAmount(b.WaterNow) + " 吨 · 单价 " + fmtAmount(b.WaterPrice) + " 元/吨"})
+			Amount: b.WaterFee, Cycle: payCycleMonthly, Detail: detail})
 	}
 	if b.ElecFee > 0 {
 		detail := "读数 " + fmtAmount(b.ElecLast) + " → " + fmtAmount(b.ElecNow) + " 度 · 单价 " + fmtAmount(b.ElecPrice) + " 元/度"
@@ -640,44 +659,117 @@ func billBuiltInItems(b Bill) []BillItem {
 				" 度 ×" + fmtAmount(b.ElecValleyPrice) +
 				" · 合计 " + fmtAmount(b.ElecLast) + "→" + fmtAmount(b.ElecNow) + " 度"
 		}
+		if b.BillElecAmount > 0 {
+			detail = "按账单金额 " + fmtAmount(b.BillElecAmount) + " 元（读数仅留存）"
+		}
 		items = append(items, BillItem{FeeKey: feeKeyElec, Name: "电费", Kind: feeKindMeter,
 			Amount: b.ElecFee, Cycle: payCycleMonthly,
 			Detail: detail})
 	}
 	if b.GasFee > 0 {
+		detail := "读数 " + fmtAmount(b.GasLast) + " → " + fmtAmount(b.GasNow) + " 方 · 单价 " + fmtAmount(b.GasPrice) + " 元/方"
+		if b.BillGasAmount > 0 {
+			detail = "按账单金额 " + fmtAmount(b.BillGasAmount) + " 元（读数仅留存）"
+		}
 		items = append(items, BillItem{FeeKey: feeKeyGas, Name: "燃气费", Kind: feeKindMeter,
 			Amount: b.GasFee, Cycle: payCycleMonthly,
-			Detail: "读数 " + fmtAmount(b.GasLast) + " → " + fmtAmount(b.GasNow) + " 方 · 单价 " + fmtAmount(b.GasPrice) + " 元/方"})
+			Detail: detail})
 	}
 	if b.SanitationFee > 0 {
 		items = append(items, BillItem{FeeKey: feeKeySanitation, Name: "卫生费", Kind: feeKindFixed,
 			Amount: b.SanitationFee, Cycle: b.PayCycle,
-			Detail: coveredItemDetail(covered, months, "")})
+			Detail: billFixedItemDetail(b, covered, months, "")})
 	}
 	if b.ManagementFee > 0 {
 		items = append(items, BillItem{FeeKey: feeKeyManagement, Name: "管理费", Kind: feeKindFixed,
 			Amount: b.ManagementFee, Cycle: b.PayCycle,
-			Detail: coveredItemDetail(covered, months, "")})
+			Detail: billFixedItemDetail(b, covered, months, "")})
 	}
 	// 押金：只在首张账单上出现一次（判定见 firstBillDeposit），明细里单列一项，
 	// 让房东一眼看出"这笔钱是押金、要退"，而不是混在租金里。
 	if b.DepositFee > 0 {
-		items = append(items, BillItem{FeeKey: feeKeyDeposit, Name: "押金", Kind: feeKindFixed,
-			Amount: b.DepositFee, Cycle: payCycleMonthly,
-			Detail: "入住押金，退租时结算退还"})
+		// 押金细分（issue #9）：租户填了明细就逐笔列（租房押金/钥匙押金/…），
+		// 没填明细时保持原来一行「押金」。多笔用 deposit:1、deposit:2 做 fee_key，
+		// 因为 (bill_id, fee_key) 唯一，不能都叫 deposit。
+		items = append(items, depositBillItems(db, b)...)
 	}
 	return items
+}
+
+// depositBillItems 押金的账单明细行（issue #9）。
+//
+// 逐笔展示的前提是「明细合计 == 账单押金」，否则说明明细与合计不同步
+// （例如老数据只有合计、或房东后来改了合计没动明细），这时退回单行显示，
+// 宁可少展示也不能让明细之和对不上账单金额。
+func depositBillItems(db *gorm.DB, b Bill) []BillItem {
+	// 明细只认账单快照：之后改租户明细不能改变历史账单的拆行。
+	itemsSnapshot := b.DepositItems
+	if len(itemsSnapshot) == 0 {
+		return []BillItem{{FeeKey: feeKeyDeposit, Name: "押金", Kind: feeKindFixed,
+			Amount: b.DepositFee, Cycle: payCycleMonthly,
+			Detail: "入住押金，退租时结算退还"}}
+	}
+	if diff := depositItemsTotal(itemsSnapshot) - b.DepositFee; diff > feeTolerance || diff < -feeTolerance {
+		return []BillItem{{FeeKey: feeKeyDeposit, Name: "押金", Kind: feeKindFixed,
+			Amount: b.DepositFee, Cycle: payCycleMonthly,
+			Detail: "入住押金，退租时结算退还"}}
+	}
+	out := make([]BillItem, 0, len(itemsSnapshot))
+	for i, it := range itemsSnapshot {
+		if it.Amount <= 0 {
+			continue
+		}
+		name := it.Name
+		if name == "" {
+			name = "押金"
+		}
+		out = append(out, BillItem{
+			FeeKey: fmt.Sprintf("%s:%d", feeKeyDeposit, i+1),
+			Name:   name, Kind: feeKindFixed, Amount: round2(it.Amount), Cycle: payCycleMonthly,
+			Detail: "入住押金，退租时结算退还",
+		})
+	}
+	if len(out) == 0 {
+		return []BillItem{{FeeKey: feeKeyDeposit, Name: "押金", Kind: feeKindFixed,
+			Amount: b.DepositFee, Cycle: payCycleMonthly, Detail: "入住押金，退租时结算退还"}}
+	}
+	return out
 }
 
 // billCoveredMonths 账单实际覆盖的月数：优先按 coverage_start/coverage_end 算，
 // 两个字段缺失（老库未回填）时回退到开票快照的缴费周期月数。
 func billCoveredMonths(b Bill) int {
+	// 锚点模式的 coverage 是具体日期，不能再用 YYYY-MM 的 monthsBetween（会把
+	// 2026-11-15 当月份解析失败，最后误算成 1 个月）。周期月数以开票快照为准。
+	if len(b.CoverageStart) == 10 && len(b.CoverageEnd) == 10 {
+		return cycleMonths(b.PayCycle)
+	}
 	if b.CoverageStart != "" && b.CoverageEnd != "" {
 		if n := monthsBetween(b.CoverageStart, b.CoverageEnd) + 1; n > 0 {
 			return n
 		}
 	}
 	return cycleMonths(b.PayCycle)
+}
+
+// billCoverageText 账单覆盖区间文案：新数据用具体日期，老数据保持 YYYY-MM 兼容。
+func billCoverageText(b Bill) string {
+	if len(b.CoverageStart) == 10 && len(b.CoverageEnd) == 10 {
+		return b.CoverageStart + " ~ " + b.CoverageEnd
+	}
+	return coveredPeriodText(b.Period, b.PayCycle)
+}
+
+// billFixedItemDetail 固定费项目明细：锚点账期直接显示真实日期区间，
+// 不再套用自然月的「单月 / 2026-10 ~ 2026-12」文案。
+func billFixedItemDetail(b Bill, covered string, months int, extra string) string {
+	if len(b.CoverageStart) == 10 && len(b.CoverageEnd) == 10 {
+		if extra != "" {
+			return covered + " · " + extra
+		}
+		return covered
+	}
+	return coveredItemDetail(covered, months, extra)
 }
 
 // coveredItemDetail 固定费项目的覆盖区间说明（月付=单月，多月=覆盖月份区间）。
@@ -990,7 +1082,9 @@ func registerFeeModels() {
 				bills := make([]Bill, 0)
 				db.Find(&bills)
 				for i := range bills {
-					syncBillItems(db, &bills[i], nil)
+					if err := syncBillItems(db, &bills[i], nil); err != nil {
+						return err
+					}
 				}
 			}
 			return nil

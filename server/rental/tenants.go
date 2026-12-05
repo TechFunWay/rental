@@ -31,28 +31,34 @@ type tenantRequest struct {
 	// Address / EmergencyContact / EmergencyPhone 是 v0.6.10 补上的租户档案字段：
 	// 住址原先只存在于登记申请（转入登记后丢失），紧急联系人由租户在门户里申请、
 	// 房东审核后写入。房东在登记/编辑弹窗里也直接可填可改（保留最终决定权）。
-	Address          string   `json:"address"`
-	EmergencyContact string   `json:"emergency_contact"`
-	EmergencyPhone   string   `json:"emergency_phone"`
-	MoveInDate       string   `json:"move_in_date"`
-	LeaseEndDate     string   `json:"lease_end_date"` // 租约到期时间
-	Deposit          float64  `json:"deposit"`        // 押金（元）
+	Address          string  `json:"address"`
+	EmergencyContact string  `json:"emergency_contact"`
+	EmergencyPhone   string  `json:"emergency_phone"`
+	MoveInDate       string  `json:"move_in_date"`
+	LeaseEndDate     string  `json:"lease_end_date"` // 租约到期时间
+	Deposit          float64 `json:"deposit"`        // 押金合计（元）
+	// DepositItems 押金明细（issue #9）：填了明细时 Deposit 由明细求和覆盖，
+	// 支持「租房押金 / 钥匙押金 / 水电押金」分开记、退租逐笔核对。
+	DepositItems []DepositItem `json:"deposit_items"`
+	// BillingAnchorDay 出账日锚点（1-28）。不传或传 0 时自动取入住日的「日」，
+	// 让「10 月 16 号入住 → 每月 16 号出账」开箱即用。
+	BillingAnchorDay int `json:"billing_anchor_day"`
 	// 入住时的水电煤气表底数（Gitee issue IKW41H 需求 7），0 = 没填。
-	InitWater float64 `json:"init_water"`
-	InitElec  float64 `json:"init_elec"`
-	InitGas   float64 `json:"init_gas"`
-	WaterMode        string   `json:"water_mode"`
-	WaterPrice       float64  `json:"water_price"`
-	WaterMonthlyFee  float64  `json:"water_monthly_fee"`
-	PayCycle         string   `json:"pay_cycle"`
+	InitWater       float64 `json:"init_water"`
+	InitElec        float64 `json:"init_elec"`
+	InitGas         float64 `json:"init_gas"`
+	WaterMode       string  `json:"water_mode"`
+	WaterPrice      float64 `json:"water_price"`
+	WaterMonthlyFee float64 `json:"water_monthly_fee"`
+	PayCycle        string  `json:"pay_cycle"`
 	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：勾选后该房的
 	// 账单改成每个缴费周期一张（季付每 3 个月一张），水电读数与包月水费
 	// 都按这个周期算，提醒也只在周期到期前出现。默认不勾选，行为不变。
-	CycleBilling     bool     `json:"cycle_billing"`
-	PayDay           *int     `json:"pay_day"`
-	RemindDays       *int     `json:"remind_days"`
-	ExcludedFees     []string `json:"excluded_fees"`
-	Tags             []string `json:"tags"`
+	CycleBilling bool     `json:"cycle_billing"`
+	PayDay       *int     `json:"pay_day"`
+	RemindDays   *int     `json:"remind_days"`
+	ExcludedFees []string `json:"excluded_fees"`
+	Tags         []string `json:"tags"`
 	// ApplicationID 选填：由「租客自助登记」转入登记时带上，租户创建成功后
 	// 服务端把申请标记为已入库并转移身份证照片到资料附件。
 	ApplicationID uint   `json:"application_id"`
@@ -311,7 +317,8 @@ func handleTenantCreate(db *gorm.DB) gin.HandlerFunc {
 			EmergencyPhone:   strings.TrimSpace(req.EmergencyPhone),
 			MoveInDate:       req.MoveInDate,
 			LeaseEndDate:     req.LeaseEndDate,
-			Deposit:          req.Deposit,
+			Deposit:          depositTotal(req.Deposit, req.DepositItems),
+			DepositItems:     normalizeDepositItems(req.DepositItems),
 			InitWater:        req.InitWater,
 			InitElec:         req.InitElec,
 			InitGas:          req.InitGas,
@@ -412,7 +419,8 @@ func handleTenantUpdate(db *gorm.DB) gin.HandlerFunc {
 		tenant.EmergencyPhone = strings.TrimSpace(req.EmergencyPhone)
 		tenant.MoveInDate = req.MoveInDate
 		tenant.LeaseEndDate = req.LeaseEndDate
-		tenant.Deposit = req.Deposit
+		tenant.Deposit = depositTotal(req.Deposit, req.DepositItems)
+		tenant.DepositItems = normalizeDepositItems(req.DepositItems)
 		tenant.InitWater = req.InitWater
 		tenant.InitElec = req.InitElec
 		tenant.InitGas = req.InitGas
@@ -488,6 +496,18 @@ func applyTenantBilling(tenant *Tenant, req *tenantRequest) {
 	if req.PayDay != nil {
 		tenant.PayDay = *req.PayDay
 	}
+	// 出账日锚点：显式传了就用；没传（0）则取入住日的「日」，让「16 号入住、
+	// 每月 16 号出账」默认成立；入住日也没填就回落到 1（整月，老行为）。
+	anchor := req.BillingAnchorDay
+	if anchor < 1 {
+		anchor = 1
+		if len(req.MoveInDate) >= 10 {
+			if t, err := time.ParseInLocation("2006-01-02", req.MoveInDate[:10], time.Local); err == nil {
+				anchor = anchorDayClamp(t.Day())
+			}
+		}
+	}
+	tenant.BillingAnchorDay = anchorDayClamp(anchor)
 	tenant.RemindDays = tenantFollowGlobal
 	if req.RemindDays != nil {
 		tenant.RemindDays = *req.RemindDays

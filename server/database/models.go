@@ -8,6 +8,22 @@ type User struct {
 	Password    string `gorm:"not null"`
 	Role        string `gorm:"default:user"`
 	Status      int    `gorm:"default:1"`
+	// IsSuper 是否**超级管理员**（2026-12-03 用户需求）。
+	//
+	// 角色体系从「admin 一刀切」细化为两级：
+	//   - IsSuper=true：超级管理员。第一个注册的用户自动是超管；可以新增管理员、
+	//     把普通用户提为管理员、给管理员分配细分权限、也可以收回；本身不受任何
+	//     权限限制。
+	//   - IsSuper=false + Role=admin：管理员。能做哪些管理操作由 AdminPerms 决定。
+	//
+	// 升级兼容：老库里所有 Role=admin 的账号在升级时自动置为 IsSuper=true
+	// （见 user 包的 upgradeAdminToSuper），保证老管理员升级后不丢权限。
+	IsSuper bool `gorm:"default:false;index"`
+	// AdminPerms 管理员权限项（JSON 数组），如 ["users","configs","backup"]。
+	//
+	// 只对 Role=admin 且 IsSuper=false 的账号有意义；超管忽略此字段（拥有全部权限）。
+	// 空数组 = 该管理员没有任何管理权限（等同被降权但仍是管理员角色）。
+	AdminPerms []string `gorm:"serializer:json"`
 	APIKey      string
 	AuthVersion uint `gorm:"not null;default:1"`
 	// Phone 是注册时填写的手机号，**只作联系/认人用途**（管理员在用户列表里
