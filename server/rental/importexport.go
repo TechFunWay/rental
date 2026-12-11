@@ -7,8 +7,10 @@ package rental
 import (
 	"bytes"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -70,9 +72,13 @@ func handleTemplate(db *gorm.DB) gin.HandlerFunc {
 				"100", "112.5", "800", "920", "50", "56",
 				formatPrice(water), formatPrice(elec), formatPrice(gas), "10", "30", "0", "示例行，可删除",
 				waterModeLabel(waterMode), cycleLabel(payCycleMonthly)},
-			[]string{"102", "李四", "", "1200", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""},
+			[]string{"102", "李四", time.Now().Format("2006/1/2"), "1200", "", "", "", "", "", "", "", "", "", "", "", "", "月份支持 YYYY-MM / YYYY/MM / YYYY-M / YYYY-MM-DD / YYYY/M/D / Excel 日期序列号；留空默认当前月", "", ""},
 		)
-		writeCSV(c, utils.ExportFilename("rental_import_template", "csv"), rows)
+		if c.Query("format") == "xlsx" {
+			writeXLSX(c, utils.ExportFilename("rental_import_template", "xlsx"), rows)
+		} else {
+			writeCSV(c, utils.ExportFilename("rental_import_template", "csv"), rows)
+		}
 	}
 }
 
@@ -87,11 +93,28 @@ func handleBillsExport(db *gorm.DB) gin.HandlerFunc {
 		period := strings.TrimSpace(c.Query("period"))
 		periodFrom := strings.TrimSpace(c.Query("period_from"))
 		periodTo := strings.TrimSpace(c.Query("period_to"))
+		billType := strings.TrimSpace(c.Query("bill_type"))
+		status := strings.TrimSpace(c.Query("status"))
+		keyword := strings.TrimSpace(c.Query("keyword"))
+		roomID := utils.Atoi(c.Query("room_id"), 0)
+		// 勾选导出（2026-12-10 用户要求所有数据列表支持勾选）：传 ids 只导勾选的账单。
+		selectedIDs, hasIDs, idErr := parseTenantExportIDs(c.Query("ids"))
+		if idErr != nil {
+			response.ErrorBadRequest(c, idErr.Error())
+			return
+		}
 		// v0.6.0：导出只含本次请求可见台账的账单（导出等于批量读）。
 		query, empty := scopeLedger(db.Model(&Bill{}), c)
 		rows := [][]string{billColumns}
+		if hasIDs && !empty {
+			query = query.Where("id IN ?", selectedIDs)
+		}
 		if empty {
-			writeCSV(c, utils.ExportFilename("rental_bills", "csv"), rows)
+			if c.Query("format") == "xlsx" {
+				writeXLSX(c, utils.ExportFilename("rental_bills", "xlsx"), rows)
+			} else {
+				writeCSV(c, utils.ExportFilename("rental_bills", "csv"), rows)
+			}
 			return
 		}
 		if period != "" {
@@ -105,39 +128,62 @@ func handleBillsExport(db *gorm.DB) gin.HandlerFunc {
 				query = query.Where("period <= ?", periodTo)
 			}
 		}
+		if billType != "" && parsePayCycle(billType) != "" {
+			query = query.Where("pay_cycle = ?", normalizePayCycle(billType))
+		}
+		switch status {
+		case "paid", "partial", "unpaid":
+			query = query.Where("status = ?", status)
+		case "arrears":
+			query = query.Where("status <> ?", "paid")
+		}
+		if keyword != "" {
+			like := "%" + keyword + "%"
+			query = query.Where("room_no LIKE ? OR tenant_name LIKE ?", like, like)
+		}
+		if roomID > 0 {
+			query = query.Where("room_id = ?", roomID)
+		}
+		query = applyRoomDimensionFilters(db, c, query, "room_id")
 		bills := make([]Bill, 0)
 		if err := query.Order("period DESC, room_no ASC").Limit(10000).Find(&bills).Error; err != nil {
 			response.ErrorInternal(c, "导出失败")
 			return
 		}
 
+		formatter := loadMeterDisplayFormatter(db)
 		for _, b := range bills {
 			rows = append(rows, []string{
-				b.RoomNo, b.TenantName, b.Period, formatPrice(b.Rent),
-				formatPrice(b.WaterLast), formatPrice(b.WaterNow),
-				formatPrice(b.ElecLast), formatPrice(b.ElecNow),
-				formatPrice(b.GasLast), formatPrice(b.GasNow),
-				formatPrice(b.WaterPrice), formatPrice(b.ElecPrice), formatPrice(b.GasPrice),
-				formatPrice(b.SanitationFee), formatPrice(b.ManagementFee),
-				formatPrice(b.PaidAmount), b.Remark,
+				b.RoomNo, b.TenantName, b.Period, formatter.exportAmount(b.Rent),
+				formatter.exportReading(meterKindWater, b.WaterLast), formatter.exportReading(meterKindWater, b.WaterNow),
+				formatter.exportReading(meterKindElectric, b.ElecLast), formatter.exportReading(meterKindElectric, b.ElecNow),
+				formatter.exportReading(meterKindGas, b.GasLast), formatter.exportReading(meterKindGas, b.GasNow),
+				formatter.exportAmount(b.WaterPrice), formatter.exportAmount(b.ElecPrice), formatter.exportAmount(b.GasPrice),
+				formatter.exportAmount(b.SanitationFee), formatter.exportAmount(b.ManagementFee),
+				formatter.exportAmount(b.PaidAmount), b.Remark,
 				waterModeLabel(b.WaterMode), cycleLabel(b.PayCycle),
 			})
 		}
-		writeCSV(c, utils.ExportFilename("rental_bills", "csv"), rows)
+		if c.Query("format") == "xlsx" {
+			writeXLSX(c, utils.ExportFilename("rental_bills", "xlsx"), rows)
+		} else {
+			writeCSV(c, utils.ExportFilename("rental_bills", "csv"), rows)
+		}
 	}
 }
 
-// roomExportColumns 是房源导出的 22 列表头：房源自身字段列与导入模板同名同序，
+// roomExportColumns 是房源导出的 23 列表头：房源自身字段列与导入模板同名同序，
 // "水费模式/水费单价/水费包月金额"与"缴费周期/缴费日/提前提醒天数" 6 列
 // 是该房当前生效的租户级设置（在租租户 → 全局默认），仅用于核对口径，
 // 房源导入不接受这 6 列的写入（见 importRoomsCSV）。
-// 末尾的"定位地址/面积(㎡)"是 2026-10-20 房东需求新增的两列；追加在末尾、
-// 不动既有列顺序，保证用户手里的旧 20 列导出文件仍可回导（见 roomHeaderSlots）。
+// 末尾的"定位地址/面积(㎡)/房源类型"均追加在末尾，不动既有列顺序，
+// 保证用户手里的旧 20/22 列导出文件仍可回导（见 roomHeaderSlots）。
 var roomExportColumns = [...]string{
 	"房号", "小区", "楼栋", "单元", "楼层", "默认租金", "默认卫生费", "默认管理费",
 	"水费模式", "水费单价", "水费包月金额", "电费单价", "燃气单价", "水表底数", "电表底数", "燃气表底数", "备注",
 	"缴费周期", "缴费日", "提前提醒天数",
 	"定位地址", "面积(㎡)",
+	roomTypeColumnName,
 }
 
 // handleRoomsExport 导出房源列表。
@@ -147,8 +193,18 @@ var roomExportColumns = [...]string{
 // 水费模式恒为"按吨"或"包月"，两个金额列只填与当前方式匹配的那一列。
 func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// v0.6.0：导出只含本次请求可见台账的房源。
-		query, empty := scopeLedger(db.Model(&Room{}), c)
+		// 与房源列表共用同一筛选入口，保证「列表看到什么，导出就是什么」。
+		query, empty := roomListQuery(db, c)
+		// 勾选导出（2026-12-10 用户要求所有数据列表支持勾选）：传 ids 只导勾选的房源，
+		// 仍叠加当前筛选与台账可见范围。非法 id 直接 400，避免导出成一份看似正常的空表。
+		selectedIDs, hasIDs, idErr := parseTenantExportIDs(c.Query("ids"))
+		if idErr != nil {
+			response.ErrorBadRequest(c, idErr.Error())
+			return
+		}
+		if hasIDs && !empty {
+			query = query.Where("id IN ?", selectedIDs)
+		}
 		rows := [][]string{roomExportColumns[:]}
 		if empty {
 			writeCSV(c, utils.ExportFilename("rental_rooms", "csv"), rows)
@@ -159,6 +215,7 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "导出失败")
 			return
 		}
+		formatter := loadMeterDisplayFormatter(db)
 		for i := range rooms {
 			r := &rooms[i]
 			cfg := effectiveRoomBilling(db, r)
@@ -173,16 +230,24 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 			if cfg.PayDay > 0 {
 				payDay = strconv.Itoa(cfg.PayDay)
 			}
+			houseType := r.HouseType
+			if houseType == "" {
+				houseType = r.HouseStyle
+			}
+			if houseType != roomHouseTypeRural {
+				houseType = roomHouseTypeEstate
+			}
 			rows = append(rows, []string{
-				r.RoomNo, r.Community, r.Building, r.Unit, r.Floor, formatPrice(r.DefaultRent),
-				formatPrice(r.DefaultSanitationFee), formatPrice(r.DefaultManagementFee),
+				r.RoomNo, r.Community, r.Building, r.Unit, r.Floor, formatter.exportAmount(r.DefaultRent),
+				formatter.exportAmount(r.DefaultSanitationFee), formatter.exportAmount(r.DefaultManagementFee),
 				waterMode,
-				formatPrice(waterPrice), formatPrice(waterMonthlyFee),
-				formatPrice(r.ElecPrice), formatPrice(r.GasPrice),
-				formatPrice(r.InitialWater), formatPrice(r.InitialElec), formatPrice(r.InitialGas),
+				formatter.exportAmount(waterPrice), formatter.exportAmount(waterMonthlyFee),
+				formatter.exportAmount(r.ElecPrice), formatter.exportAmount(r.GasPrice),
+				formatter.exportReading(meterKindWater, r.InitialWater), formatter.exportReading(meterKindElectric, r.InitialElec), formatter.exportReading(meterKindGas, r.InitialGas),
 				r.Notes,
 				cycleLabel(cfg.PayCycle), payDay, strconv.Itoa(cfg.RemindDays),
 				r.Address, formatArea(r.AreaSize),
+				houseType,
 			})
 		}
 		writeCSV(c, utils.ExportFilename("rental_rooms", "csv"), rows)
@@ -201,21 +266,22 @@ type importRowError struct {
 	Reason string `json:"reason"`
 }
 
-// handleImport 导入账单 CSV（模板格式）。逐行处理：错误行跳过并记录，
+// handleImport 导入账单 CSV/XLSX（模板格式）。逐行处理：错误行跳过并记录，
 // 不影响其他行；房号不存在则自动建房，同房同月已有账单则更新。
 func handleImport(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		fileHeader, err := c.FormFile("file")
 		if err != nil {
-			response.ErrorBadRequest(c, "请选择要导入的 CSV 文件")
+			response.ErrorBadRequest(c, "请选择要导入的 CSV / XLSX 文件")
 			return
 		}
 		if fileHeader.Size > maxImportBytes {
 			response.ErrorBadRequest(c, "导入文件不能超过 2MB")
 			return
 		}
-		if !strings.HasSuffix(strings.ToLower(fileHeader.Filename), ".csv") {
-			response.ErrorBadRequest(c, "仅支持 .csv 文件")
+		filename := strings.ToLower(fileHeader.Filename)
+		if !strings.HasSuffix(filename, ".csv") && !strings.HasSuffix(filename, ".xlsx") {
+			response.ErrorBadRequest(c, "仅支持 .csv / .xlsx 文件")
 			return
 		}
 
@@ -263,7 +329,7 @@ func readCSVRecords(r io.Reader) ([][]string, error) {
 
 	records, err := reader.ReadAll()
 	if err != nil {
-		return nil, errCSV("CSV 解析失败，请确认文件是逗号分隔的 CSV（不要用 Excel 默认的 xls/xlsx 另存）")
+		return nil, errCSV("CSV 解析失败，请确认文件是逗号分隔的 CSV；XLSX 请使用系统导出的模板")
 	}
 	if len(records) == 0 {
 		return nil, errCSV("文件为空，请使用系统提供的模板")
@@ -305,8 +371,9 @@ func trimTrailingEmpty(rec []string) []string {
 func importCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, error) {
 	_, defElec, defGas := defaultPrices(db)
 
-	// 统一走 readCSVRecords：处理 BOM、GBK/GB18030 编码与尾随空列。
-	records, err := readCSVRecords(r)
+	// 统一走 readImportRecords：CSV 处理 BOM、GBK/GB18030 与尾随空列；
+	// xlsx 读取 inline/shared 字符串，月份文本不会被表格软件转成日期。
+	records, err := readImportRecords(r)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +405,70 @@ func importCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, error) 
 	return result, nil
 }
 
-// importRow 处理单行；返回 (是否新建账单, 错误原因)。
+// normalizeImportPeriod 把表格里常见的月份写法统一成 YYYY-MM。
+// 空值沿用调用方给的当前月；非法值返回 false，由调用方把原值和行号回报给用户。
+func normalizeImportPeriod(raw, defaultPeriod string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return defaultPeriod, isValidPeriod(defaultPeriod)
+	}
+	for _, layout := range []string{"2006-01", "2006/01", "2006-1", "2006-01-02", "2006/1/2"} {
+		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return t.Format("2006-01"), true
+		}
+	}
+	if t, ok := parseExcelDateSerial(value); ok {
+		return t.Format("2006-01"), true
+	}
+	return "", false
+}
+
+// parseExcelDateSerial 解析 Excel 1900 日期系统的序列号（可带小数时间部分）。
+// 序列 60 是 Excel 为兼容 Lotus 而保留的虚构 1900-02-29，现代日期统一按
+// 1899-12-30 起算；60 以前按 1899-12-31 起算。
+func parseExcelDateSerial(value string) (time.Time, bool) {
+	if value == "" {
+		return time.Time{}, false
+	}
+	hasDot := false
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+		case r == '.' && !hasDot:
+			hasDot = true
+		default:
+			return time.Time{}, false
+		}
+	}
+	serial, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 1 || serial > 2958465 {
+		return time.Time{}, false
+	}
+	days := int64(math.Floor(serial))
+	base := time.Date(1899, time.December, 31, 0, 0, 0, 0, time.UTC)
+	if days >= 60 {
+		base = time.Date(1899, time.December, 30, 0, 0, 0, 0, time.UTC)
+	}
+	return base.AddDate(0, 0, int(days)), true
+}
+
+// parseBillImportNumber 解析账单 CSV/XLSX 的数字单元格。空值与显式 0 必须分开：
+// 空值表示“未提供”，由调用方按新建/缺省/保留原收款等语义处理；显式 0 是有效输入。
+// 有限性、非负与合理上限统一复用 validateBillRequestAmounts，避免导入与手工
+// 编辑账单出现两套校验口径。
+func parseBillImportNumber(name, raw string) (float64, bool, string) {
+	if raw == "" {
+		return 0, false, ""
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, true, name + "不是有效数字：" + raw
+	}
+	return v, true, ""
+}
+
+// importRow 处理单行；返回 (是否新建账单, 错误原因)。房源、账单、明细、收款
+// 调整流水与租户创建都在同一立即事务内，任一错误都会整行回滚。
 func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defElec, defGas float64) (bool, string) {
 	get := func(i int) string {
 		if i < len(rec) {
@@ -346,24 +476,54 @@ func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defE
 		}
 		return ""
 	}
-	num := func(i int) float64 {
-		v, err := strconv.ParseFloat(get(i), 64)
-		if err != nil {
-			return 0
+
+	// 所有金额/读数先在任何写库前解析并校验。这样非法行不会留下自动新建的
+	// 房源，也不会让 NaN/Inf、负数或超大值进入 recalc/Save。
+	var values [16]float64
+	var provided [16]bool
+	for i := 3; i <= 15; i++ {
+		v, set, msg := parseBillImportNumber(billColumns[i], get(i))
+		if msg != "" {
+			return false, msg
 		}
-		return v
+		values[i], provided[i] = v, set
+	}
+	numberPtr := func(i int) *float64 {
+		if !provided[i] {
+			return nil
+		}
+		v := values[i]
+		return &v
+	}
+	if err := validateBillRequestAmounts(&billRequest{
+		Rent:          numberPtr(3),
+		WaterLast:     numberPtr(4),
+		WaterNow:      numberPtr(5),
+		ElecLast:      numberPtr(6),
+		ElecNow:       numberPtr(7),
+		GasLast:       numberPtr(8),
+		GasNow:        numberPtr(9),
+		WaterPrice:    numberPtr(10),
+		ElecPrice:     numberPtr(11),
+		GasPrice:      numberPtr(12),
+		SanitationFee: numberPtr(13),
+		ManagementFee: numberPtr(14),
+		PaidAmount:    numberPtr(15),
+	}); err != nil {
+		return false, err.Error()
 	}
 
 	roomNo := get(0)
 	if roomNo == "" {
 		return false, "房号不能为空"
 	}
-	period := get(2)
-	if period == "" {
-		period = thisMonth
+	rawPeriod := ""
+	if len(rec) > 2 {
+		rawPeriod = rec[2]
 	}
-	if !isValidPeriod(period) {
-		return false, "月份格式应为 YYYY-MM（如 2026-09）"
+	period, ok := normalizeImportPeriod(rawPeriod, thisMonth)
+	if !ok {
+		return false, fmt.Sprintf("月份格式错误：%q；请填 YYYY-MM、YYYY/MM、YYYY-M、YYYY-MM-DD、YYYY/M/D 或 Excel 日期序列号（如 2026-09、2026/09、2026/9、2026-09-01、2026/9/1、45292），留空默认当前月", rawPeriod)
 	}
 
 	// 写入目标台账：账单导入整体落在一个台账内（URL 上的 ?ledger_id）。
@@ -380,138 +540,175 @@ func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defE
 	// 留空表示未指定：新账单跟房源设置，老账单沿用原快照。
 	csvPayCycle := parsePayCycle(get(18))
 
-	// 房间不存在则按行内数据建档。CSV 只有房号一列（没有小区），匹配按房号
-	// 取本次导入台账内最早登记的一间——不会命中别台账的同号房。
-	// UserID 是导入人戳。水费/缴费设置自 v0.2.3 起挂在租户上，
-	// 房源侧不再写入这些遗留列。
-	var room Room
-	rq := db.Where("room_no = ?", roomNo)
-	if ledgerColumnReady(db, "rooms") {
-		rq = rq.Where("org_id = ?", writeLedger)
-	}
-	err := rq.Order("id ASC").First(&room).Error
-	if err != nil {
-		room = Room{
-			UserID:               currentUserID(c), // 录入人戳
-			LedgerID:             writeLedger,      // 归属本次导入的台账
-			RoomNo:               roomNo,
-			DefaultRent:          num(3),
-			DefaultSanitationFee: num(13),
-			DefaultManagementFee: num(14),
-			ElecPrice:            num(11),
-			GasPrice:             num(12),
-			InitialWater:         num(4),
-			InitialElec:          num(6),
-			InitialGas:           num(8),
+	created := false
+	err := withImmediateTx(db, func(tx *gorm.DB) error {
+		// 房间不存在则按行内数据建档。匹配按房号取本次导入台账内最早登记的一间。
+		var room Room
+		rq := tx.Where("room_no = ?", roomNo)
+		if ledgerColumnReady(tx, "rooms") {
+			rq = rq.Where("org_id = ?", writeLedger)
 		}
-		if err := db.Create(&room).Error; err != nil {
-			return false, "自动创建房源失败：" + roomNo
+		err := rq.Order("id ASC").First(&room).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			room = Room{
+				UserID:               currentUserID(c),
+				LedgerID:             writeLedger,
+				RoomNo:               roomNo,
+				DefaultRent:          values[3],
+				DefaultSanitationFee: values[13],
+				DefaultManagementFee: values[14],
+				ElecPrice:            values[11],
+				GasPrice:             values[12],
+				InitialWater:         values[4],
+				InitialElec:          values[6],
+				InitialGas:           values[8],
+			}
+			if err := tx.Create(&room).Error; err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
 		}
-	}
 
-	tenantName := get(1)
-	// 该房生效的计费与缴费设置（在租租户 → 全局默认）：CSV 没显式指定时的缺省口径。
-	cfg := effectiveRoomBilling(db, &room)
+		tenantName := get(1)
+		cfg := effectiveRoomBilling(tx, &room)
 
-	var bill Bill
-	bq := db.Where("room_id = ? AND period = ?", room.ID, period)
-	if ledgerColumnReady(db, "bills") {
-		bq = bq.Where("org_id = ?", writeLedger)
-	}
-	err = bq.First(&bill).Error
-	isNew := err != nil
-	if isNew {
-		bill = Bill{
-			UserID: currentUserID(c), LedgerID: writeLedger, RoomID: room.ID, Period: period, RoomNo: room.RoomNo, // 录入人戳
-			WaterMode: csvWaterMode,
+		var bill Bill
+		bq := tx.Where("room_id = ? AND period = ?", room.ID, period)
+		if ledgerColumnReady(tx, "bills") {
+			bq = bq.Where("org_id = ?", writeLedger)
 		}
-		if bill.WaterMode == "" {
-			bill.WaterMode = cfg.WaterMode
+		err = bq.First(&bill).Error
+		isNew := errors.Is(err, gorm.ErrRecordNotFound)
+		if err != nil && !isNew {
+			return err
 		}
-		bill.PayCycle = csvPayCycle
-		if bill.PayCycle == "" {
-			bill.PayCycle = cfg.PayCycle
-		}
-	} else {
-		if csvWaterMode != "" {
-			bill.WaterMode = csvWaterMode
-		} else if bill.WaterMode == "" {
-			bill.WaterMode = waterModeMeter
-		}
-		if csvPayCycle != "" {
+		if isNew {
+			bill = Bill{
+				UserID: currentUserID(c), LedgerID: writeLedger, RoomID: room.ID,
+				Period: period, RoomNo: room.RoomNo,
+				WaterMode: csvWaterMode, BillingAnchorDay: cfg.AnchorDay, CycleBilling: cfg.CycleBilling,
+			}
+			if bill.WaterMode == "" {
+				bill.WaterMode = cfg.WaterMode
+			}
 			bill.PayCycle = csvPayCycle
+			if bill.PayCycle == "" {
+				bill.PayCycle = cfg.PayCycle
+			}
+			// CSV 没有覆盖区间列，新单按房间锚点与缴费周期补齐，再参与冲突校验。
+			bill.CoverageStart, bill.CoverageEnd = defaultBillCoverage(tx, &room, &bill, period)
+		} else {
+			// 已转移来源单/自定义订单是止收实体，CSV 不得绕过专用入口修改。
+			if err := ensureBillWritableTx(tx, &bill, "编辑"); err != nil {
+				return err
+			}
+			if csvWaterMode != "" {
+				bill.WaterMode = csvWaterMode
+			} else if bill.WaterMode == "" {
+				bill.WaterMode = waterModeMeter
+			}
+			if csvPayCycle != "" {
+				bill.PayCycle = csvPayCycle
+			}
 		}
-	}
 
-	// 单价缺省：租户在该方式下的设置 → 全局默认价。包月取元/月金额，按吨取元/吨单价。
-	waterPrice := num(10)
-	if waterPrice == 0 {
-		waterPrice = waterAmountForMode(db, &room, bill.WaterMode)
-	}
-	elecPrice := num(11)
-	if elecPrice == 0 {
-		elecPrice = defaultOr(&room, 1, defElec)
-	}
-	gasPrice := num(12)
-	if gasPrice == 0 {
-		gasPrice = defaultOr(&room, 2, defGas)
-	}
+		// 单价缺省：租户在该方式下的设置 → 全局默认价。显式 0 表示免费，
+		// 不能再被当成缺省值回退到默认价。
+		waterPrice := values[10]
+		if !provided[10] {
+			waterPrice = waterAmountForMode(tx, &room, bill.WaterMode)
+		}
+		elecPrice := values[11]
+		if !provided[11] {
+			elecPrice = defaultOr(&room, 1, defElec)
+		}
+		gasPrice := values[12]
+		if !provided[12] {
+			gasPrice = defaultOr(&room, 2, defGas)
+		}
 
-	bill.TenantName = tenantName
-	bill.Rent = num(3)
-	bill.WaterLast, bill.WaterNow = num(4), num(5)
-	bill.ElecLast, bill.ElecNow = num(6), num(7)
-	bill.GasLast, bill.GasNow = num(8), num(9)
-	bill.WaterPrice, bill.ElecPrice, bill.GasPrice = waterPrice, elecPrice, gasPrice
-	bill.SanitationFee = num(13)
-	bill.ManagementFee = num(14)
-	bill.PaidAmount = round2(num(15))
-	bill.Remark = get(16)
-	// 刻意**不写 DisabledFees**：CSV 导入是用户手里的明确账目（19 列里就有燃气费），
-	// 以文件为准。台账停用只作用于系统自动出账，不该把用户导入的历史数悄悄清零。
-	bill.recalc()
+		bill.TenantName = tenantName
+		bill.Rent = values[3]
+		bill.WaterLast, bill.WaterNow = values[4], values[5]
+		bill.ElecLast, bill.ElecNow = values[6], values[7]
+		bill.GasLast, bill.GasNow = values[8], values[9]
+		bill.WaterPrice, bill.ElecPrice, bill.GasPrice = waterPrice, elecPrice, gasPrice
+		bill.SanitationFee = values[13]
+		bill.ManagementFee = values[14]
+		// 已有账单的已收金额留空表示“不改”，不能把原收款冲成 0；
+		// 新建账单留空仍等于未收款，显式 0 才表示清零。
+		paidAmountSet := provided[15]
+		if isNew || paidAmountSet {
+			bill.PaidAmount = round2(values[15])
+		}
+		bill.Remark = get(16)
+		// 刻意不写 DisabledFees：CSV 导入是用户手里的明确账目，以文件为准。
+		bill.recalc()
+		if (isNew || paidAmountSet) && bill.PaidAmount > feeTolerance && bill.PaidAt == nil {
+			now := time.Now()
+			bill.PaidAt = &now
+		}
 
-	if bill.PaidAmount > feeTolerance && bill.PaidAt == nil {
-		now := time.Now()
-		bill.PaidAt = &now
-	}
+		if isNew {
+			if err := validateBillCreationConflict(tx, &bill, 0, true); err != nil {
+				return err
+			}
+			if err := tx.Create(&bill).Error; err != nil {
+				return err
+			}
+			bill.ReceiptNo = receiptNo(bill.Period, bill.RoomNo, bill.ID)
+			if err := tx.Model(&bill).UpdateColumn("receipt_no", bill.ReceiptNo).Error; err != nil {
+				return err
+			}
+			if err := syncBillItems(tx, &bill, nil); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Save(&bill).Error; err != nil {
+				return err
+			}
+			// 覆盖已有账单后必须重建明细，避免单据仍是旧金额。
+			if err := syncBillItemsOnUpdate(tx, &bill); err != nil {
+				return err
+			}
+		}
 
-	if isNew {
-		if err := db.Create(&bill).Error; err != nil {
-			return false, "创建账单失败"
+		// 导入的已收金额必须与收款流水一致；差额补记为调整流水，老流水不改写。
+		// 未提供已收金额时完全不触碰流水，避免空单元格生成负向调整。
+		if isNew || paidAmountSet {
+			if err := syncBillPaidAmountTx(tx, &bill, bill.PaidAmount, currentUserID(c), "CSV 导入已收金额调整"); err != nil {
+				return err
+			}
 		}
-		db.Model(&bill).UpdateColumn("receipt_no", receiptNo(bill.Period, bill.RoomNo, bill.ID))
-		// 新账单也落一份费用明细，单据/详情与合计同源（此前导入的新账单没有
-		// bill_items，单据只能走「固定列汇总」回退分支）。
-		if err := syncBillItems(db, &bill, nil); err != nil {
-			return false, "保存账单明细失败"
-		}
-	} else {
-		if err := db.Save(&bill).Error; err != nil {
-			return false, "更新账单失败"
-		}
-		// 覆盖已有账单后必须重建明细：否则单据里还是上次导入/开票的旧金额，
-		// 合计却已按新金额重算，出现「明细加起来对不上合计」（2026-10-17 审计修复）。
-		syncBillItemsOnUpdate(db, &bill)
-	}
 
-	// 导入带租户名且房内无同名在租租户时，补登一名在租租户，便于后续开票。
-	// CSV 里显式写了水费模式/缴费周期时一并落到这位新租户上（金额同理），
-	// 之后的账单就按租户口径生成。
-	if tenantName != "" && !isActiveTenant(db, room.ID, tenantName, writeLedger) {
-		tenant := Tenant{
-			UserID: currentUserID(c), LedgerID: writeLedger, RoomID: room.ID, Name: tenantName, Active: true, // 录入人戳
-			WaterMode: csvWaterMode, PayCycle: csvPayCycle,
-			PayDay: tenantFollowGlobal, RemindDays: tenantFollowGlobal,
+		// 导入带租户名且房内无同名在租租户时，补登一名在租租户。
+		if tenantName != "" && !isActiveTenant(tx, room.ID, tenantName, writeLedger) {
+			tenant := Tenant{
+				UserID: currentUserID(c), LedgerID: writeLedger, RoomID: room.ID,
+				Name: tenantName, Active: true,
+				WaterMode: csvWaterMode, PayCycle: csvPayCycle,
+				PayDay: tenantFollowGlobal, RemindDays: tenantFollowGlobal,
+			}
+			if csvWaterMode == waterModeMonthly {
+				tenant.WaterMonthlyFee = values[10]
+			} else if csvWaterMode == waterModeMeter {
+				tenant.WaterPrice = values[10]
+			}
+			if err := tx.Create(&tenant).Error; err != nil {
+				return err
+			}
 		}
-		if csvWaterMode == waterModeMonthly {
-			tenant.WaterMonthlyFee = num(10)
-		} else if csvWaterMode == waterModeMeter {
-			tenant.WaterPrice = num(10)
+		created = isNew
+		return nil
+	})
+	if err != nil {
+		if isBillWriteError(err) || isBillConflict(err) {
+			return false, err.Error()
 		}
-		db.Create(&tenant)
+		return false, "处理账单失败：" + err.Error()
 	}
-	return isNew, ""
+	return created, ""
 }
 
 // defaultOr 单价缺省：房源覆盖价（电/燃气）→ 导入时的全局默认价。
@@ -595,25 +792,25 @@ func formatArea(v float64) string {
 	if v <= 0 {
 		return ""
 	}
-	return formatPrice(v)
+	return businessConfigExportNumber(v, formatPrice(v))
 }
 
 // ---------------------------------------------------------------------------
 // 房源导入
 // ---------------------------------------------------------------------------
 
-// roomColumns 是房源导入模板的 16 列表头，与房源编辑表单字段一一对应。
+// roomColumns 是房源导入模板的 17 列表头，与房源编辑表单字段一一对应。
 // 计费与缴费设置（水费模式/单价/包月、缴费周期/缴费日/提醒天数）自 v0.2.3
 // 起挂在租户上，不在房源导入范围内，模板刻意不含这些列。
-// 末尾的"定位地址/面积(㎡)"是 2026-10-20 房东需求新增的两列；只追加在末尾、
-// 不动既有列的顺序与名称，用户手里的旧 14 列文件仍可导入（缺列按留空处理，
-// 见 roomHeaderSlots）。
+// 末尾的"定位地址/面积(㎡)/房源类型"均只追加在末尾、不动既有列的顺序与名称，
+// 用户手里的旧 14/16 列文件仍可导入（缺列按留空处理，见 roomHeaderSlots）。
 var roomColumns = [...]string{
 	"房号", "小区", "楼栋", "单元", "楼层",
 	"默认租金", "默认卫生费", "默认管理费",
 	"电费单价", "燃气单价",
 	"水表底数", "电表底数", "燃气表底数", "备注",
 	"定位地址", "面积(㎡)",
+	roomTypeColumnName,
 }
 
 // handleRoomTemplate 下载房源导入模板：表头 + 2 行示例。
@@ -621,27 +818,35 @@ func handleRoomTemplate(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rows := [][]string{roomColumns[:]}
 		rows = append(rows,
-			[]string{"101", "阳光小区", "1栋", "1单元", "3", "1500", "10", "30", "1.2", "3.5", "100", "800", "50", "示例行，可删除", "XX路XX号门口便利店旁", "68"},
-			[]string{"102", "", "", "", "", "1200", "", "", "", "", "", "", "", "", "", ""},
+			[]string{"101", "阳光小区", "1栋", "1单元", "3", "1500", "10", "30", "1.2", "3.5", "100", "800", "50", "示例行，可删除", "XX路XX号门口便利店旁", "68", roomHouseTypeEstate},
+			[]string{"102", "", "", "", "", "1200", "", "", "", "", "", "", "", "", "", "", roomHouseTypeRural},
 		)
 		writeCSV(c, utils.ExportFilename("rental_rooms_import_template", "csv"), rows)
 	}
 }
 
 // roomSlots 把房源字段的语义槽位（下标与 roomColumns 一致）映射到 CSV 列
-// 下标，用于兼容四种表头：旧 14 列导入模板、新 16 列导入模板、旧 20 列房源
-// 导出、新 22 列房源导出（导出 → 修改 → 回导）。导出文件多出的 6 列计费/
-// 缴费设置不参与映射，值一律忽略——它们是租户级设置的当前生效值，房源表已
-// 不再存储（v0.2.3 迁移搬走）。槽位为 -1 表示该字段在这份表头里没有对应列
-// （用户手里的旧文件缺「定位地址 / 面积(㎡)」），读取时按留空处理。
+// 下标，用于兼容旧/新导入模板与旧/新房源导出（导出 → 修改 → 回导）。
+// 导出文件多出的 6 列计费/缴费设置不参与映射，值一律忽略——它们是租户级
+// 设置的当前生效值，房源表已不再存储（v0.2.3 迁移搬走）。槽位为 -1 表示
+// 该字段在这份表头里没有对应列，读取时按留空处理。
 type roomSlots [len(roomColumns)]int
 
-// 新增两列只追加在两种表头的**末尾**，既有列的顺序与名称一律不动，所以旧文件
-// 的列数正好是「新列数 - 2」。这两个常量让四种长度组合共用同一套比对逻辑。
+// 新增列只追加在两种表头的末尾，既有列的顺序与名称一律不动。
 const (
-	legacyRoomColumns   = len(roomColumns) - 2       // 旧导入模板 14 列
-	legacyExportColumns = len(roomExportColumns) - 2 // 旧房源导出 20 列
+	legacyRoomColumns        = 14 // 旧导入模板 14 列（尚无定位地址/面积/房源类型）
+	legacyExportColumns      = 20 // 旧房源导出 20 列（尚无定位地址/面积/房源类型）
+	roomTypeColumnName       = "房源类型"
+	legacyRoomTypeColumnName = "房源形态"
 )
+
+func roomColumnNameMatches(index int, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == roomColumns[index] {
+		return true
+	}
+	return index == len(roomColumns)-1 && value == legacyRoomTypeColumnName
+}
 
 func roomHeaderSlots(header []string) (roomSlots, bool) {
 	var slots roomSlots
@@ -649,16 +854,16 @@ func roomHeaderSlots(header []string) (roomSlots, bool) {
 		slots[i] = -1
 	}
 	switch len(header) {
-	case legacyRoomColumns, len(roomColumns):
-		// 导入模板：逐列同名同序；旧 14 列文件少的两列保持 -1（留空）。
+	case legacyRoomColumns, legacyRoomColumns + 2, len(roomColumns):
+		// 导入模板：逐列同名同序；旧 14/16 列文件缺少的末尾字段保持 -1。
 		for i := range header {
-			if strings.TrimSpace(header[i]) != roomColumns[i] {
+			if !roomColumnNameMatches(i, header[i]) {
 				return slots, false
 			}
 			slots[i] = i
 		}
-	case legacyExportColumns, len(roomExportColumns):
-		// 导出表头：14 个房源字段列中间插了 3 列水费设置，按下标跳过。
+	case legacyExportColumns, legacyExportColumns + 2, len(roomExportColumns):
+		// 导出表头：前 14 个房源字段列中间插了 3 列水费设置，按下标跳过。
 		exportFieldCols := [legacyRoomColumns]int{0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 16}
 		for i, col := range exportFieldCols {
 			if strings.TrimSpace(header[col]) != roomExportColumns[col] {
@@ -666,14 +871,21 @@ func roomHeaderSlots(header []string) (roomSlots, bool) {
 			}
 			slots[i] = col
 		}
-		// 新 22 列导出：末尾两列就是定位地址/面积；旧 20 列导出没有，留 -1。
-		if len(header) == len(roomExportColumns) {
+		// 22/23 列导出：末尾依次是定位地址/面积/房源类型；旧 20 列导出没有。
+		if len(header) >= legacyExportColumns+2 {
 			for j, col := range []int{legacyExportColumns, legacyExportColumns + 1} {
 				name := roomColumns[legacyRoomColumns+j]
 				if strings.TrimSpace(header[col]) != name {
 					return slots, false
 				}
 				slots[legacyRoomColumns+j] = col
+			}
+			if len(header) == len(roomExportColumns) {
+				col := legacyExportColumns + 2
+				if !roomColumnNameMatches(len(roomColumns)-1, header[col]) {
+					return slots, false
+				}
+				slots[len(roomColumns)-1] = col
 			}
 		}
 	default:
@@ -780,6 +992,11 @@ func importRoomRow(db *gorm.DB, c *gin.Context, rec []string, slots roomSlots, s
 	// issue #7：唯一键含楼栋/单元，同小区不同楼同房号可共存。
 	building := get(2)
 	unit := get(3)
+	floor := get(4)
+	houseType := get(16)
+	if houseType != "" && houseType != roomHouseTypeEstate && houseType != roomHouseTypeRural {
+		return false, "房源类型必须为 estate 或 rural"
+	}
 	// v0.6.0：房源导入整体落在一个台账内，查重与新建都以它为界。
 	writeLedger, okLedger := writeLedgerID(c)
 	if !okLedger {
@@ -832,16 +1049,22 @@ func importRoomRow(db *gorm.DB, c *gin.Context, rec []string, slots roomSlots, s
 	if isNew {
 		// UserID 是「录入人」戳（谁导入的房源），只作溯源；归属看 LedgerID。
 		room = Room{UserID: currentUserID(c), LedgerID: writeLedger, Community: community, RoomNo: roomNo}
+		room.HouseType = roomHouseTypeEstate
+		if houseType != "" {
+			room.HouseType = houseType
+		}
+	} else if houseType != "" {
+		room.HouseType = houseType
 	}
 
 	// 文本列与数字列都按"非空覆盖"合并；新建时字段本就是零值，等价于全量写入。
-	if v := get(2); v != "" {
+	if v := building; v != "" {
 		room.Building = v
 	}
-	if v := get(3); v != "" {
+	if v := unit; v != "" {
 		room.Unit = v
 	}
-	if v := get(4); v != "" {
+	if v := floor; v != "" {
 		room.Floor = v
 	}
 	room.DefaultRent = mergeRoomNumber(room.DefaultRent, nums[0], setNums[0], isNew)
@@ -897,11 +1120,14 @@ func parseRoomNumber(name, raw string) (float64, bool, string) {
 		return 0, false, ""
 	}
 	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false, name + "不是有效数字：" + raw
 	}
 	if v < 0 {
 		return 0, false, name + "不能为负数"
+	}
+	if v > 1_000_000_000 {
+		return 0, false, name + "超过允许上限"
 	}
 	return v, true, ""
 }

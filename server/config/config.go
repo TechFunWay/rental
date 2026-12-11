@@ -9,6 +9,7 @@ import (
 )
 
 type Config struct {
+	Host               string
 	Port               int
 	DataDir            string
 	WebDir             string
@@ -18,6 +19,7 @@ type Config struct {
 	DBPath             string
 	ShowVersion        bool
 	ShowHelp           bool
+	Healthcheck        bool
 	ResetAdminPassword bool
 	AppName            string
 	RateLimit          int
@@ -34,6 +36,8 @@ type Config struct {
 	FnOSApp       bool
 	GatewaySocket string
 	GatewayPrefix string
+	// GatewayWebDir 是飞牛网关前缀版前端目录；WebDir 始终是直连端口版前端目录。
+	GatewayWebDir string
 	// DeviceType 标识部署形态（fnos|docker|空），仅用于匿名统计上报的
 	// 平台分布；不参与任何业务逻辑。
 	DeviceType string
@@ -44,6 +48,7 @@ type Config struct {
 var C Config
 
 func Parse() Config {
+	flag.StringVar(&C.Host, "host", "0.0.0.0", "服务监听地址（默认 0.0.0.0，环境变量 HOST）")
 	flag.IntVar(&C.Port, "port", 8910, "服务监听端口（环境变量 PORT）")
 	flag.StringVar(&C.DataDir, "data-dir", "./data", "数据目录：数据库、上传文件、日志（环境变量 DATA_DIR）")
 	flag.StringVar(&C.WebDir, "web-dir", "./", "前端静态文件目录（默认自动探测 ./、./www、./ui、./static/dist）")
@@ -52,6 +57,7 @@ func Parse() Config {
 	flag.BoolVar(&C.ShowVersion, "version", false, "显示版本信息后退出")
 	flag.BoolVar(&C.ShowHelp, "help", false, "显示帮助信息")
 	flag.BoolVar(&C.ShowHelp, "h", false, "显示帮助信息")
+	flag.BoolVar(&C.Healthcheck, "healthcheck", false, "检查本机健康接口后退出（用于 Docker HEALTHCHECK）")
 	flag.BoolVar(&C.ResetAdminPassword, "reset-admin-password", false, "将管理员密码重置为 admin123 后退出")
 	flag.IntVar(&C.RateLimit, "rate-limit", 20, "公开接口每分钟最大请求数，0 表示不限（环境变量 RATE_LIMIT）")
 	flag.StringVar(&C.CORSOrigin, "cors-origin", "*", "允许的 CORS 来源，* 表示全部（环境变量 CORS_ORIGIN）")
@@ -64,6 +70,7 @@ func Parse() Config {
 	flag.BoolVar(&C.FnOSApp, "fnos-app", false, "以飞牛 fnOS 统一网关应用模式运行")
 	flag.StringVar(&C.GatewaySocket, "gateway-socket", "", "飞牛统一网关 Unix Socket 路径（仅 -fnos-app）")
 	flag.StringVar(&C.GatewayPrefix, "gateway-prefix", "/app/techfunway-rental", "飞牛统一网关路径前缀（仅 -fnos-app）")
+	flag.StringVar(&C.GatewayWebDir, "gateway-web-dir", "", "飞牛网关前缀版前端目录（仅 -fnos-app；默认与 web-dir 相同）")
 	flag.StringVar(&C.DeviceType, "device-type", "", "部署形态标识（fnos/docker，仅用于匿名统计的平台分布，环境变量 DEVICE_TYPE）")
 	flag.BoolVar(&C.DisableStats, "disable-stats", false, "禁用匿名使用统计上报（也可设置环境变量 DISABLE_STATS=1）")
 	flag.Usage = PrintHelp
@@ -84,7 +91,7 @@ func Parse() Config {
 	if flag.NArg() > 0 && flag.Arg(0) == "help" {
 		C.ShowHelp = true
 	}
-	if C.ShowHelp || C.ShowVersion {
+	if C.ShowHelp || C.ShowVersion || C.Healthcheck {
 		return C
 	}
 
@@ -92,6 +99,9 @@ func Parse() Config {
 		if i, err := strconv.Atoi(v); err == nil {
 			C.Port = i
 		}
+	}
+	if v := os.Getenv("HOST"); v != "" {
+		C.Host = v
 	}
 	if v := os.Getenv("DATA_DIR"); v != "" {
 		C.DataDir = v
@@ -140,6 +150,9 @@ func Parse() Config {
 	// 就不猜（传错是调用方的责任，由下面的告警明确指出）。
 	if !webDirExplicit {
 		C.WebDir = resolveWebDir(C.WebDir)
+	}
+	if C.GatewayWebDir == "" {
+		C.GatewayWebDir = C.WebDir
 	}
 
 	if C.UploadDir == "" {
@@ -204,10 +217,17 @@ func PrintHelp() {
 
 用法:
   rental [选项]
+  rental setup          交互式配置并后台启动
+  rental start          按保存的配置后台启动
+  rental stop           停止后台服务
+  rental restart        重启后台服务
+  rental status         查看后台服务状态
   rental help            显示本帮助
   rental -version        显示版本信息
 
 启动参数:
+  -host string
+        服务监听地址（默认 0.0.0.0，环境变量 HOST）
   -port int
         服务监听端口（默认 8910，环境变量 PORT）
   -data-dir string
@@ -241,11 +261,13 @@ func PrintHelp() {
         将管理员密码重置为 admin123 后退出
   -version
         显示版本信息后退出
+  -healthcheck
+        检查本机健康接口后退出（用于 Docker HEALTHCHECK）
   -help, -h
         显示本帮助
 
 环境变量:
-  PORT、DATA_DIR、DB_PATH、WEB_DIR、ENV、RATE_LIMIT、CORS_ORIGIN、LOG_RETENTION_DAYS、
+  HOST、PORT、DATA_DIR、DB_PATH、WEB_DIR、ENV、RATE_LIMIT、CORS_ORIGIN、LOG_RETENTION_DAYS、
   LOG_CONSOLE、DEVICE_TYPE、DISABLE_STATS
   环境变量的优先级高于启动参数。
 

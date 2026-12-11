@@ -28,9 +28,21 @@ import (
 	"gorm.io/gorm"
 )
 
-// Log writes an audit entry. It never blocks the request on failure — a write
-// error is logged but not returned, since auditing must not break the action.
+// Log writes an audit entry on a best-effort basis. It never blocks the request
+// on failure — a write error is logged but not returned, since ordinary auditing
+// must not break the action.
 func Log(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, detail string) {
+	_ = writeAuditLog(db, c, action, targetType, targetID, detail)
+}
+
+// LogStrict writes an audit entry and returns any write error. Callers handling
+// sensitive exports must check the error and abort the operation when the audit
+// trail cannot be persisted.
+func LogStrict(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, detail string) error {
+	return writeAuditLog(db, c, action, targetType, targetID, detail)
+}
+
+func writeAuditLog(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, detail string) error {
 	// Avoid a second generic entry from MutationLogger when a handler provides
 	// a more descriptive, domain-specific audit record.
 	c.Set("audit_logged", true)
@@ -46,10 +58,11 @@ func Log(db *gorm.DB, c *gin.Context, action, targetType string, targetID uint, 
 	}
 	if err := db.Create(&entry).Error; err != nil {
 		logger.Error("audit: failed to write entry for action %q: %v", action, err)
-		return
+		return err
 	}
 	logger.Audit("user=%d(%s) action=%s target=%s/%d ip=%s detail=%s",
 		entry.UserID, entry.Username, action, targetType, targetID, entry.IP, detail)
+	return nil
 }
 
 // MutationLogger records successful authenticated write requests that do not

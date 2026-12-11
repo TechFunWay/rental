@@ -186,6 +186,7 @@ import {
 } from '../../api/tenant'
 import { toast } from '../../utils/toast'
 import { serverErrorMessage } from '../../utils/apiError'
+import { formatMoney } from '../../utils/meterDisplay'
 
 const loading = ref(true)
 const loadError = ref('')
@@ -224,7 +225,7 @@ const infoRows = computed(() => {
     { label: '入住日期', value: p.move_in_date },
     { label: '租约到期', value: p.lease_end_date },
     { label: '退租日期', value: p.move_out_date },
-    { label: '押金', value: p.deposit ? `${fmtMoney(p.deposit)} 元` : '' },
+    { label: '押金', value: p.deposit ? `${formatMoney(p.deposit)} 元` : '' },
     { label: '计费方式', value: p.billing_summary },
   ]
 })
@@ -306,10 +307,6 @@ watch(showAttachment, (open) => {
   if (!open) releaseAttachmentUrl()
 })
 onBeforeUnmount(releaseAttachmentUrl)
-
-function fmtMoney(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
 
 function fmtSize(bytes: number): string {
   const n = Number(bytes || 0)

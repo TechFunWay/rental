@@ -22,6 +22,7 @@
             @keyup.enter="reload"
           />
           <button @click="reload" class="btn-brand !px-4 !py-2">筛选</button>
+          <button type="button" @click="resetFilters" class="btn-ghost !px-4 !py-2">重置</button>
           <button @click="handleExport" class="btn-ghost !px-4 !py-2">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
             导出
@@ -29,22 +30,33 @@
         </div>
       </div>
 
+      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <span class="text-xs text-muted-foreground">共 {{ total }} 条</span>
+        <TableColumnSettings
+          class="hidden md:inline-flex"
+          :columns="auditColumns"
+          :visible="isVisible"
+          :toggle="toggleColumn"
+          :reset="resetColumns"
+        />
+      </div>
+
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
-              <th class="py-3.5 px-6 font-semibold">时间</th>
-              <th class="py-3.5 px-4 font-semibold">用户</th>
-              <th class="py-3.5 px-4 font-semibold">操作</th>
-              <th class="py-3.5 px-4 font-semibold">对象</th>
-              <th class="py-3.5 px-4 font-semibold">详情</th>
-              <th class="py-3.5 px-6 font-semibold">IP</th>
+              <th v-if="isVisible('created_at')" class="py-3.5 px-6 font-semibold">时间</th>
+              <th v-if="isVisible('user')" class="py-3.5 px-4 font-semibold">用户</th>
+              <th v-if="isVisible('action')" class="py-3.5 px-4 font-semibold">操作</th>
+              <th v-if="isVisible('target')" class="py-3.5 px-4 font-semibold">对象</th>
+              <th v-if="isVisible('detail')" class="py-3.5 px-4 font-semibold">详情</th>
+              <th v-if="isVisible('ip')" class="py-3.5 px-6 font-semibold">IP</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="log in logs" :key="log.id" class="hover:bg-muted/50 transition-colors">
-              <td class="py-3.5 px-6 text-muted-foreground whitespace-nowrap">{{ log.created_at }}</td>
-              <td class="py-3.5 px-4">
+              <td v-if="isVisible('created_at')" class="py-3.5 px-6 text-muted-foreground whitespace-nowrap">{{ log.created_at }}</td>
+              <td v-if="isVisible('user')" class="py-3.5 px-4">
                 <div class="flex items-center gap-2.5">
                   <div class="w-7 h-7 rounded-full flex items-center justify-center text-white font-bold text-[11px] shrink-0" :class="avatarClass(log.username || '?')">
                     {{ (log.username || '?').charAt(0).toUpperCase() }}
@@ -55,20 +67,20 @@
                   </div>
                 </div>
               </td>
-              <td class="py-3.5 px-4">
+              <td v-if="isVisible('action')" class="py-3.5 px-4">
                 <span class="badge" :class="actionClass(log.action)">{{ log.action }}</span>
               </td>
-              <td class="py-3.5 px-4 text-muted-foreground">
+              <td v-if="isVisible('target')" class="py-3.5 px-4 text-muted-foreground">
                 <span v-if="log.target_type">{{ log.target_type }}<span v-if="log.target_id" class="text-muted-foreground">/{{ log.target_id }}</span></span>
                 <span v-else>—</span>
               </td>
-              <td class="py-3.5 px-4 text-foreground/80 max-w-xs truncate">{{ log.detail || '—' }}</td>
-              <td class="py-3.5 px-6">
+              <td v-if="isVisible('detail')" class="py-3.5 px-4 text-foreground/80 max-w-xs truncate">{{ log.detail || '—' }}</td>
+              <td v-if="isVisible('ip')" class="py-3.5 px-6">
                 <code class="text-xs text-muted-foreground">{{ log.ip }}</code>
               </td>
             </tr>
             <tr v-if="logs.length === 0">
-              <td colspan="6" class="py-16 text-center">
+              <td :colspan="visibleAuditColumns.length" class="py-16 text-center">
                 <div class="flex flex-col items-center gap-3 text-muted-foreground">
                   <svg class="w-12 h-12 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
                   <span class="text-sm">暂无日志记录</span>
@@ -95,12 +107,25 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { getAuditLogs, exportAuditLogs } from '../api/audit'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
+import { useResizableColumns } from '../composables/useResizableColumns'
 
 const logs = ref<any[]>([])
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const totalPages = computed(() => Math.ceil(total.value / pageSize.value) || 1)
+
+const auditColumns = [
+  { key: 'created_at', label: '时间', defaultWidth: 180, minWidth: 150 },
+  { key: 'user', label: '用户', defaultWidth: 180, minWidth: 140 },
+  { key: 'action', label: '操作', defaultWidth: 130, minWidth: 100 },
+  { key: 'target', label: '对象', defaultWidth: 150, minWidth: 110 },
+  { key: 'detail', label: '详情', defaultWidth: 260, minWidth: 180 },
+  { key: 'ip', label: 'IP', defaultWidth: 150, minWidth: 120 },
+]
+const { isVisible, toggleColumn, resetColumns } = useResizableColumns('admin-audit', auditColumns)
+const visibleAuditColumns = computed(() => auditColumns.filter((column) => isVisible(column.key)))
 
 const filterUsername = ref('')
 const filterAction = ref('')
@@ -152,6 +177,12 @@ async function load() {
 function reload() {
   page.value = 1
   load()
+}
+
+function resetFilters() {
+  filterUsername.value = ''
+  filterAction.value = ''
+  reload()
 }
 
 function prevPage() {

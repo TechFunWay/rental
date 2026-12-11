@@ -391,6 +391,47 @@ func handleGetCurrentUser(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+func handleGetProfile(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		profile, err := GetProfile(db, c.GetUint("userID"))
+		if err != nil {
+			if errors.Is(err, ErrUserNotFound) {
+				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
+			} else {
+				response.ErrorInternal(c, "获取个人资料失败")
+			}
+			return
+		}
+		response.Success(c, profile)
+	}
+}
+
+func handleUpdateProfile(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			DisplayName *string `json:"display_name" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.ErrorBadRequest(c, "请输入显示名")
+			return
+		}
+
+		profile, err := UpdateProfile(db, c.GetUint("userID"), *req.DisplayName)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrDisplayNameTooLong):
+				response.ErrorBadRequest(c, err.Error())
+			case errors.Is(err, ErrUserNotFound):
+				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
+			default:
+				response.ErrorInternal(c, "保存个人资料失败")
+			}
+			return
+		}
+		response.Success(c, profile)
+	}
+}
+
 func handleChangePassword(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
@@ -450,8 +491,9 @@ func handleGetAllUsers(db *gorm.DB) gin.HandlerFunc {
 func handleUpdateUser(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req struct {
-			Role   *string `json:"role"`
-			Status *int    `json:"status"`
+			Role        *string `json:"role"`
+			Status      *int    `json:"status"`
+			DisplayName *string `json:"display_name"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请求无效")
@@ -476,7 +518,7 @@ func handleUpdateUser(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		if err := UpdateUser(db, userID, req.Role, req.Status); err != nil {
+		if err := UpdateUser(db, userID, req.Role, req.Status, req.DisplayName); err != nil {
 			if errors.Is(err, ErrUserNotFound) {
 				response.Error(c, http.StatusNotFound, response.CodeNotFound, err.Error())
 			} else {
@@ -612,6 +654,8 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 	optionalAuthGroup.POST("/auth/logout", handleLogout(db, gatewayPrefix))
 
 	authGroup.GET("/auth/me", handleGetCurrentUser(db))
+	authGroup.GET("/user/profile", handleGetProfile(db))
+	authGroup.PUT("/user/profile", handleUpdateProfile(db))
 	authGroup.PUT("/auth/password", handleChangePassword(db))
 	authGroup.POST("/auth/apikey", handleRegenerateAPIKey(db))
 

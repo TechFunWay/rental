@@ -15,8 +15,11 @@ package rental
 //   - 锚点日 1 = 老行为（整月），存量数据与历史账单完全不变。
 
 import (
+	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // anchorDayClamp 把锚点日收进 1-28：29-31 在部分月份不存在，会造成区间歧义。
@@ -158,4 +161,157 @@ func coverageEndFromPeriod(p string) string {
 		return p
 	}
 	return t.AddDate(0, 1, 0).AddDate(0, 0, -1).Format("2006-01-02")
+}
+
+// parseCalculationMode 校验逐单计费方式；空值按 auto，兼容老账单与老客户端。
+func parseCalculationMode(v string) (string, bool) {
+	switch strings.TrimSpace(strings.ToLower(v)) {
+	case "", calculationModeAuto:
+		return calculationModeAuto, true
+	case calculationModeDailyActual, calculationModeDaily30, calculationModeManual:
+		return strings.TrimSpace(strings.ToLower(v)), true
+	default:
+		return "", false
+	}
+}
+
+func normalizeCalculationMode(v string) string {
+	mode, ok := parseCalculationMode(v)
+	if !ok {
+		return calculationModeAuto
+	}
+	return mode
+}
+
+// defaultBillCoverage 按账单快照的锚点与周期给出默认覆盖区间。修改账期但没有
+// 显式传区间时使用它，避免旧 coverage 留在原月份导致 period 与起始月不一致。
+func defaultBillCoverage(db *gorm.DB, room *Room, bill *Bill, period string) (string, string) {
+	anchor := anchorDayClamp(bill.BillingAnchorDay)
+	months := cycleMonths(bill.PayCycle)
+	if !bill.CycleBilling && !fixedItemDue(db, room, period) {
+		months = 1
+	}
+	return coverageRange(period, anchor, months)
+}
+
+// applyBillCoverageRequest 处理 period / coverage_* / calculation_mode，并统一做
+// 区间合法性、同房同台账不重叠、已收款账单禁改区间校验。
+func applyBillCoverageRequest(db *gorm.DB, room *Room, bill *Bill, req *billRequest, excludeID uint) (coverageChanged, modeChanged bool, err error) {
+	if !isValidPeriod(req.Period) {
+		return false, false, fmt.Errorf("账期格式应为 YYYY-MM")
+	}
+	oldPeriod := bill.Period
+	oldStart, oldEnd := coverageStartOf(*bill), coverageEndOf(*bill)
+	oldMode := normalizeCalculationMode(bill.CalculationMode)
+
+	bill.Period = req.Period
+	if req.CalculationMode != nil {
+		mode, ok := parseCalculationMode(*req.CalculationMode)
+		if !ok {
+			return false, false, fmt.Errorf("计费方式无效，应为 auto、daily_actual、daily_30 或 manual")
+		}
+		bill.CalculationMode = mode
+	} else if bill.CalculationMode == "" {
+		bill.CalculationMode = calculationModeAuto
+	}
+	modeChanged = normalizeCalculationMode(bill.CalculationMode) != oldMode
+
+	if req.CoverageStart != nil || req.CoverageEnd != nil {
+		if req.CoverageStart == nil || req.CoverageEnd == nil {
+			return false, false, fmt.Errorf("覆盖起始日与截止日必须同时填写")
+		}
+		bill.CoverageStart = strings.TrimSpace(*req.CoverageStart)
+		bill.CoverageEnd = strings.TrimSpace(*req.CoverageEnd)
+	} else if bill.CoverageStart == "" || bill.CoverageEnd == "" || bill.Period != oldPeriod {
+		bill.CoverageStart, bill.CoverageEnd = defaultBillCoverage(db, room, bill, bill.Period)
+	}
+
+	if err := validateBillCoverage(db, bill, excludeID); err != nil {
+		return false, false, err
+	}
+	coverageChanged = !sameCoverageRange(oldStart, oldEnd, coverageStartOf(*bill), coverageEndOf(*bill))
+	if bill.PaidAmount > feeTolerance && coverageChanged {
+		return false, false, fmt.Errorf("已收款账单不能修改覆盖区间")
+	}
+	return coverageChanged, modeChanged, nil
+}
+
+// validateBillCoverage 校验区间格式、起始月与账期一致，并拒绝同房同台账区间重叠。
+func validateBillCoverage(db *gorm.DB, bill *Bill, excludeID uint) error {
+	start := strings.TrimSpace(bill.CoverageStart)
+	end := strings.TrimSpace(bill.CoverageEnd)
+	if start == "" || end == "" {
+		return fmt.Errorf("覆盖起始日与截止日不能为空")
+	}
+	s, ok := parseCoverageDate(start, false)
+	if !ok {
+		return fmt.Errorf("覆盖起始日格式应为 YYYY-MM-DD 或 YYYY-MM")
+	}
+	e, ok := parseCoverageDate(end, true)
+	if !ok {
+		return fmt.Errorf("覆盖截止日格式应为 YYYY-MM-DD 或 YYYY-MM")
+	}
+	if e.Before(s) {
+		return fmt.Errorf("覆盖截止日不能早于起始日")
+	}
+	if s.Format("2006-01") != bill.Period {
+		return fmt.Errorf("覆盖起始月必须与账期一致")
+	}
+
+	q := db.Model(&Bill{}).Where("room_id = ?", bill.RoomID)
+	if ledgerColumnReady(db, "bills") {
+		q = q.Where("org_id = ?", bill.LedgerID)
+	}
+	if excludeID > 0 {
+		q = q.Where("id <> ?", excludeID)
+	}
+	var others []Bill
+	if err := q.Select("id", "period", "coverage_start", "coverage_end", "rent", "sanitation_fee", "management_fee", "cycle_billing", "calculation_mode").Find(&others).Error; err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.CoverageStart == "" || other.CoverageEnd == "" {
+			continue
+		}
+		os, ok := parseCoverageDate(other.CoverageStart, false)
+		if !ok {
+			continue
+		}
+		oe, ok := parseCoverageDate(other.CoverageEnd, true)
+		if !ok {
+			continue
+		}
+		if !s.After(oe) && !e.Before(os) {
+			// 兼容既有周期账：季/半年/年付锚点单覆盖 N 个月，期间仍会生成
+			// auto 月账单（可只含水电，也可手工覆盖租金）。两类按设计重叠。
+			if legacyMonthlyOverlayAllowed(bill, &other) {
+				continue
+			}
+			return fmt.Errorf("覆盖区间与 %s 账单重叠", other.Period)
+		}
+	}
+	return nil
+}
+
+func billHasFixedFees(b *Bill) bool {
+	return b.Rent > feeTolerance || b.SanitationFee > feeTolerance || b.ManagementFee > feeTolerance
+}
+
+func legacyMonthlyOverlayAllowed(current, other *Bill) bool {
+	monthlyOverlay := func(b *Bill) bool {
+		return normalizeCalculationMode(b.CalculationMode) == calculationModeAuto &&
+			!b.CycleBilling && coverageDays(b.CoverageStart, b.CoverageEnd) <= 31
+	}
+	return (monthlyOverlay(current) && billHasFixedFees(other)) || (monthlyOverlay(other) && billHasFixedFees(current))
+}
+
+func sameCoverageRange(aStart, aEnd, bStart, bEnd string) bool {
+	as, aok := parseCoverageDate(aStart, false)
+	ae, aok2 := parseCoverageDate(aEnd, true)
+	bs, bok := parseCoverageDate(bStart, false)
+	be, bok2 := parseCoverageDate(bEnd, true)
+	if aok && aok2 && bok && bok2 {
+		return as.Equal(bs) && ae.Equal(be)
+	}
+	return aStart == bStart && aEnd == bEnd
 }

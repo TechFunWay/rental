@@ -15,6 +15,7 @@
 package scheduler
 
 import (
+	"sync"
 	"time"
 
 	"smallgo/server/logger"
@@ -34,11 +35,72 @@ type Job struct {
 
 var registered []Job
 
+var (
+	schedulerMu         sync.Mutex
+	schedulerCond       = sync.NewCond(&schedulerMu)
+	schedulerPaused     bool
+	schedulerActive     int
+	schedulerPauseDepth int
+)
+
 // Register adds a job. Call from init() before the server starts.
 func Register(j Job) { registered = append(registered, j) }
 
 // All returns the registered jobs (useful for tests/introspection).
 func All() []Job { return registered }
+
+// Pause prevents scheduled jobs from starting and waits for jobs that are already
+// running to finish. It is used by full-data backups so automatic billing and
+// exports cannot race the database snapshot. Pause calls are reference-counted;
+// every Pause must be paired with one Resume. Do not call Pause from inside a job.
+func Pause() {
+	schedulerMu.Lock()
+	schedulerPauseDepth++
+	schedulerPaused = true
+	for schedulerActive > 0 {
+		schedulerCond.Wait()
+	}
+	schedulerMu.Unlock()
+}
+
+// Resume releases one Pause. Scheduled jobs remain blocked until every Pause
+// has been paired with a Resume.
+func Resume() {
+	schedulerMu.Lock()
+	if schedulerPauseDepth > 0 {
+		schedulerPauseDepth--
+	}
+	if schedulerPauseDepth == 0 {
+		schedulerPaused = false
+		schedulerCond.Broadcast()
+	}
+	schedulerMu.Unlock()
+}
+
+// Paused reports whether scheduled jobs are currently frozen.
+func Paused() bool {
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	return schedulerPaused
+}
+
+func beginScheduledRun() {
+	schedulerMu.Lock()
+	for schedulerPaused {
+		schedulerCond.Wait()
+	}
+	schedulerActive++
+	schedulerMu.Unlock()
+}
+
+func endScheduledRun() {
+	schedulerMu.Lock()
+	schedulerActive--
+	if schedulerActive == 0 {
+		schedulerCond.Broadcast()
+	}
+	schedulerMu.Unlock()
+}
 
 type Scheduler struct{ stop chan struct{} }
 
@@ -59,6 +121,8 @@ func (s *Scheduler) Stop() { close(s.stop) }
 
 func (s *Scheduler) run(j Job) {
 	safeRun := func() {
+		beginScheduledRun()
+		defer endScheduledRun()
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Error("scheduler: job %q panicked: %v", j.Name, r)

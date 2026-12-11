@@ -15,19 +15,35 @@
 package rental
 
 import (
+	"unicode"
+
 	"github.com/gin-gonic/gin"
 
 	"smallgo/server/utils"
 )
 
-// csvCell 公式注入防护：电子表格会把 = + - @ 开头的单元格当公式执行。
+// csvCell 公式注入防护：电子表格会把 = + - @、Tab、CR/LF 等危险前缀
+// 当公式执行；前导空白或控制字符也不能用来绕过检查。命中时给整个原始
+// 单元格前置一个单引号，普通文本保持原样。
 func csvCell(s string) string {
 	if s == "" {
 		return s
 	}
-	switch s[0] {
-	case '=', '+', '-', '@':
-		return "'" + s
+	for _, r := range s {
+		// 控制字符（含 Tab/CR/LF）与不可见格式字符本身就是危险前缀；
+		// 即使后面不是公式也按文本保护，避免不同表格软件解释不一致。
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "'" + s
+		}
+		if unicode.IsSpace(r) {
+			continue
+		}
+		switch r {
+		case '=', '+', '-', '@':
+			return "'" + s
+		default:
+			return s
+		}
 	}
 	return s
 }

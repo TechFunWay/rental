@@ -1,6 +1,6 @@
 <template>
   <Modal v-model="show" title="续租" @update:model-value="onShowChange">
-    <form class="space-y-4" @submit.prevent="save">
+    <form class="space-y-4" novalidate @submit.prevent="save">
       <!-- 现状：租户、房间、当前到期日与续租基准 -->
       <div class="rounded-xl bg-muted/40 p-3 space-y-1">
         <p class="text-sm font-semibold text-foreground">
@@ -57,7 +57,7 @@
           顺便调整月租金
         </label>
         <div v-if="changeRent" class="flex items-center gap-2">
-          <input v-model.number="newRent" type="number" step="0.01" min="0" class="input-field flex-1" placeholder="新租金" />
+          <input v-model.number="newRent" type="number" :step="amountInputStep()" min="0" class="input-field flex-1" placeholder="新租金" />
           <span class="text-xs text-muted-foreground shrink-0">
             {{ rentDiffText }}
           </span>
@@ -117,6 +117,7 @@ import { toast } from '../utils/toast'
 import { getTenantRenewals, renewTenant, type LeaseRenewal } from '../api/renew'
 import type { Tenant } from '../api/rental'
 import { formatLeaseDate, parseLeaseDate, renewBaseDate, renewalEndDateStr } from '../utils/lease'
+import { amountInputStep } from '../utils/meterDisplay'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean

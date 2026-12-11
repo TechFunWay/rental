@@ -25,6 +25,9 @@
           <div>
             <slot />
           </div>
+          <div v-if="$slots.footer" class="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+            <slot name="footer" />
+          </div>
         </div>
       </div>
     </Transition>

@@ -4,6 +4,7 @@
             "title": "租房管理",
             "icon": "images/icon_{0}.png",
             "type": "url",
+            "protocol": "",
             "gatewayPrefix": "/app/techfunway-rental",
             "gatewaySocket": "app.sock",
             "url": "/app/techfunway-rental",

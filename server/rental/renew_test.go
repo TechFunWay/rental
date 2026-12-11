@@ -160,7 +160,7 @@ func TestTenantRenewByCustomEndDate(t *testing.T) {
 	}
 }
 
-// TestTenantRenewWithRentChange：续租同时调租金 → 房源默认月租更新、留痕记录前后值。
+// TestTenantRenewWithRentChange：续租同时调租金 → 只更新租户覆盖，不改房源默认模板。
 func TestTenantRenewWithRentChange(t *testing.T) {
 	env := setupEnv(t)
 	roomID := env.seedRoom("101", 1500, 0)
@@ -176,12 +176,19 @@ func TestTenantRenewWithRentChange(t *testing.T) {
 		t.Fatalf("rent snapshot = %v → %v, want 1500 → 1800",
 			renewal["rent_before"], renewal["rent_after"])
 	}
+	var tenant Tenant
+	if err := env.db.First(&tenant, tenantID).Error; err != nil {
+		t.Fatalf("load tenant: %v", err)
+	}
+	if tenant.RentOverride == nil || *tenant.RentOverride != 1800 {
+		t.Fatalf("tenant rent_override = %v, want 1800", tenant.RentOverride)
+	}
 	var room Room
 	if err := env.db.First(&room, roomID).Error; err != nil {
 		t.Fatalf("load room: %v", err)
 	}
-	if room.DefaultRent != 1800 {
-		t.Fatalf("room default_rent = %v, want 1800", room.DefaultRent)
+	if room.DefaultRent != 1500 {
+		t.Fatalf("room default_rent = %v, want unchanged 1500", room.DefaultRent)
 	}
 }
 

@@ -210,14 +210,57 @@ func TestReceiptHiddenFeeMergedIntoOther(t *testing.T) {
 		t.Errorf("单据明细之和 = %v, 账单合计 = %v，隐藏项目不得让金额凭空消失", sum, bill["total_amount"])
 	}
 
-	// 取消隐藏后标记消失（历史账单也跟着恢复显示：单据展示口径不进数据库）。
+	// 取消隐藏后，已开账单仍保留开票时的 true 快照，不被后续设置改写。
 	updateFeeItemAPI(t, env, fetchFeeItem(t, env, env.personalLedger, broadbandKey), map[string]interface{}{"receipt_hidden": false})
 	it2, ok := billItemByKey(t, env, billID, broadbandKey)
 	if !ok {
 		t.Fatalf("宽带费明细缺失")
 	}
-	if hidden, _ := it2["receipt_hidden"].(bool); hidden {
-		t.Errorf("取消隐藏后 receipt_hidden 仍为 true")
+	if hidden, _ := it2["receipt_hidden"].(bool); !hidden {
+		t.Errorf("历史账单应保留 receipt_hidden=true 快照")
+	}
+	if w := env.do(http.MethodPost, "/api/rental/bills", map[string]interface{}{
+		"room_id": roomID, "period": "2026-06",
+	}); w.Code != http.StatusOK {
+		t.Fatalf("create bill after unhide: %d %s", w.Code, w.Body.String())
+	}
+	next := env.fetchBill("2026-06", "H01")
+	it3, ok := billItemByKey(t, env, uint(num(next["id"])), broadbandKey)
+	if !ok {
+		t.Fatalf("新账单宽带费明细缺失")
+	}
+	if hidden, _ := it3["receipt_hidden"].(bool); hidden {
+		t.Errorf("新账单应使用取消隐藏后的 false 快照")
+	}
+}
+
+func TestBillItemRowsFromPrefersReceiptSnapshot(t *testing.T) {
+	hidden, visible := true, false
+	rows := billItemRowsFrom([]BillItem{
+		{FeeKey: "snapshot-hidden", ReceiptHidden: &hidden},
+		{FeeKey: "snapshot-visible", ReceiptHidden: &visible},
+		{FeeKey: "legacy-fallback"},
+	}, map[string]float64{}, []string{"snapshot-hidden", "snapshot-visible", "legacy-fallback"})
+	want := []bool{true, false, true}
+	for i, row := range rows {
+		if got, _ := row["receipt_hidden"].(bool); got != want[i] {
+			t.Errorf("row %d receipt_hidden = %v, want %v", i, got, want[i])
+		}
+	}
+}
+
+func TestHiddenReceiptFeeKeysIgnoresTenantFeeSettings(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("H02", 800, 0)
+	tenantID := env.seedTenant(roomID, "租户隐藏隔离")
+	key := seedCustomFee(t, env, "台账可见费", 10)
+	createTenantFeeForTest(t, env, tenantID, map[string]interface{}{
+		"fee_key": key, "name": "租户隐藏费", "amount": 10, "receipt_hidden": true,
+	})
+	for _, hiddenKey := range hiddenReceiptFeeKeys(env.db, env.personalLedger) {
+		if hiddenKey == key {
+			t.Fatalf("hiddenReceiptFeeKeys 不应查询租户特殊费用：%s", key)
+		}
 	}
 }
 

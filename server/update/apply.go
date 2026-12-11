@@ -9,7 +9,7 @@
 // （详见 fpk.go 的包注释）——
 //   - 飞牛安装形态（-fnos-app，网关前缀 /app/<包名>/）：装发行版的 .fpk，解出
 //     二进制与网关基址的 ui/。这正是手工装 fpk 的内容，装完刷新即正常；
-//   - Docker/直连形态：装发行包 <包名>-<tag>-<goos>-<goarch>.tar.gz，内含
+//   - Docker/直连形态：装发行包 <包名>-v<版本>-<系统>-<架构>.tar.gz（macOS 用 macos），内含
 //     二进制与根基址的 www/。
 //
 // 之前两种形态都装发行包 tar.gz，飞牛网关下前端被换成根基址版本，浏览器请求
@@ -22,18 +22,22 @@
 //     磁盘上已是新版本，下次手动重启应用自然生效；
 //   - 数据目录（SQLite/上传/日志）全程不碰，版本降级保护由启动迁移负责。
 //
-// 平台口径：Linux（飞牛/Docker）与 darwin 支持一键更新；Windows 的 exec 语义
+// 平台口径：Linux（飞牛/Docker）与 macOS 支持一键更新；Windows 的 exec 语义
 // 不同（无法替换运行中的自身），直接拒绝并给手动下载提示。
 package update
 
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -151,6 +155,14 @@ func runApply() {
 		return
 	}
 
+	// 发行包必须与同一 Release 的 SHA256SUMS.txt 对齐。校验失败时尚未解包，
+	// 更不会触碰当前程序，避免下载到损坏包或被替换的附件。
+	setStage(stageVerifying, "正在校验 SHA256 校验和…")
+	if err := verifyArchiveChecksum(info, asset, archivePath, tmpDir); err != nil {
+		failApply("下载校验失败（已取消，当前版本不受影响）：" + err.Error())
+		return
+	}
+
 	exePath, err := os.Executable()
 	if err != nil {
 		failApply("定位程序文件失败：" + err.Error())
@@ -163,6 +175,10 @@ func runApply() {
 	binPath, webPath, err := extractUpdateAsset(archivePath, tmpDir, exePath, info)
 	if err != nil {
 		failApply("更新包校验失败（当前版本不受影响）：" + err.Error())
+		return
+	}
+	if err := verifyBinaryVersion(binPath, info.Latest); err != nil {
+		failApply("包内程序版本校验失败（已取消，当前版本不受影响）：" + err.Error())
 		return
 	}
 	// 待装前端的资源基址必须与当前部署形态一致：宁可更新失败，也不能把能用
@@ -202,15 +218,25 @@ func failApply(msg string) {
 }
 
 // pickArchiveAsset 从发行版附件里挑当前平台的发行包（Docker/直连形态用）。
-// 命名规则（pack-release.sh）：techfunway-rental-<tag>-<goos>-<goarch>.tar.gz。
+// 命名规则（build-all.sh）：techfunway-rental-v<版本>-<系统>-<架构>.tar.gz。
+// macOS 的产物名使用 macos；同时兼容历史 Release 里的 darwin 名称。
 func pickArchiveAsset(info Info, goos, goarch string) (releaseAsset, error) {
-	suffix := fmt.Sprintf("-%s-%s.tar.gz", goos, goarch)
-	for _, a := range info.assets {
-		if strings.HasSuffix(strings.ToLower(a.Name), suffix) {
-			return a, nil
+	label := goos
+	if goos == "darwin" {
+		label = "macos"
+	}
+	suffixes := []string{fmt.Sprintf("-%s-%s.tar.gz", label, goarch)}
+	if label != goos {
+		suffixes = append(suffixes, fmt.Sprintf("-%s-%s.tar.gz", goos, goarch))
+	}
+	for _, suffix := range suffixes {
+		for _, a := range info.assets {
+			if strings.HasSuffix(strings.ToLower(a.Name), suffix) {
+				return a, nil
+			}
 		}
 	}
-	return releaseAsset{}, fmt.Errorf("发行版 %s 里没有适配 %s/%s 的更新包（.tar.gz），请到发行版页面手动下载", info.Latest, goos, goarch)
+	return releaseAsset{}, fmt.Errorf("发行版 %s 里没有适配 %s/%s 的更新包（.tar.gz），请到发行版页面手动下载", info.Latest, label, goarch)
 }
 
 // pickFpkAsset 从发行版附件里挑当前架构的飞牛安装包（飞牛网关形态用）。
@@ -329,6 +355,10 @@ func verifyFrontendBase(webDir string, gateway bool, gatewayPrefix string) error
 }
 
 func downloadFile(url, dst string) error {
+	return downloadFileWithBounds(url, dst, 200<<20, 1<<20)
+}
+
+func downloadFileWithBounds(url, dst string, maxBytes, minBytes int64) error {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -343,13 +373,122 @@ func downloadFile(url, dst string) error {
 		return err
 	}
 	defer out.Close()
-	// 200MB 上限：发行包 ~20MB，超限视为异常直接失败
-	n, err := io.Copy(out, io.LimitReader(resp.Body, 200<<20))
+	// 多读 1 字节用于识别超限，避免 io.LimitReader 静默截断后仍被当成完整文件。
+	n, err := io.Copy(out, io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return err
 	}
-	if n < 1<<20 {
+	if n > maxBytes {
+		return fmt.Errorf("下载内容超过上限（%d 字节）", maxBytes)
+	}
+	if n < minBytes {
 		return fmt.Errorf("下载内容过小（%d 字节），疑似损坏", n)
+	}
+	return nil
+}
+
+// pickChecksumAsset 取同一 Release 的校验清单。旧版 pack-release.sh 使用
+// SHA256SUMS.txt，后续构建脚本也保持该名字，兼容少量历史命名。
+func pickChecksumAsset(info Info) (releaseAsset, error) {
+	for _, want := range []string{"SHA256SUMS.txt", "SHA256SUMS", "checksums.sha256", "checksums.txt"} {
+		for _, a := range info.assets {
+			if strings.EqualFold(a.Name, want) && a.BrowserDownloadURL != "" {
+				return a, nil
+			}
+		}
+	}
+	return releaseAsset{}, fmt.Errorf("发行版 %s 缺少 SHA256 校验文件，已取消更新", info.Latest)
+}
+
+func verifyArchiveChecksum(info Info, asset updateAsset, archivePath, tmpDir string) error {
+	checksumAsset, err := pickChecksumAsset(info)
+	if err != nil {
+		return err
+	}
+	checksumPath := filepath.Join(tmpDir, "SHA256SUMS.txt")
+	if err := downloadFileWithBounds(checksumAsset.BrowserDownloadURL, checksumPath, 1<<20, 1); err != nil {
+		return fmt.Errorf("下载 SHA256 校验文件失败：%w", err)
+	}
+	return verifySHA256Manifest(archivePath, checksumPath, asset.Name)
+}
+
+// verifySHA256Manifest 只接受标准 sha256sum 格式：64 位十六进制摘要 + 文件名。
+// 文件名支持文本模式与二进制模式（*file），并兼容 ./file 前缀。
+func verifySHA256Manifest(archivePath, manifestPath, assetName string) error {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return fmt.Errorf("读取 SHA256 校验文件失败：%w", err)
+	}
+	want := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		name = strings.TrimPrefix(name, "./")
+		if name == assetName {
+			want = strings.ToLower(fields[0])
+			break
+		}
+	}
+	if want == "" {
+		return fmt.Errorf("SHA256 校验文件里没有 %s", assetName)
+	}
+	if len(want) != sha256.Size*2 {
+		return fmt.Errorf("SHA256 校验文件里 %s 的摘要格式不正确", assetName)
+	}
+	if _, err := hex.DecodeString(want); err != nil {
+		return fmt.Errorf("SHA256 校验文件里 %s 的摘要格式不正确", assetName)
+	}
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != want {
+		return fmt.Errorf("SHA256 校验不匹配：期望 %s，实际 %s", want, got)
+	}
+	return nil
+}
+
+var binaryVersionPattern = regexp.MustCompile(`(?m)^Version:\s*([^\s]+)\s*$`)
+
+func binaryVersionFromOutput(output string) string {
+	match := binaryVersionPattern.FindStringSubmatch(output)
+	if len(match) != 2 {
+		return ""
+	}
+	return match[1]
+}
+
+func normalizeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	return v
+}
+
+// verifyBinaryVersion 在 SHA256 校验通过后执行包内程序的 -version，确认附件
+// 与实际二进制版本一致，防止打包流程误把旧二进制放进新版本压缩包。
+func verifyBinaryVersion(binPath, expected string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "-version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("执行包内程序 -version 失败：%w（输出：%s）", err, strings.TrimSpace(string(out)))
+	}
+	got := binaryVersionFromOutput(string(out))
+	if got == "" {
+		return fmt.Errorf("包内程序 -version 输出里没有版本号（输出：%s）", strings.TrimSpace(string(out)))
+	}
+	if normalizeVersion(got) != normalizeVersion(expected) {
+		return fmt.Errorf("包内程序版本 %s 与发行版 %s 不一致", got, expected)
 	}
 	return nil
 }

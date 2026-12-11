@@ -315,3 +315,20 @@ func itoa(n int) string {
 	}
 	return digits
 }
+
+func TestBindFnOSRegisterFirstAccountIsSuper(t *testing.T) {
+	db := setupUserDB(t)
+	identity := FnOSIdentity{UserID: 42, Username: "nas-first"}
+	result, err := BindFnOSAccount(db, identity, "first", "secret123", "register", testJWTSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := userByUsername(t, db, "first")
+	if user.Role != RoleAdmin || !user.IsSuper {
+		t.Fatalf("首个飞牛注册账号应为超级管理员，实得 role=%s is_super=%v", user.Role, user.IsSuper)
+	}
+	payload, ok := result["user"].(map[string]interface{})
+	if !ok || payload["is_super"] != true {
+		t.Fatalf("飞牛登录响应应包含 is_super=true，实得 %#v", result["user"])
+	}
+}

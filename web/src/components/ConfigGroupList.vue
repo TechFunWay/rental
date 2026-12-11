@@ -280,7 +280,7 @@ const itemOrder: Record<string, string[]> = {
   billing: [
     // 表种开关排最前：先决定这个台账要不要这块表，后面的单价才有意义
     //（2026-10-30 粉丝反馈「用不到的功能能不能关掉」）。
-    'rental_elec_enabled', 'rental_gas_enabled',
+    'rental_water_enabled', 'rental_elec_enabled', 'rental_gas_enabled',
     'rental_water_mode', 'rental_water_price', 'rental_water_monthly_fee', 'rental_elec_price',
     'rental_elec_peak_price', 'rental_elec_valley_price',
     'rental_gas_price', 'rental_pay_cycle', 'rental_pay_day', 'rental_remind_days',

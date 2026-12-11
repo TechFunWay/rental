@@ -1,9 +1,10 @@
 // 本地上传备份：把用户从本机选中的 .db 备份文件存进备份目录，之后走与服务器
 // 上的备份完全相同的「恢复」流程（框架 backup 的恢复接口 + 恢复前快照）。
 //
-// 为什么要做这个：备份原本只能「服务器里恢复」，用户把备份下载到本机后，换机 /
-// 异地容灾就传不回来——等于恢复只做了一半（家族规范见 .agents/skills/
-// backup-restore/SKILL.md，参考实现 contract）。
+// 为什么要做这个：备份原本只能「服务器里恢复」，用户把数据库备份下载到本机
+// 后需要能传回来（家族规范见 .agents/skills/backup-restore/SKILL.md）。注意这是
+// 旧版「仅数据库」入口，只恢复 rental.db，不恢复附件、合同或整机配置；换机迁移
+// 必须使用全盘备份恢复，不能把本入口当作整机迁移方案。
 //
 // 为什么放在实例层：框架包 server/backup 必须与 smallgo 基线保持一致
 // （scripts/check-sync.sh 会 diff），不能在那里加路由。这里经业务 App 的
@@ -23,12 +24,12 @@
 //  2. 只收 .db 后缀——第一道粗筛，能绕过，只为挡掉明显的误选；
 //  3. SQLite 文件头 "SQLite format 3\x00"——挡掉改了名的垃圾文件；
 //  4. PRAGMA integrity_check——挡掉截断/损坏的库（上传中断最常见的形态）；
-//  5. 必须含 users 表——挡掉任意别的 SQLite 库。本应用的库必有 users 表，
-//     别的库恢复进来只会得到一个空壳应用。
+//  5. 必须含 users 与最早版本的核心业务表——挡掉任意别的 SQLite 库；
+//  6. upgrade_records 中不得出现高于当前程序的版本——防止旧程序降级写坏新 schema。
 //
-// 租房管理的恢复走框架的文件级替换（换主库文件后进程退出等守护重启），恢复接口
-// 本身不校验文件内容——所以上传时这条链是上传文件进入「可恢复集合」之前的
-// **唯一**闸门，不能省。
+// 租房管理的旧 .db 恢复走框架的文件级替换（换主库文件后进程退出等守护重启）。
+// 上传与恢复共用同一套只读校验，文件进入「可恢复集合」前和真正换库前各校验
+// 一次，避免损坏库、缺核心表或未来版本被写进主库。
 //
 // 原文件名只进审计日志、绝不参与拼路径：multipart 的 filename 完全由客户端
 // 控制，拿它落盘就是路径穿越面。正式名一律由服务端生成。
@@ -42,23 +43,91 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 
 	"smallgo/server/audit"
 	"smallgo/server/backup"
 	"smallgo/server/config"
 	"smallgo/server/logger"
+	"smallgo/server/maintenance"
 	"smallgo/server/response"
+	"smallgo/server/version"
 )
 
 // maxUploadBackupBytes 单个上传备份的大小上限（256MB）。正常备份远小于此，
 // 上限只作兜底防御：把接口当网盘用，或一个异常巨大的文件把磁盘塞满。
 const maxUploadBackupBytes = 256 << 20
+
+// legacyBackupCoreTables 是旧 .db 入口的最低业务 schema 防线。只要求从最早
+// 版本就存在的表；后来新增的表由重启后的 AutoMigrate 补齐，避免旧备份无法恢复。
+var legacyBackupCoreTables = []string{
+	"users", "system_configs", "rooms", "tenants", "bills", "meter_records",
+}
+
+var (
+	legacyBackupGate      sync.RWMutex
+	legacyBackupWriteGate sync.RWMutex
+)
+
+func init() {
+	backup.RegisterRestoreHooks(backup.RestoreHooks{
+		Before:   beginLegacyBackupRestoreMaintenance,
+		Validate: verifyUploadedBackup,
+	})
+	maintenance.Register(legacyBackupRestoreMaintenanceMiddleware())
+}
+
+// legacyBackupRestoreMaintenanceMiddleware 让旧 .db 恢复在真正关库前等待所有
+// 在途请求结束，并阻止恢复期间的新请求。恢复请求本身放行，由 handler 的
+// Before hook 取得写锁；否则中间件先持读锁，handler 再取写锁会死锁。
+func legacyBackupRestoreMaintenanceMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if strings.HasSuffix(path, "/api/health") || isLegacyBackupRestorePath(path) {
+			c.Next()
+			return
+		}
+		if fullBackupRestoring.Load() {
+			response.Error(c, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "系统正在恢复备份，请稍后重试")
+			return
+		}
+		legacyBackupGate.RLock()
+		defer legacyBackupGate.RUnlock()
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			legacyBackupWriteGate.RLock()
+			defer legacyBackupWriteGate.RUnlock()
+		}
+		c.Next()
+	}
+}
+
+func isLegacyBackupRestorePath(path string) bool {
+	return strings.Contains(path, "/api/backups/") && strings.HasSuffix(path, "/restore")
+}
+
+func beginLegacyBackupRestoreMaintenance() (func(), error) {
+	if !atomic.CompareAndSwapInt32(&fullBackupRestoreRunning, 0, 1) {
+		return nil, fmt.Errorf("上一次备份恢复尚未结束，请稍后再试")
+	}
+	fullBackupRestoring.Store(true)
+	legacyBackupGate.Lock()
+	legacyBackupWriteGate.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			fullBackupRestoring.Store(false)
+			legacyBackupWriteGate.Unlock()
+			legacyBackupGate.Unlock()
+			atomic.StoreInt32(&fullBackupRestoreRunning, 0)
+		})
+	}, nil
+}
 
 // SQLite 主库文件的魔数头，共 16 字节，见 https://www.sqlite.org/fileformat.html
 const sqliteHeader = "SQLite format 3\x00"
@@ -157,75 +226,19 @@ func handleUploadBackup(db *gorm.DB) gin.HandlerFunc {
 		logger.Info("上传备份 %s（原文件名 %s，%d 字节）", name, fileHeader.Filename, fileHeader.Size)
 		audit.Log(db, c, "backup_upload", "backup", 0,
 			fmt.Sprintf("%s（原文件 %s）", name, fileHeader.Filename))
-		response.Success(c, gin.H{"name": name})
+		response.Success(c, gin.H{
+			"name":   name,
+			"scope":  "database_only",
+			"notice": "上传的 .db 仅用于数据库恢复；换机请使用全盘备份恢复",
+		})
 	}
 }
 
 // verifyUploadedBackup 校验上传的候选文件是不是一份可用的本应用备份。
-// 三步缺一不可：SQLite 文件头 → PRAGMA integrity_check → 必须含 users 表。
-// 错误文案直接面向管理员，要能据此判断是「选错文件」还是「文件损坏」。
+// 上传与旧 .db 恢复共用：SQLite 文件头 → PRAGMA integrity_check → users/核心表
+// → upgrade_records 未来版本降级检查。错误文案直接面向管理员。
 func verifyUploadedBackup(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("读取上传文件失败：%v", err)
-	}
-	head := make([]byte, len(sqliteHeader))
-	_, readErr := io.ReadFull(f, head)
-	f.Close()
-	if readErr != nil {
-		// 文件比 16 字节还短：不可能是 SQLite 库。
-		return fmt.Errorf("文件不是有效的数据库备份（文件过小，可能上传中断）")
-	}
-	if string(head) != sqliteHeader {
-		return fmt.Errorf("文件不是有效的数据库备份（不是 SQLite 数据库文件）")
-	}
-
-	probe, err := gorm.Open(sqlite.Open(path), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
-	})
-	if err != nil {
-		return fmt.Errorf("打开上传文件失败，可能不是有效的数据库备份：%v", err)
-	}
-	defer func() {
-		if sqlDB, e := probe.DB(); e == nil {
-			_ = sqlDB.Close()
-		}
-	}()
-	sqlDB, err := probe.DB()
-	if err != nil {
-		return fmt.Errorf("读取上传文件失败：%v", err)
-	}
-
-	// integrity_check：挡掉截断 / 页损坏的库。上传中断、磁盘满写出来的文件
-	// 头仍是合法 SQLite 魔数，只有这一关能认出来。
-	rows, err := sqlDB.Query("PRAGMA integrity_check")
-	if err != nil {
-		return fmt.Errorf("数据库备份校验失败：%v", err)
-	}
-	problems := make([]string, 0, 1)
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			rows.Close()
-			return fmt.Errorf("数据库备份校验失败：%v", err)
-		}
-		problems = append(problems, s)
-	}
-	rows.Close()
-	if len(problems) == 0 || problems[0] != "ok" {
-		return fmt.Errorf("备份文件已损坏，完整性检查未通过：%s", strings.Join(problems, "; "))
-	}
-
-	var n int
-	if err := sqlDB.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'`,
-	).Scan(&n); err != nil {
-		return fmt.Errorf("检查备份表结构失败：%v", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("备份中缺少 users 表，可能不是本应用导出的备份")
-	}
-	return nil
+	return backup.ValidateSQLiteDatabase(path, legacyBackupCoreTables, version.Version)
 }
 
 // uniqueBackupName 生成正式备份名 backup_YYYYMMDD_HHMMSS.db，同秒冲突追加

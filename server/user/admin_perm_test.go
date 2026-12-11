@@ -399,3 +399,26 @@ func anyToUint(v interface{}) uint {
 		return 0
 	}
 }
+
+func TestAuthPayloadsIncludeSuperFlag(t *testing.T) {
+	env := setupPermEnv(t)
+	superAdmin := env.makeUser("payload-super", RoleAdmin, true, nil)
+	ordinaryAdmin := env.makeUser("payload-admin", RoleAdmin, false, []string{AdminPermBackup})
+	for _, tc := range []struct {
+		id   uint
+		want bool
+	}{{superAdmin.ID, true}, {ordinaryAdmin.ID, false}} {
+		checked := CheckAuth(env.db, tc.id, "true")
+		user, ok := checked["user"].(map[string]interface{})
+		if !ok || user["is_super"] != tc.want {
+			t.Fatalf("CheckAuth user=%#v, want is_super=%v", user, tc.want)
+		}
+		current, err := GetCurrentUser(env.db, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current["is_super"] != tc.want {
+			t.Fatalf("GetCurrentUser user=%#v, want is_super=%v", current, tc.want)
+		}
+	}
+}

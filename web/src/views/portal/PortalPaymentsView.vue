@@ -5,8 +5,8 @@
     <div class="grid grid-cols-4 gap-2 lg:gap-4">
       <div v-for="s in stats" :key="s.label" class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-[11px] lg:text-xs text-muted-foreground truncate">{{ s.label }}</div>
-        <!-- 同账单页：统计值是关键数据，不能靠 truncate 截断；用紧凑写法 + 小字号。 -->
-        <div class="mt-1 text-[13px] lg:text-2xl font-bold tabular-nums whitespace-nowrap" :class="s.cls">{{ s.value }}</div>
+        <!-- 金额按业务配置的小数位完整显示，不截断；窄屏允许换行避免横向溢出。 -->
+        <div class="mt-1 text-[13px] lg:text-2xl font-bold tabular-nums leading-tight break-words" :class="s.cls">{{ s.value }}</div>
       </div>
     </div>
 
@@ -21,24 +21,34 @@
       <template v-else>
         <!-- 桌面表格 -->
         <div class="surface rounded-2xl overflow-hidden hidden md:block">
+          <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+            <span class="text-xs text-muted-foreground">共 {{ total }} 条</span>
+            <TableColumnSettings
+              class="hidden md:inline-flex"
+              :columns="portalPaymentColumns"
+              :visible="isVisible"
+              :toggle="toggleColumn"
+              :reset="resetColumns"
+            />
+          </div>
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
               <thead class="bg-muted/50">
                 <tr class="text-left text-xs text-muted-foreground">
-                  <th class="py-3 px-4 font-semibold">缴费时间</th>
-                  <th class="py-3 px-4 font-semibold text-right">金额（元）</th>
-                  <th class="py-3 px-4 font-semibold">对应账单</th>
-                  <th class="py-3 px-4 font-semibold">备注</th>
+                  <th v-if="isVisible('paid_at')" class="py-3 px-4 font-semibold">缴费时间</th>
+                  <th v-if="isVisible('amount')" class="py-3 px-4 font-semibold text-right">金额（元）</th>
+                  <th v-if="isVisible('bill')" class="py-3 px-4 font-semibold">对应账单</th>
+                  <th v-if="isVisible('note')" class="py-3 px-4 font-semibold">备注</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr v-for="p in payments" :key="p.id" class="hover:bg-muted/40 transition-colors">
-                  <td class="py-3 px-4 text-foreground tabular-nums">{{ fmtTime(p.paid_at) }}</td>
-                  <td class="py-3 px-4 text-right tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">{{ fmtMoney(p.amount) }}</td>
-                  <td class="py-3 px-4 text-muted-foreground tabular-nums">
+                  <td v-if="isVisible('paid_at')" class="py-3 px-4 text-foreground tabular-nums">{{ fmtTime(p.paid_at) }}</td>
+                  <td v-if="isVisible('amount')" class="py-3 px-4 text-right tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">{{ formatMoney(p.amount) }}</td>
+                  <td v-if="isVisible('bill')" class="py-3 px-4 text-muted-foreground tabular-nums">
                     {{ billPeriodOf(p.bill_id) }}
                   </td>
-                  <td class="py-3 px-4 text-muted-foreground text-xs max-w-[240px] truncate">{{ p.note || '—' }}</td>
+                  <td v-if="isVisible('note')" class="py-3 px-4 text-muted-foreground text-xs max-w-[240px] truncate">{{ p.note || '—' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -55,7 +65,7 @@
             <div class="flex items-center justify-between gap-3">
               <span class="text-xs text-muted-foreground tabular-nums truncate">{{ fmtTime(p.paid_at) }}</span>
               <span class="text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
-                {{ fmtMoney(p.amount) }} 元
+                {{ formatMoney(p.amount) }} 元
               </span>
             </div>
             <div class="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
@@ -65,7 +75,7 @@
           </div>
         </div>
 
-        <Pagination :page="page" :page-size="pageSize" :total="total" @update:page="changePage" />
+        <Pagination :page="page" :page-size="pageSize" :total="total" @change="changePage" />
       </template>
     </template>
   </div>
@@ -75,8 +85,11 @@
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Pagination from '../../components/Pagination.vue'
+import TableColumnSettings from '../../components/TableColumnSettings.vue'
 import { getPortalPayments, getPortalBills, type PortalPayment } from '../../api/tenant'
 import { serverErrorMessage } from '../../utils/apiError'
+import { useResizableColumns } from '../../composables/useResizableColumns'
+import { formatMoney } from '../../utils/meterDisplay'
 
 const loading = ref(true)
 const loadError = ref('')
@@ -84,6 +97,14 @@ const payments = ref<PortalPayment[]>([])
 const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
+
+const portalPaymentColumns = [
+  { key: 'paid_at', label: '缴费时间', defaultWidth: 170, minWidth: 150 },
+  { key: 'amount', label: '金额（元）', defaultWidth: 120, minWidth: 100 },
+  { key: 'bill', label: '对应账单', defaultWidth: 120, minWidth: 100 },
+  { key: 'note', label: '备注', defaultWidth: 220, minWidth: 140 },
+]
+const { isVisible, toggleColumn, resetColumns } = useResizableColumns('portal-payments', portalPaymentColumns)
 
 // 账期映射：缴费流水只带 bill_id，展示时要给出「哪个月」。
 // 用「我的账单」列表补一遍映射（租户可见账单不会很多，一次拉全量后本地查表），
@@ -95,7 +116,7 @@ const stats = computed(() => {
   const latest = payments.value[0]
   return [
     { label: '流水笔数', value: String(total.value), cls: 'text-foreground' },
-    { label: '本页合计', value: fmtMoneyCompact(sum), cls: 'text-emerald-600 dark:text-emerald-400' },
+    { label: '本页合计', value: formatMoney(sum), cls: 'text-emerald-600 dark:text-emerald-400' },
     // 日期在 375px 的四列卡里只放得下「月-日」，年份在缴费记录明细里可见。
     { label: '最近缴款', value: latest ? fmtDate(latest.paid_at).slice(5) : '—', cls: 'text-foreground' },
     { label: '涉及账单', value: String(Object.keys(periodByBill.value).length), cls: 'text-foreground' },
@@ -147,22 +168,6 @@ function changePage(p: number) {
 
 function billPeriodOf(billId: number): string {
   return periodByBill.value[billId] || `#${billId}`
-}
-
-/** 明细里的金额：完整两位小数（统计卡另用下面的紧凑写法）。 */
-function fmtMoney(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-/**
- * 统计卡里的金额：整数不带小数（1000 → 「1,000」）。理由同账单页——四列卡
- * 文本宽只有 ~57px，带两位小数会溢出；明细流水里仍是完整两位小数。
- */
-function fmtMoneyCompact(v: number): string {
-  const n = Number(v || 0)
-  return Number.isInteger(n)
-    ? n.toLocaleString('zh-CN')
-    : n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function fmtDate(raw: string): string {

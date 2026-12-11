@@ -270,7 +270,7 @@ const greeting = computed(() => {
   return '晚上好'
 })
 
-// 全应用数字统一保留两位小数，统计卡金额直接用 fmtMoney（fixed 2 位）
+// 统计卡金额统一走 fmtMoney，小数位由业务配置 amount_decimals 控制。
 const statCards = computed(() => [
   {
     label: '房源总数',

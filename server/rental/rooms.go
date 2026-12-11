@@ -36,17 +36,17 @@ type roomView struct {
 // ExcludedFees 是该房生效的"不参与计费项目"（租户勾选），前端据此在
 // 开票/编辑界面禁用对应项目并按 0 预估费用。
 type billingView struct {
-	WaterMode       string   `json:"water_mode"`        // meter 按吨 / monthly 包月
-	WaterAmount     float64  `json:"water_amount"`      // 当前生效方式下的金额：按吨=元/吨；包月=元/月
-	WaterMeterPrice float64  `json:"water_meter_price"` // 按吨口径的金额（租户 → 全局默认）
-	WaterMonthlyFee float64  `json:"water_monthly_fee"` // 包月口径的金额（租户 → 全局默认）
-	PayCycle        string   `json:"pay_cycle"`         // monthly 月付 / quarterly 季付
+	WaterMode       string  `json:"water_mode"`        // meter 按吨 / monthly 包月
+	WaterAmount     float64 `json:"water_amount"`      // 当前生效方式下的金额：按吨=元/吨；包月=元/月
+	WaterMeterPrice float64 `json:"water_meter_price"` // 按吨口径的金额（租户 → 全局默认）
+	WaterMonthlyFee float64 `json:"water_monthly_fee"` // 包月口径的金额（租户 → 全局默认）
+	PayCycle        string  `json:"pay_cycle"`         // monthly 月付 / quarterly 季付
 	// CycleBilling 整单按缴费周期出账（2026-12-01 粉丝反馈）：该房是否每个
 	// 缴费周期只出一张单（季付房每 3 个月一张，水电也按周期抄）。
-	CycleBilling    bool     `json:"cycle_billing"`
-	PayDay          int      `json:"pay_day"`           // 1-28；0=不提醒
-	RemindDays      int      `json:"remind_days"`       // 0-30
-	ExcludedFees    []string `json:"excluded_fees"`     // 不参与计费的项目 key（空=全部参与）
+	CycleBilling bool     `json:"cycle_billing"`
+	PayDay       int      `json:"pay_day"`       // 1-28；0=不提醒
+	RemindDays   int      `json:"remind_days"`   // 0-30
+	ExcludedFees []string `json:"excluded_fees"` // 不参与计费的项目 key（空=全部参与）
 }
 
 // maxRoomAddressRunes / maxRoomAreaSize 是定位地址与建筑面积的校验上限（2026-10-20
@@ -55,30 +55,34 @@ type billingView struct {
 const (
 	maxRoomAddressRunes = 200
 	maxRoomAreaSize     = 100000.0
+	roomHouseTypeEstate = "estate"
+	roomHouseTypeRural  = "rural"
 )
 
 type roomRequest struct {
-	Community            string   `json:"community"` // 小区（单小区可留空）
-	RoomNo               string   `json:"room_no" binding:"required"`
-	Building             string   `json:"building"`
-	Unit                 string   `json:"unit"`
-	Floor                string   `json:"floor"`
-	DefaultRent          float64  `json:"default_rent"`
-	DefaultSanitationFee float64  `json:"default_sanitation_fee"`
-	DefaultManagementFee float64  `json:"default_management_fee"`
-	ElecPrice            float64  `json:"elec_price"`
-	GasPrice             float64  `json:"gas_price"`
+	Community            string  `json:"community"` // 小区（单小区可留空）
+	RoomNo               string  `json:"room_no" binding:"required"`
+	Building             string  `json:"building"`
+	Unit                 string  `json:"unit"`
+	Floor                string  `json:"floor"`
+	HouseType            string  `json:"house_type"`
+	HouseStyle           string  `json:"house_style"` // 兼容旧客户端
+	DefaultRent          float64 `json:"default_rent"`
+	DefaultSanitationFee float64 `json:"default_sanitation_fee"`
+	DefaultManagementFee float64 `json:"default_management_fee"`
+	ElecPrice            float64 `json:"elec_price"`
+	GasPrice             float64 `json:"gas_price"`
 	// 峰谷分时电价（分表双寄存器）：ElecTou 开启后抄表按峰/谷两路录，各自计价。
 	// 峰/谷单价 0 = 跟随台账/系统默认；底数仅首次 TOU 开账前衔接用。
-	ElecTou            bool    `json:"elec_tou"`
-	ElecPeakPrice      float64 `json:"elec_peak_price"`
-	ElecValleyPrice    float64 `json:"elec_valley_price"`
-	InitialWater         float64  `json:"initial_water"`
-	InitialElec          float64  `json:"initial_elec"`
-	InitialGas           float64  `json:"initial_gas"`
-	InitialElecPeak      float64  `json:"initial_elec_peak"`
-	InitialElecValley    float64  `json:"initial_elec_valley"`
-	Tags                 []string `json:"tags"`
+	ElecTou           bool     `json:"elec_tou"`
+	ElecPeakPrice     float64  `json:"elec_peak_price"`
+	ElecValleyPrice   float64  `json:"elec_valley_price"`
+	InitialWater      float64  `json:"initial_water"`
+	InitialElec       float64  `json:"initial_elec"`
+	InitialGas        float64  `json:"initial_gas"`
+	InitialElecPeak   float64  `json:"initial_elec_peak"`
+	InitialElecValley float64  `json:"initial_elec_valley"`
+	Tags              []string `json:"tags"`
 	// 定位地址与建筑面积（2026-10-20 房东需求）：都是选填，校验见 validateRoomRequest
 	// （地址 ≤200 字；面积 0=未填，上限 100000 ㎡，挡掉单位填错这类明显脏数据）。
 	Address  string  `json:"address"`
@@ -90,6 +94,29 @@ type roomRequest struct {
 	// 介绍费（见 referral.go）：由 normalizeReferral 按平台策略归一化后落库
 	ReferralMode  string  `json:"referral_mode"`
 	ReferralValue float64 `json:"referral_value"`
+}
+
+// BeforeCreate 保证所有新建路径（API、导入、申请审核自动建房等）默认使用小区形态。
+func (r *Room) BeforeCreate(*gorm.DB) error {
+	if strings.TrimSpace(r.HouseType) == "" {
+		r.HouseType = roomHouseTypeEstate
+	}
+	return nil
+}
+
+// migrateRoomHouseTypes 把旧 house_style 复制到 house_type，再为仍无类型的旧行
+// 按位置信息回填：位置全空视为乡村，其余视为小区；已有 house_type 不覆盖。
+func migrateRoomHouseTypes(db *gorm.DB) error {
+	if err := db.Exec(`UPDATE rooms SET house_type = house_style WHERE (house_type IS NULL OR house_type = '') AND house_style IS NOT NULL AND house_style <> ''`).Error; err != nil {
+		return err
+	}
+	emptyType := "(house_type IS NULL OR house_type = '')"
+	emptyLocation := "(TRIM(COALESCE(building, '')) = '' AND TRIM(COALESCE(unit, '')) = '' AND TRIM(COALESCE(floor, '')) = '')"
+	if err := db.Model(&Room{}).Where(emptyType+" AND "+emptyLocation).
+		Update("house_type", roomHouseTypeRural).Error; err != nil {
+		return err
+	}
+	return db.Model(&Room{}).Where(emptyType).Update("house_type", roomHouseTypeEstate).Error
 }
 
 func setupRoomRoutes(api *gin.RouterGroup, db *gorm.DB) {
@@ -109,47 +136,55 @@ func currentUserID(c *gin.Context) uint {
 	return c.GetUint("userID")
 }
 
+func roomListQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
+	// v0.6.0：只列本次请求可见台账内的房源。
+	query, empty := scopeRoomQuery(db.Model(&Room{}), c)
+	if empty {
+		return query, true
+	}
+	query = applyRoomDimensionFilters(db, c, query, "")
+	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
+		like := "%" + keyword + "%"
+		// 关键字同时匹配位置信息（房号/小区/楼栋/单元）、标签与该房在租租户姓名。
+		// 子查询里的 tenants 也必须限定同一批台账：否则房号能命中别的台账
+		// 的在租租户名，从而把本台账的房「漏」出去（列表口径不一致）。
+		query = query.Where(
+			"(room_no LIKE ? OR community LIKE ? OR building LIKE ? OR unit LIKE ? OR tags LIKE ? OR id IN (SELECT room_id FROM tenants WHERE active = ? AND name LIKE ? AND org_id IN ?))",
+			like, like, like, like, like, true, like, visibleLedgerIDs(c))
+	}
+	if tag := strings.TrimSpace(c.Query("tag")); tag != "" {
+		// 标签筛选：tags 存的是 JSON 数组，按 "标签" 带引号精确命中，
+		// 避免「精装」命中「精装修」的子串误配
+		query = query.Where("tags LIKE ?", "%\""+tag+"\"%")
+	}
+	houseType := strings.TrimSpace(c.Query("house_type"))
+	if houseType == "" {
+		houseType = strings.TrimSpace(c.Query("house_style"))
+	}
+	if houseType != "" {
+		query = query.Where("house_type = ?", houseType)
+	}
+	if roomID := utils.Atoi(c.Query("room_id"), 0); roomID > 0 {
+		query = query.Where("id = ?", roomID)
+	}
+	if status := c.Query("status"); status == "occupied" || status == "vacant" {
+		op := "IN"
+		if status == "vacant" {
+			op = "NOT IN"
+		}
+		query = query.Where("id "+op+" (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
+			true, visibleLedgerIDs(c))
+	}
+	return query, false
+}
+
 func handleRoomList(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := utils.NormalizePage(utils.Atoi(c.Query("page"), 1), utils.Atoi(c.Query("pageSize"), 20))
-		keyword := strings.TrimSpace(c.Query("keyword"))
-		status := c.Query("status")
-		community := strings.TrimSpace(c.Query("community"))
-		building := strings.TrimSpace(c.Query("building"))
-
-		// v0.6.0：只列本次请求可见台账内的房源。
-		query, empty := scopeRoomQuery(db.Model(&Room{}), c)
+		query, empty := roomListQuery(db, c)
 		if empty {
 			response.SuccessPage(c, []roomView{}, 0, page, pageSize)
 			return
-		}
-		if keyword != "" {
-			like := "%" + keyword + "%"
-			// 关键字同时匹配位置信息（房号/小区/楼栋/单元）、标签与该房在租租户姓名。
-			// 子查询里的 tenants 也必须限定同一批台账：否则房号能命中别的台账
-			// 的在租租户名，从而把本台账的房「漏」出去（列表口径不一致）。
-			query = query.Where(
-				"room_no LIKE ? OR community LIKE ? OR building LIKE ? OR unit LIKE ? OR tags LIKE ? OR id IN (SELECT room_id FROM tenants WHERE active = ? AND name LIKE ? AND org_id IN ?)",
-				like, like, like, like, like, true, like, visibleLedgerIDs(c))
-		}
-		if tag := strings.TrimSpace(c.Query("tag")); tag != "" {
-			// 标签筛选：tags 存的是 JSON 数组，按 "标签" 带引号精确命中，
-			// 避免「精装」命中「精装修」的子串误配
-			query = query.Where("tags LIKE ?", "%\""+tag+"\"%")
-		}
-		if community != "" {
-			query = query.Where("community = ?", community)
-		}
-		if building != "" {
-			query = query.Where("building = ?", building)
-		}
-		if status == "occupied" || status == "vacant" {
-			op := "IN"
-			if status == "vacant" {
-				op = "NOT IN"
-			}
-			query = query.Where("id "+op+" (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
-				true, visibleLedgerIDs(c))
 		}
 
 		var total int64
@@ -159,25 +194,33 @@ func handleRoomList(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		rooms := make([]Room, 0)
-		if err := query.Order("room_no ASC").
+		order := buildListOrder(map[string]string{
+			"room_no":                "room_no",
+			"community":              "community",
+			"building":               "building",
+			"house_type":             "house_type",
+			"default_rent":           "default_rent",
+			"default_sanitation_fee": "default_sanitation_fee",
+			"default_management_fee": "default_management_fee",
+			"elec_price":             "elec_price",
+			"gas_price":              "gas_price",
+		}, "room_no ASC", "id ASC", c.Query("sort"), c.Query("order"))
+		if err := query.Order(order).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).
 			Find(&rooms).Error; err != nil {
 			response.ErrorInternal(c, "查询房源失败")
 			return
 		}
 
-		items := make([]roomView, 0, len(rooms))
-		for _, r := range rooms {
-			items = append(items, buildRoomView(db, r))
-		}
+		items := buildRoomViews(db, rooms)
 		fillRoomPhotoCounts(db, c, items)
 		response.SuccessPage(c, items, total, page, pageSize)
 	}
 }
 
 // fillRoomPhotoCounts 一次分组查询补上本页每间房的照片张数。
-// 放在列表层而不是 buildRoomView 里：后者是逐房间调用（还要查租户/账单/计费），
-// 再按房间 count 一次就是典型的 N+1；列表页只需要「有没有照片」这个提示。
+// 放在列表层单独做一次 GROUP BY：批量房源视图负责租户/账单/计费，照片计数
+// 独立聚合，避免把可选的照片统计塞进每个房间的构建流程。
 func fillRoomPhotoCounts(db *gorm.DB, c *gin.Context, items []roomView) {
 	if len(items) == 0 {
 		return
@@ -204,35 +247,7 @@ func fillRoomPhotoCounts(db *gorm.DB, c *gin.Context, items []roomView) {
 }
 
 func buildRoomView(db *gorm.DB, r Room) roomView {
-	view := roomView{Room: r, CurrentTenants: []tenantBrief{}}
-	// 当前在租租户限定在同台账：跨台账的孤儿租户不能出现在本台账房源的详情里。
-	tq := db.Model(&Tenant{}).Where("room_id = ? AND active = ?", r.ID, true)
-	if ledgerColumnReady(db, "tenants") {
-		tq = tq.Where("org_id = ?", r.LedgerID)
-	}
-	tq.Order("id ASC").Limit(50).Find(&view.CurrentTenants)
-	// 生效计费设置：在租租户 → 全局默认（前端房源列表、抄表预览与账单编辑共用）。
-	// 两个方式各自的金额都给出来，前端切计费方式时按配置金额预填。
-	cfg := effectiveRoomBilling(db, &r)
-	view.Billing = billingView{
-		WaterMode:       cfg.WaterMode,
-		WaterAmount:     cfg.WaterAmount,
-		WaterMeterPrice: waterAmountForMode(db, &r, waterModeMeter),
-		WaterMonthlyFee: waterAmountForMode(db, &r, waterModeMonthly),
-		PayCycle:        cfg.PayCycle,
-		CycleBilling:    cfg.CycleBilling,
-		PayDay:          cfg.PayDay,
-		RemindDays:      cfg.RemindDays,
-		ExcludedFees:    effectiveRoomExcludedFees(db, &r),
-	}
-	var bills int64
-	db.Model(&Bill{}).Where("room_id = ?", r.ID).Count(&bills)
-	view.HasBills = bills > 0
-	if view.HasBills {
-		db.Model(&Bill{}).Where("room_id = ?", r.ID).
-			Order("period DESC").Limit(1).Pluck("period", &view.LastBillPeriod)
-	}
-	return view
+	return buildRoomViews(db, []Room{r})[0]
 }
 
 func handleRoomCreate(db *gorm.DB) gin.HandlerFunc {
@@ -316,6 +331,12 @@ func handleRoomUpdate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "房号不能为空")
 			return
 		}
+		if strings.TrimSpace(req.HouseType) == "" && strings.TrimSpace(req.HouseStyle) == "" {
+			req.HouseType = room.HouseType
+			if strings.TrimSpace(req.HouseType) == "" {
+				req.HouseType = room.HouseStyle
+			}
+		}
 		if msg := validateRoomRequest(&req); msg != "" {
 			response.ErrorBadRequest(c, msg)
 			return
@@ -354,55 +375,73 @@ func handleRoomDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, room.LedgerID, ModuleRooms, PermFull) {
 			return
 		}
-		var bills int64
-		// 账单按 room_id 统计：room_id 全局唯一，跨台账孤儿行不可能挂到
-		// 本房源的 id 上，因此不需要再按台账收窄（写权限已在上面按房源
-		// 所属台账判过）。
-		db.Model(&Bill{}).Where("room_id = ?", room.ID).Count(&bills)
-		if bills > 0 {
-			response.ErrorBadRequest(c, "该房源存在账单记录，不能删除；如需清理请先删除相关账单")
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current Room
+			if err := tx.First(&current, room.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != room.LedgerID {
+				return errDeleteTargetChanged
+			}
+			var bills int64
+			// 账单按 room_id 统计：room_id 全局唯一，跨台账孤儿行不可能挂到
+			// 本房源的 id 上，因此不需要再按台账收窄。
+			if err := tx.Model(&Bill{}).Where("room_id = ?", current.ID).Count(&bills).Error; err != nil {
+				return err
+			}
+			if bills > 0 {
+				return &tenantDeleteProtectionError{message: "该房源存在账单记录，不能删除；如需清理请先删除相关账单"}
+			}
+			var activeTenants int64
+			tq := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true)
+			if ledgerColumnReady(tx, "tenants") {
+				tq = tq.Where("org_id = ?", current.LedgerID)
+			}
+			if err := tq.Count(&activeTenants).Error; err != nil {
+				return err
+			}
+			if activeTenants > 0 {
+				return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租"}
+			}
+
+			// 历史租户的合同、资料附件与申请照片随档案一起清理；押金凭证或结算单
+			// 存在时整笔删除被保护，避免把财务证据一起级联删掉。
+			hq := tx.Model(&Tenant{}).Where("room_id = ?", current.ID)
+			if ledgerColumnReady(tx, "tenants") {
+				hq = hq.Where("org_id = ?", current.LedgerID)
+			}
+			var histTenants []Tenant
+			if err := hq.Find(&histTenants).Error; err != nil {
+				return err
+			}
+			for i := range histTenants {
+				if err := deleteTenantDependenciesTx(tx, &histTenants[i]); err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("room_id = ? AND org_id = ?", current.ID, current.LedgerID).Delete(&Tenant{}).Error; err != nil {
+				return err
+			}
+			if err := deleteRoomMeterPhotos(tx, current.ID, current.LedgerID); err != nil {
+				return err
+			}
+			if err := deleteRoomPhotos(tx, current.ID, current.LedgerID); err != nil {
+				return err
+			}
+			result := tx.Delete(&current)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errDeleteTargetChanged
+			}
+			return nil
+		})
+		if err != nil {
+			handleDeleteTransactionError(c, "房源不存在", "删除房源失败", err)
 			return
 		}
-		var tenants int64
-		tq := db.Model(&Tenant{}).Where("room_id = ? AND active = ?", room.ID, true)
-		if ledgerColumnReady(db, "tenants") {
-			tq = tq.Where("org_id = ?", room.LedgerID)
-		}
-		tq.Count(&tenants)
-		if tenants > 0 {
-			response.ErrorBadRequest(c, "该房源仍有在租租户，请先办理退租")
-			return
-		}
-		if err := db.Delete(room).Error; err != nil {
-			response.ErrorInternal(c, "删除房源失败")
-			return
-		}
-		// 房源删除时顺带清理其抄表照片：照片按「房间 + 账期」归属，房间没了就
-		// 再也看不到、也删不掉，只留在盘上就是孤儿文件。
-		deleteRoomMeterPhotos(db, room.ID, room.LedgerID)
-		// 房源照片同理（按房间归属）。
-		deleteRoomPhotos(db, room.ID, room.LedgerID)
-		// 房源删除时顺带清理其历史租户登记（账单不存在才会走到这里）；
-		// 同样限定为本房源的所属台账。
-		del := db.Where("room_id = ?", room.ID)
-		if ledgerColumnReady(db, "tenants") {
-			del = del.Where("org_id = ?", room.LedgerID)
-		}
-		// 历史租户的合同与资料附件也要跟着走：房源删除只允许在没有账单、
-		// 没有在租租户时发生，剩下的都是已退租的历史租户，其合同/身份证照片
-		// 若只删租户行就会变成孤儿文件（界面上再也看不到、也删不掉）。
-		var histTenantIDs []uint
-		hq := db.Model(&Tenant{}).Where("room_id = ?", room.ID)
-		if ledgerColumnReady(db, "tenants") {
-			hq = hq.Where("org_id = ?", room.LedgerID)
-		}
-		hq.Pluck("id", &histTenantIDs)
-		for _, tid := range histTenantIDs {
-			deleteTenantContracts(db, tid, room.LedgerID)
-			deleteTenantAttachments(db, tid, room.LedgerID)
-			deleteTenantMembers(db, tid, room.LedgerID)
-		}
-		del.Delete(&Tenant{})
+		flushFileCleanupOutbox(db)
 		response.Success(c, nil)
 	}
 }
@@ -411,6 +450,16 @@ func handleRoomDelete(db *gorm.DB) gin.HandlerFunc {
 // 水费计费方式与缴费周期自 v0.2.3 起在租户上设置（见 tenants.go），
 // 房源只校验默认租金/费用与抄表底数不能为负。
 func validateRoomRequest(req *roomRequest) string {
+	req.HouseType = strings.TrimSpace(req.HouseType)
+	if req.HouseType == "" {
+		req.HouseType = strings.TrimSpace(req.HouseStyle)
+	}
+	if req.HouseType == "" {
+		req.HouseType = roomHouseTypeEstate
+	}
+	if req.HouseType != roomHouseTypeEstate && req.HouseType != roomHouseTypeRural {
+		return "房源类型必须为 estate 或 rural"
+	}
 	if req.DefaultRent < 0 || req.DefaultSanitationFee < 0 || req.DefaultManagementFee < 0 {
 		return "默认租金与费用不能为负数"
 	}
@@ -449,6 +498,7 @@ func applyRoomRequest(room *Room, req *roomRequest) {
 	// 所以这里直接落库；未归一化时 req 里是原值，由调用方保证。
 	room.ReferralMode = req.ReferralMode
 	room.ReferralValue = req.ReferralValue
+	room.HouseType = req.HouseType
 	room.Building = req.Building
 	room.Unit = req.Unit
 	room.Floor = req.Floor

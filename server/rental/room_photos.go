@@ -221,7 +221,7 @@ func handleRoomPhotoFile(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// handleRoomPhotoDelete 删除一张房源照片：先删库再删盘（与附件同口径）。
+// handleRoomPhotoDelete 删除一张房源照片：库行与文件清理待办同事务提交，提交后删盘。
 func handleRoomPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		item, ok := findUserRoomPhoto(db, c)
@@ -231,13 +231,23 @@ func handleRoomPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, item.LedgerID, ModuleRooms, PermEdit) {
 			return
 		}
-		if err := db.Delete(&RoomPhoto{}, item.ID).Error; err != nil {
-			response.ErrorInternal(c, "删除照片失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current RoomPhoto
+			if err := tx.First(&current, item.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != item.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, current.LedgerID, []string{current.FilePath})); err != nil {
+				return err
+			}
+			return tx.Delete(&RoomPhoto{}, current.ID).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "照片不存在", "删除照片失败", err)
 			return
 		}
-		if abs, ok := attachmentResolve(item.LedgerID, item.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": item.ID})
 	}
 }
@@ -261,14 +271,18 @@ func findUserRoomPhoto(db *gorm.DB, c *gin.Context) (*RoomPhoto, bool) {
 	return &item, true
 }
 
-// deleteRoomPhotos 删房源时一并清理其照片（库 + 盘），只清本台账的行。
-func deleteRoomPhotos(db *gorm.DB, roomID uint, ledgerID uint) {
+// deleteRoomPhotos 删房源时一并清理其照片行与文件待办，只清本台账的行。
+func deleteRoomPhotos(db *gorm.DB, roomID uint, ledgerID uint) error {
 	var items []RoomPhoto
-	db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Find(&items)
-	for _, it := range items {
-		if abs, ok := attachmentResolve(it.LedgerID, it.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+	if err := db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Find(&items).Error; err != nil {
+		return err
 	}
-	db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&RoomPhoto{})
+	paths := make([]string, 0, len(items))
+	for _, it := range items {
+		paths = append(paths, it.FilePath)
+	}
+	if err := enqueueFileCleanups(db, fileCleanupJobs(fileCleanupAttachment, ledgerID, paths)); err != nil {
+		return err
+	}
+	return db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&RoomPhoto{}).Error
 }

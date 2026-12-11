@@ -13,6 +13,7 @@
 package rental
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -23,7 +24,9 @@ import (
 
 	"smallgo/server/config"
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/response"
+	"smallgo/server/scheduler"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -82,8 +85,42 @@ type TenantAttachment struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+const (
+	fileCleanupAttachment = "attachment"
+	fileCleanupContract   = "contract"
+	fileCleanupBatchSize  = 100
+)
+
+// FileCleanupOutbox 是文件删除的持久化待办。业务行与待办必须在同一个立即事务里
+// 提交；事务成功后再删盘。删盘失败只更新重试时间，不回滚已经提交的业务删除。
+type FileCleanupOutbox struct {
+	ID            uint      `gorm:"primarykey" json:"-"`
+	Kind          string    `gorm:"index;not null;size:20" json:"-"`
+	LedgerID      uint      `gorm:"index;not null;default:0" json:"-"`
+	RelativePath  string    `gorm:"type:text;not null" json:"-"`
+	Attempts      int       `gorm:"not null;default:0" json:"-"`
+	NextAttemptAt time.Time `gorm:"index;not null" json:"-"`
+	LastError     string    `gorm:"type:text" json:"-"`
+	CreatedAt     time.Time `gorm:"index;not null" json:"-"`
+	UpdatedAt     time.Time `json:"-"`
+}
+
+func (FileCleanupOutbox) TableName() string { return "file_cleanup_outbox" }
+
 func init() {
-	database.RegisterModels(&TenantAttachment{})
+	database.RegisterModels(&TenantAttachment{}, &FileCleanupOutbox{})
+
+	// 进程重启后继续清理上次未完成的文件；每日兜底避免临时故障永久留盘。
+	scheduler.Register(scheduler.Job{
+		Name:       "rental-file-cleanup",
+		Daily:      "03:15",
+		RunAtStart: true,
+		Run: func() {
+			if appDB != nil {
+				flushFileCleanupOutbox(appDB)
+			}
+		},
+	})
 }
 
 // attachmentsDirOverride 供测试注入临时目录；为空时按部署配置解析。
@@ -173,6 +210,223 @@ func withinAttachmentsRoot(abs string) bool {
 		return false
 	}
 	return full == root || strings.HasPrefix(full, root+string(os.PathSeparator))
+}
+
+var errDeleteTargetChanged = errors.New("delete target changed")
+
+// handleDeleteTransactionError 统一映射删除事务结果：对象已消失按 404，财务/凭证
+// 保护按 400，其余数据库错误按 500。文件清理发生在提交后，不影响这里的判定。
+func handleDeleteTransactionError(c *gin.Context, notFoundMessage, failureMessage string, err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errDeleteTargetChanged) {
+		response.ErrorNotFound(c, notFoundMessage)
+		return
+	}
+	var protected *tenantDeleteProtectionError
+	if errors.As(err, &protected) && protected.message != "" {
+		response.ErrorBadRequest(c, protected.message)
+		return
+	}
+	logger.Error("rental: %s: %v", failureMessage, err)
+	response.ErrorInternal(c, failureMessage)
+}
+
+// fileCleanupJobs 把同类文件路径转成待办；空路径表示本来就没有文件，直接跳过。
+func fileCleanupJobs(kind string, ledgerID uint, paths []string) []FileCleanupOutbox {
+	jobs := make([]FileCleanupOutbox, 0, len(paths))
+	for _, rel := range paths {
+		if strings.TrimSpace(rel) == "" {
+			continue
+		}
+		jobs = append(jobs, FileCleanupOutbox{Kind: kind, LedgerID: ledgerID, RelativePath: rel})
+	}
+	return jobs
+}
+
+// enqueueFileCleanups 与业务删除共用同一事务。这里不做磁盘 IO，确保数据库回滚时
+// 文件一定未被触碰；重复路径去重，避免级联清理产生无意义的重试行。
+func enqueueFileCleanups(tx *gorm.DB, jobs []FileCleanupOutbox) error {
+	if tx == nil {
+		return errors.New("file cleanup transaction is nil")
+	}
+	if len(jobs) == 0 {
+		return nil
+	}
+	now := time.Now()
+	seen := make(map[string]struct{}, len(jobs))
+	pending := make([]FileCleanupOutbox, 0, len(jobs))
+	for _, job := range jobs {
+		job.RelativePath = strings.TrimSpace(job.RelativePath)
+		if job.RelativePath == "" {
+			continue
+		}
+		switch job.Kind {
+		case fileCleanupAttachment, fileCleanupContract:
+		default:
+			return fmt.Errorf("不支持的文件清理类型 %q", job.Kind)
+		}
+		key := fmt.Sprintf("%s\x00%d\x00%s", job.Kind, job.LedgerID, job.RelativePath)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		if job.CreatedAt.IsZero() {
+			job.CreatedAt = now
+		}
+		if job.NextAttemptAt.IsZero() {
+			job.NextAttemptAt = now
+		}
+		pending = append(pending, job)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	return tx.Create(&pending).Error
+}
+
+// flushFileCleanupOutbox 只在数据库提交后调用；失败保留待办并写日志，绝不让已提交的
+// 业务删除变成 HTTP 失败。
+func flushFileCleanupOutbox(db *gorm.DB) {
+	if db == nil {
+		return
+	}
+	if _, err := processFileCleanupOutbox(db, time.Now()); err != nil {
+		logger.Error("rental: 处理文件清理待办失败: %v", err)
+	}
+}
+
+// processFileCleanupOutbox 处理到期的待办。删盘是幂等的：文件已不存在视为成功；
+// 失败以 1 分钟起步、最高 1 小时的退避保留待办，下次删除或每日调度继续重试。
+func processFileCleanupOutbox(db *gorm.DB, now time.Time) (int, error) {
+	if db == nil {
+		return 0, errors.New("database is nil")
+	}
+	if !tableExists(db, "file_cleanup_outbox") {
+		return 0, nil
+	}
+	cleaned := 0
+	for {
+		var jobs []FileCleanupOutbox
+		if err := db.Where("next_attempt_at <= ?", now).
+			Order("id ASC").Limit(fileCleanupBatchSize).Find(&jobs).Error; err != nil {
+			return cleaned, err
+		}
+		if len(jobs) == 0 {
+			return cleaned, nil
+		}
+		progressed := false
+		for _, job := range jobs {
+			if err := removeCleanupFile(job); err != nil {
+				attempts := job.Attempts + 1
+				delay := time.Duration(attempts) * time.Minute
+				if delay > time.Hour {
+					delay = time.Hour
+				}
+				if err := db.Model(&FileCleanupOutbox{}).
+					Where("id = ? AND attempts = ?", job.ID, job.Attempts).
+					Updates(map[string]interface{}{
+						"attempts":        attempts,
+						"next_attempt_at": now.Add(delay),
+						"last_error":      err.Error(),
+					}).Error; err != nil {
+					return cleaned, err
+				}
+				logger.Warn("rental: 文件清理失败，已保留重试待办 id=%d kind=%s path=%s attempt=%d: %v",
+					job.ID, job.Kind, job.RelativePath, attempts, err)
+				continue
+			}
+			if err := db.Delete(&FileCleanupOutbox{}, job.ID).Error; err != nil {
+				return cleaned, err
+			}
+			cleaned++
+			progressed = true
+		}
+		if !progressed {
+			return cleaned, nil
+		}
+	}
+}
+
+func removeCleanupFile(job FileCleanupOutbox) error {
+	abs, err := cleanupFilePath(job.Kind, job.LedgerID, job.RelativePath)
+	if err != nil {
+		return err
+	}
+	if abs == "" {
+		return nil
+	}
+	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// cleanupFilePath 在删盘前重新校验台账前缀、目录穿越与符号链接。待办可能来自旧库
+// 或损坏数据，不能因为数据库里曾经存过某条路径就无条件的 os.Remove。
+func cleanupFilePath(kind string, ledgerID uint, rel string) (string, error) {
+	var root string
+	switch kind {
+	case fileCleanupAttachment:
+		root = attachmentsDir()
+	case fileCleanupContract:
+		root = contractsDir()
+	default:
+		return "", fmt.Errorf("不支持的文件清理类型 %q", kind)
+	}
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return "", nil
+	}
+	rel = filepath.ToSlash(rel)
+	if strings.Contains(rel, "\\") || strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("文件清理路径必须是相对路径")
+	}
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("文件清理路径包含非法片段")
+		}
+	}
+	prefix := fmt.Sprintf("ledger-%d", ledgerID)
+	switch {
+	case strings.HasPrefix(rel, prefix+"/"):
+		// 本台账的新布局。
+	case otherLedgerPrefix(rel):
+		return "", fmt.Errorf("文件清理路径属于其他台账")
+	case ledgerID == LegacySharedLedgerID:
+		// 0 号公共台账兼容无台账前缀的老布局。
+	default:
+		return "", fmt.Errorf("文件清理路径缺少本台账前缀")
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	abs := filepath.Join(rootAbs, filepath.FromSlash(rel))
+	within, err := filepath.Rel(rootAbs, abs)
+	if err != nil || within == ".." || strings.HasPrefix(within, ".."+string(os.PathSeparator)) || filepath.IsAbs(within) {
+		return "", fmt.Errorf("文件清理路径越出存储根目录")
+	}
+	current := rootAbs
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return abs, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("文件清理路径包含符号链接")
+		}
+		if i == len(parts)-1 && !info.Mode().IsRegular() {
+			return "", fmt.Errorf("文件清理目标不是普通文件")
+		}
+	}
+	return abs, nil
 }
 
 func setupAttachmentRoutes(api *gin.RouterGroup, db *gorm.DB) {
@@ -341,18 +595,26 @@ func handleAttachmentDelete(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !requireLedgerWrite(db, c, item.LedgerID, ModuleTenants, PermEdit) {
+		if !requireLedgerWrite(db, c, item.LedgerID, ModuleTenants, PermFull) {
 			return
 		}
-		if err := db.Delete(&TenantAttachment{}, item.ID).Error; err != nil {
-			response.ErrorInternal(c, "删除附件失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current TenantAttachment
+			if err := tx.First(&current, item.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != item.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, current.LedgerID, []string{current.FilePath})); err != nil {
+				return err
+			}
+			return tx.Delete(&TenantAttachment{}, current.ID).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "附件不存在", "删除附件失败", err)
 			return
 		}
-		// 先删库再删盘：库删成功但盘删失败只会留下孤儿文件（不占用户可见空间），
-		// 反过来则会留下指向空文件的记录，用户点开就报错。
-		if abs, ok := attachmentResolve(item.LedgerID, item.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": item.ID})
 	}
 }
@@ -378,14 +640,19 @@ func findUserAttachment(db *gorm.DB, c *gin.Context) (*TenantAttachment, bool) {
 	return &item, true
 }
 
-// deleteTenantAttachments 删租户时一并清理其附件（与合同同口径）。
-func deleteTenantAttachments(db *gorm.DB, tenantID uint, ledgerID uint) {
+// deleteTenantAttachments 删租户时一并清理其附件（与合同同口径）。文件只入待办，
+// 由外层事务提交后统一删盘。
+func deleteTenantAttachments(db *gorm.DB, tenantID uint, ledgerID uint) error {
 	var items []TenantAttachment
-	db.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Find(&items)
-	for _, it := range items {
-		if abs, ok := attachmentResolve(it.LedgerID, it.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+	if err := db.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Find(&items).Error; err != nil {
+		return err
 	}
-	db.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Delete(&TenantAttachment{})
+	paths := make([]string, 0, len(items))
+	for _, it := range items {
+		paths = append(paths, it.FilePath)
+	}
+	if err := enqueueFileCleanups(db, fileCleanupJobs(fileCleanupAttachment, ledgerID, paths)); err != nil {
+		return err
+	}
+	return db.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Delete(&TenantAttachment{}).Error
 }

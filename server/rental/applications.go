@@ -82,7 +82,7 @@ var applyPhoneRe = regexp.MustCompile(`^[0-9+\- ]{5,20}$`)
 // 为什么不能直接用房东当前页面地址：飞牛统一网关路径（/app/techfunway-rental/）
 // 上，飞牛接入层会在转发到应用**之前**校验 NAS 会话，租客没有 NAS 账号，打开
 // 只会拿到纯文本 "invalid token"（网关 nginx 直出，请求根本到不了应用）。
-// 所以网关域上必须换成应用自己的直连地址（http://<Host>:<端口><前缀>）——
+// 所以网关域上必须换成应用自己的直连地址（http://<Host>:<端口>，不带网关前缀）——
 // 直连监听器只认应用自己的账号，公开的登记页才能被外人打开。
 // 直连端口上房东就在用可访问的地址，直接用当前来源即可。
 //
@@ -95,31 +95,20 @@ func applyLinkBase(c *gin.Context, db *gorm.DB) (base string, viaGateway, config
 	viaGateway = middleware.OnFnOSGateway(c.Request.Context())
 	if v, err := sysconfig.GetConfig(db, applyBaseConfigKey, 0); err == nil {
 		if trimmed := strings.TrimRight(strings.TrimSpace(v), "/"); trimmed != "" {
-			// 只填了域名/端口（没有路径）时补上网关前缀：飞牛模式下应用的路由
-			// 全在 /app/<包名> 下，少了这一段直连地址会 404。
-			if config.C.FnOSApp && urlPathEmpty(trimmed) {
-				trimmed += "/" + strings.Trim(config.C.GatewayPrefix, "/")
-			}
 			return trimmed, viaGateway, true
 		}
 	}
 
-	// 应用在飞牛模式下的所有路由都挂在网关前缀下（直连端口同样如此，
-	// 见 server.newDirectHandler），所以直连地址也要带前缀。
-	prefix := ""
-	if config.C.FnOSApp {
-		prefix = "/" + strings.Trim(config.C.GatewayPrefix, "/")
-	}
 	if viaGateway {
 		port := config.C.Port
 		if port <= 0 {
 			port = 8910
 		}
 		if host := gatewayDirectHost(c); host != "" {
-			return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + prefix, true, false
+			return "http://" + net.JoinHostPort(host, strconv.Itoa(port)), true, false
 		}
 	}
-	return strings.TrimRight(requestOrigin(c)+prefix, "/"), viaGateway, false
+	return strings.TrimRight(requestOrigin(c), "/"), viaGateway, false
 }
 
 // gatewayDirectHost 在网关域上挑一个「应用直连地址」的主机名。

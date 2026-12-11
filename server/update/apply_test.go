@@ -9,10 +9,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -196,6 +199,142 @@ func TestPickUpdateAsset(t *testing.T) {
 			t.Fatal("退回根基址发行包会白屏，必须报错")
 		}
 	})
+}
+
+func TestPickArchiveAssetMacOS(t *testing.T) {
+	info := Info{Latest: "v0.9.31", assets: []releaseAsset{
+		{Name: "techfunway-rental-v0.9.31-darwin-arm64.tar.gz", BrowserDownloadURL: "https://example.com/legacy"},
+		{Name: "techfunway-rental-v0.9.31-macos-arm64.tar.gz", BrowserDownloadURL: "https://example.com/macos"},
+	}}
+	got, err := pickArchiveAsset(info, "darwin", "arm64")
+	if err != nil {
+		t.Fatalf("pickArchiveAsset() err = %v", err)
+	}
+	if got.BrowserDownloadURL != "https://example.com/macos" {
+		t.Fatalf("macOS 应优先选择 macos 产物，got = %+v", got)
+	}
+
+	legacy := Info{Latest: "v0.9.31", assets: info.assets[:1]}
+	got, err = pickArchiveAsset(legacy, "darwin", "arm64")
+	if err != nil || got.BrowserDownloadURL != "https://example.com/legacy" {
+		t.Fatalf("历史 darwin 产物应兼容回退，got = %+v, err = %v", got, err)
+	}
+}
+
+func TestVerifySHA256Manifest(t *testing.T) {
+	assetName := "techfunway-rental-v0.9.31-linux-amd64.tar.gz"
+	content := []byte("release archive")
+	dir := t.TempDir()
+	archive := filepath.Join(dir, assetName)
+	if err := os.WriteFile(archive, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	valid := fmt.Sprintf("%x  %s\n", sum, assetName)
+
+	t.Run("校验通过", func(t *testing.T) {
+		manifest := filepath.Join(dir, "SHA256SUMS.txt")
+		if err := os.WriteFile(manifest, []byte(valid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySHA256Manifest(archive, manifest, assetName); err != nil {
+			t.Fatalf("verifySHA256Manifest() err = %v", err)
+		}
+	})
+
+	t.Run("摘要不匹配", func(t *testing.T) {
+		manifest := filepath.Join(dir, "SHA256SUMS.bad")
+		if err := os.WriteFile(manifest, []byte(fmt.Sprintf("%064x  %s\n", 0, assetName)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySHA256Manifest(archive, manifest, assetName); err == nil || !strings.Contains(err.Error(), "不匹配") {
+			t.Fatalf("err = %v，应当提示摘要不匹配", err)
+		}
+	})
+
+	t.Run("清单缺少当前附件", func(t *testing.T) {
+		manifest := filepath.Join(dir, "SHA256SUMS.missing")
+		if err := os.WriteFile(manifest, []byte(fmt.Sprintf("%x  other.tar.gz\n", sum)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySHA256Manifest(archive, manifest, assetName); err == nil || !strings.Contains(err.Error(), "没有") {
+			t.Fatalf("err = %v，应当提示缺少附件", err)
+		}
+	})
+
+	t.Run("摘要格式非法", func(t *testing.T) {
+		manifest := filepath.Join(dir, "SHA256SUMS.invalid")
+		if err := os.WriteFile(manifest, []byte("not-a-sha256  "+assetName+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifySHA256Manifest(archive, manifest, assetName); err == nil || !strings.Contains(err.Error(), "格式不正确") {
+			t.Fatalf("err = %v，应当提示摘要格式错误", err)
+		}
+	})
+}
+
+func TestVerifyArchiveChecksumDownloadsReleaseManifest(t *testing.T) {
+	assetName := "techfunway-rental-v0.9.31-linux-amd64.tar.gz"
+	content := []byte("release archive")
+	sum := sha256.Sum256(content)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + assetName:
+			_, _ = w.Write(content)
+		case "/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%x  %s\n", sum, assetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	info := Info{Latest: "v0.9.31", assets: []releaseAsset{
+		{Name: assetName, BrowserDownloadURL: server.URL + "/" + assetName},
+		{Name: "SHA256SUMS.txt", BrowserDownloadURL: server.URL + "/SHA256SUMS.txt"},
+	}}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, assetName)
+	if err := os.WriteFile(archive, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyArchiveChecksum(info, updateAsset{Name: assetName, URL: server.URL + "/" + assetName}, archive, dir); err != nil {
+		t.Fatalf("verifyArchiveChecksum() err = %v", err)
+	}
+
+	info.assets = info.assets[:1]
+	if err := verifyArchiveChecksum(info, updateAsset{Name: assetName}, archive, dir); err == nil || !strings.Contains(err.Error(), "缺少 SHA256") {
+		t.Fatalf("缺少校验文件必须失败，err = %v", err)
+	}
+}
+
+func TestVerifyBinaryVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("测试使用 sh 脚本模拟 -version 输出")
+	}
+	cases := []struct {
+		name    string
+		script  string
+		expect  string
+		wantErr bool
+	}{
+		{"版本一致", "#!/bin/sh\nprintf 'Version: 0.9.31\\n'\n", "v0.9.31", false},
+		{"版本不一致", "#!/bin/sh\nprintf 'Version: 0.9.30\\n'\n", "v0.9.31", true},
+		{"没有版本号", "#!/bin/sh\nprintf 'hello\\n'\n", "v0.9.31", true},
+		{"执行失败", "#!/bin/sh\nexit 7\n", "v0.9.31", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rental")
+			if err := os.WriteFile(path, []byte(tc.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := verifyBinaryVersion(path, tc.expect)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("verifyBinaryVersion() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestExtractFPK(t *testing.T) {
@@ -446,6 +585,7 @@ func TestCheckReportsFnOSInstall(t *testing.T) {
 		t.Fatalf("直连形态下 fnos_install 应为 false：%+v", got)
 	}
 }
+
 // 2026-11-01 追加：飞牛安装形态硬关闭一键更新的路由级回归测试。
 // 白屏事故后用户定调：飞牛安装的实例取消自动更新，只保留「有更新」提示，
 // 引导去飞牛应用中心或下载 .fpk 手动安装。后端必须在路由层挡死，

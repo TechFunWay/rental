@@ -16,11 +16,13 @@ package rental
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/utils"
 
@@ -43,6 +45,9 @@ const (
 	feeKeyManagement  = "management"
 	feeKeyUnallocated = "_unallocated" // 升级前历史收款：未按项目分摊
 	feeKeyDeposit     = "deposit"      // 押金：只在租户首张账单上收一次
+	// legacyExtraFeeKey 用于修复历史账单只有 extra_amount、没有 bill_items 的
+	// 数据。首次编辑时补一条可解释的占位明细，避免金额被空 extra_items 清零。
+	legacyExtraFeeKey = "legacy_extra"
 )
 
 // FeeItem 收费项目定义。BuiltIn 项目不可删除（bills 固定列依赖），可改名、
@@ -88,6 +93,14 @@ type FeeItem struct {
 	BuiltIn       bool      `gorm:"default:false" json:"built_in"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// isDepositLikeFeeName 识别旧版本把押金当成自定义收费项目时的常见名称。
+// 内置押金已有租户字段与首张账单快照，自定义项目不能再按周期重复收押金。
+func isDepositLikeFeeName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	n = strings.ReplaceAll(n, " ", "")
+	return strings.Contains(n, "押金") || strings.Contains(n, "保证金") || strings.Contains(n, "deposit")
 }
 
 // feeItemInSeason 判断收费项目在 period 这个账期是否处于生效月份内。
@@ -136,6 +149,9 @@ type BillItem struct {
 	Amount   float64 `json:"amount"`
 	Detail   string  `json:"detail"` // 计费说明快照：读数/单价/覆盖区间
 	Cycle    string  `json:"cycle"`  // 该项目本次收费周期快照
+	// ReceiptHidden 是开票时的租户/台账收据展示快照。nil 表示历史明细，读取时
+	// 回退到当前台账 FeeItem；非 nil（包括 false）以快照为准，后续改设置不改写历史。
+	ReceiptHidden *bool `gorm:"default:null" json:"receipt_hidden"`
 }
 
 // Payment 收款流水。Items 是 []PaymentItem 的 JSON：某次收款缴了哪些项目、
@@ -223,11 +239,13 @@ func ensureFeeItems(db *gorm.DB, ledgerID uint) {
 }
 
 // enabledCustomFeeItems 指定台账启用的自定义（fixed 类）收费项目，出账并入账单。
-func enabledCustomFeeItems(db *gorm.DB, ledgerID uint) []FeeItem {
+func enabledCustomFeeItems(db *gorm.DB, ledgerID uint) ([]FeeItem, error) {
 	items := make([]FeeItem, 0)
-	db.Where("enabled = ? AND kind = ? AND built_in = ? AND org_id = ?",
-		true, feeKindFixed, false, ledgerID).Order("sort ASC, id ASC").Find(&items)
-	return items
+	if err := db.Where("enabled = ? AND kind = ? AND built_in = ? AND org_id = ?",
+		true, feeKindFixed, false, ledgerID).Order("sort ASC, id ASC").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // disabledBuiltInFeeKeys 该台账里被**停用**的内置收费项目 key（新账单不再收这些项）。
@@ -253,6 +271,9 @@ func disabledBuiltInFeeKeys(db *gorm.DB, ledgerID uint) []string {
 		Where("built_in = ? AND enabled = ? AND org_id = ?", true, false, ledgerID).
 		Order("sort ASC, id ASC").Pluck("key", &keys)
 	// 表种开关关闭 → 该项本期不收（读数照记，只是不计费）。
+	if !meterEnabled(db, meterWaterEnabledKey, ledgerID) {
+		keys = append(keys, feeKeyWater)
+	}
 	if !meterEnabled(db, meterElecEnabledKey, ledgerID) {
 		keys = append(keys, feeKeyElec)
 	}
@@ -368,7 +389,7 @@ func customItemAnchorDue(lastByKey map[string]string, feeKey, period string, mon
 // customItemLastPeriods 一次查出该房各收费项目**最近一次**出现在账单里的账期
 // （key → period）。给 customBillItems 判锚点用，避免逐项目查库的 N+1。
 // 明细随账单继承台账，再按账单台账收窄，杜绝跨台账孤儿明细充当锚点。
-func customItemLastPeriods(db *gorm.DB, room *Room) map[string]string {
+func customItemLastPeriods(db *gorm.DB, room *Room) (map[string]string, error) {
 	type row struct {
 		FeeKey string
 		Period string
@@ -383,13 +404,13 @@ func customItemLastPeriods(db *gorm.DB, room *Room) map[string]string {
 		q = q.Where("bills.org_id = ?", room.LedgerID)
 	}
 	if err := q.Scan(&rows).Error; err != nil {
-		return map[string]string{}
+		return nil, err
 	}
 	out := make(map[string]string, len(rows))
 	for _, r := range rows {
 		out[r.FeeKey] = r.Period
 	}
-	return out
+	return out, nil
 }
 
 // anchorIntervalDue 锚点区间判断：给定"上一次收费账期"与本期账期，判断是否
@@ -404,6 +425,8 @@ func anchorIntervalDue(lastPeriod, period string, months int) bool {
 
 // setupFeeRoutes 收费项目 / 收款流水 / 统计分析的接口。
 func setupFeeRoutes(api *gin.RouterGroup, db *gorm.DB) {
+	// 租户级常设特殊费用与收费项目同属账单计费配置，但权限归租户模块。
+	setupTenantFeeRoutes(api, db)
 	// 收费项在账单弹窗与偏好设置里用，归「账单」模块；收款流水与统计
 	// 分析是独立的只读模块。
 	// 读（收费项列表、收款流水、统计分析）用并集口径；写（新增/编辑/删除
@@ -415,7 +438,9 @@ func setupFeeRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/fee-items", billEdit, handleFeeItemCreate(db))
 	api.PUT("/rental/fee-items/:id", billEdit, handleFeeItemUpdate(db))
 	api.DELETE("/rental/fee-items/:id", billFull, handleFeeItemDelete(db))
-	api.GET("/rental/payments", requireModule(db, ModulePayments, PermView), handlePaymentList(db))
+	paymentView := requireModule(db, ModulePayments, PermView)
+	api.GET("/rental/payments", paymentView, handlePaymentList(db))
+	api.GET("/rental/payments/export", paymentView, handlePaymentExport(db))
 	api.GET("/rental/analytics", requireModule(db, ModuleAnalytics, PermView), handleAnalytics(db))
 }
 
@@ -487,6 +512,10 @@ func handleFeeItemCreate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "项目名称不能为空")
 			return
 		}
+		if isDepositLikeFeeName(name) {
+			response.ErrorBadRequest(c, "押金请填写在租户档案的「押金」字段，不要新增为自定义收费项目，避免每月重复收取")
+			return
+		}
 		cycle := normalizePayCycle(req.Cycle)
 		// 新增项目落在写入目标台账；该台账的内置项目先补齐（幂等）。
 		writeLedger, ok := writeLedgerID(c)
@@ -541,6 +570,10 @@ func handleFeeItemUpdate(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		if name := strings.TrimSpace(req.Name); name != "" {
+			if isDepositLikeFeeName(name) {
+				response.ErrorBadRequest(c, "押金请填写在租户档案的「押金」字段，不要新增为自定义收费项目，避免每月重复收取")
+				return
+			}
 			item.Name = name
 		}
 		item.Cycle = normalizePayCycle(req.Cycle)
@@ -594,14 +627,20 @@ func handleFeeItemDelete(db *gorm.DB) gin.HandlerFunc {
 // 内置六项从 bills 固定列生成；自定义 fixed 项目金额已在 ExtraAmount，
 // 明细从传 入的 custom 行生成。
 func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) error {
+	customs = withLegacyExtraBillItem(bill, customs)
+	items := billBuiltInItems(db, *bill)
+	items = append(items, customs...)
+	if err := snapshotLedgerReceiptHidden(db, bill.LedgerID, items); err != nil {
+		return fmt.Errorf("快照收据展示设置失败：%w", err)
+	}
 	// 明细重建只清本账单 + 本台账的旧行，不误删跨台账孤儿明细。
 	dq := db.Where("bill_id = ?", bill.ID)
 	if ledgerColumnReady(db, "bill_items") {
 		dq = dq.Where("org_id = ?", bill.LedgerID)
 	}
-	dq.Delete(&BillItem{})
-	items := billBuiltInItems(db, *bill)
-	items = append(items, customs...)
+	if err := dq.Delete(&BillItem{}).Error; err != nil {
+		return err
+	}
 	for i := range items {
 		items[i].UserID = bill.UserID
 		items[i].BillID = bill.ID
@@ -610,6 +649,35 @@ func syncBillItems(db *gorm.DB, bill *Bill, customs []BillItem) error {
 	}
 	if len(items) > 0 {
 		return db.Create(&items).Error
+	}
+	return nil
+}
+
+// snapshotLedgerReceiptHidden 在明细落库前补一份台账级收据展示快照。租户特殊
+// 费用已经带自己的非 nil 快照，不会被台账设置覆盖；没有对应 FeeItem 的明细
+// 显式快照为 false，避免 GORM 在 SQLite 批量插入时为 nil 生成不支持的 DEFAULT。
+func snapshotLedgerReceiptHidden(db *gorm.DB, ledgerID uint, items []BillItem) error {
+	if db == nil || len(items) == 0 {
+		return nil
+	}
+	fees := make([]FeeItem, 0)
+	q := db.Model(&FeeItem{}).Select("key", "receipt_hidden")
+	if ledgerColumnReady(db, "fee_items") {
+		q = q.Where("org_id = ?", ledgerID)
+	}
+	if err := q.Find(&fees).Error; err != nil {
+		return err
+	}
+	hiddenByKey := make(map[string]bool, len(fees))
+	for _, fee := range fees {
+		hiddenByKey[fee.Key] = fee.ReceiptHidden
+	}
+	for i := range items {
+		if items[i].ReceiptHidden != nil {
+			continue
+		}
+		value := hiddenByKey[items[i].FeeKey]
+		items[i].ReceiptHidden = &value
 	}
 	return nil
 }
@@ -800,14 +868,48 @@ func fmtAmount(v float64) string {
 // 四周期 monthly/quarterly/semiannual/annual 全部支持，未知值兜底为月付。
 // 锚点按**项目自己**的收费历史判断（customItemAnchorDue），不借用房间固定费
 // 的锚点：房间可能月付，而项目是半年付/年付。
-func customBillItems(db *gorm.DB, room *Room, period string) ([]BillItem, float64) {
+func customBillItems(db *gorm.DB, room *Room, period string) ([]BillItem, float64, error) {
+	// 优先级：账单显式 extra_items（在 resolveBillCustoms 中处理） > 租户特殊费用
+	// > 台账 FeeItem。租户费用按 key 追加；同名 key 抑制台账默认，即使租户
+	// 记录当前停用或不在窗口内，也不能让台账默认费用偷偷补回来。
+	tenants, err := billPeriodTenantsChecked(db, room, period)
+	if err != nil {
+		return nil, 0, err
+	}
+	hasBuiltinDeposit := false
+	for _, tenant := range tenants {
+		if tenant.Deposit > 0 {
+			hasBuiltinDeposit = true
+			break
+		}
+	}
+	tenantItems, tenantExtra, tenantKeys, err := tenantSpecialBillItemsForTenants(db, room, period, tenants)
+	if err != nil {
+		return nil, 0, err
+	}
 	items := make([]BillItem, 0)
-	excluded := excludedFeeSet(effectiveRoomExcludedFees(db, room))
+	excluded := excludedFeeSet(billExcludedFeesForTenants(tenants))
 	// 各项目最近一次收费账期一次取好（判锚点用，避免 N+1）；全是月付项目时
 	// 用不上，仍查一次也无妨（单房多条明细，代价可控）。
-	lastByKey := customItemLastPeriods(db, room)
+	lastByKey, err := customItemLastPeriods(db, room)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询费用收费历史失败")
+	}
+	feeItems, err := enabledCustomFeeItems(db, room.LedgerID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询台账收费项目失败")
+	}
 	var extra float64
-	for _, fi := range enabledCustomFeeItems(db, room.LedgerID) {
+	for _, fi := range feeItems {
+		// 存量兼容：内置押金上线前，房东常自行添加名为「押金」的月付项目。
+		// 有内置押金时完全跳过旧项目；没有内置押金时也只在该房第一次出现，
+		// 不能再按周期重复收。历史账单明细是快照，编辑历史账单不受影响。
+		if isDepositLikeFeeName(fi.Name) && (hasBuiltinDeposit || strings.TrimSpace(lastByKey[fi.Key]) != "") {
+			continue
+		}
+		if tenantKeys[fi.Key] {
+			continue // 同名租户特殊费用优先（含停用/窗口外的抑制语义）
+		}
 		if excluded[fi.Key] {
 			continue // 租户不参与该项目，本期不收
 		}
@@ -824,7 +926,10 @@ func customBillItems(db *gorm.DB, room *Room, period string) ([]BillItem, float6
 			// 租金账单而每月重复收 N 个月，也不会收了首期后再无下期）。
 			continue // 未到期，本期不收
 		}
-		amount := round2(fi.DefaultAmount * float64(months))
+		amount, err := feeChargeAmount(fi.DefaultAmount, months)
+		if err != nil {
+			return nil, 0, fmt.Errorf("台账收费项目 %s 金额无效：%w", fi.Key, err)
+		}
 		if amount <= 0 {
 			continue
 		}
@@ -834,14 +939,141 @@ func customBillItems(db *gorm.DB, room *Room, period string) ([]BillItem, float6
 		if season := seasonRangeText(fi); season != "" {
 			detail += " · 仅 " + season + " 收取"
 		}
+		hidden := fi.ReceiptHidden
 		items = append(items, BillItem{
 			FeeKey: fi.Key, Name: fi.Name, Kind: feeKindFixed,
 			Amount: amount, Cycle: fi.Cycle,
-			Detail: detail,
+			Detail: detail, ReceiptHidden: &hidden,
 		})
-		extra = round2(extra + amount)
+		extra, err = addFeeAmount(extra, amount)
+		if err != nil {
+			return nil, 0, fmt.Errorf("台账收费项目累计金额无效：%w", err)
+		}
 	}
-	return items, extra
+	items = append(items, tenantItems...)
+	extra, err = addFeeAmount(extra, tenantExtra)
+	if err != nil {
+		return nil, 0, fmt.Errorf("账单自定义费用累计金额无效：%w", err)
+	}
+	return items, extra, nil
+}
+
+// normalizeBillExtraItems 把本单显式自定义费用转成明细快照。传了 extra_items 就
+// 完全替换默认自定义项目（空数组 = 本单不收默认自定义费），未传才走旧逻辑。
+func normalizeBillExtraItems(items []billExtraItem, excluded map[string]bool) ([]BillItem, float64, error) {
+	out := make([]BillItem, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	var total float64
+	for i, item := range items {
+		key := strings.TrimSpace(item.Key)
+		if key == "" {
+			key = fmt.Sprintf("extra_%d", i+1)
+		}
+		if isReservedBillExtraKey(key) {
+			return nil, 0, fmt.Errorf("extra_items 不能使用内置或内部保留 key：%s", key)
+		}
+		if seen[key] {
+			return nil, 0, fmt.Errorf("extra_items key 重复：%s", key)
+		}
+		seen[key] = true
+		if math.IsNaN(item.Amount) || math.IsInf(item.Amount, 0) {
+			return nil, 0, fmt.Errorf("extra_items 金额必须是有限数字")
+		}
+		if excluded[key] {
+			continue
+		}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = "其他费用"
+		}
+		cycle := parsePayCycle(strings.TrimSpace(item.Cycle))
+		if cycle == "" {
+			cycle = payCycleMonthly
+		}
+		detail := strings.TrimSpace(item.Detail)
+		if detail == "" {
+			detail = "本单自定义费用"
+		}
+		amount, err := feeChargeAmount(item.Amount, 1)
+		if err != nil {
+			return nil, 0, fmt.Errorf("extra_items 金额无效：%w", err)
+		}
+		out = append(out, BillItem{FeeKey: key, Name: name, Kind: feeKindFixed, Amount: amount, Detail: detail, Cycle: cycle})
+		total, err = addFeeAmount(total, amount)
+		if err != nil {
+			return nil, 0, fmt.Errorf("extra_items 累计金额无效：%w", err)
+		}
+	}
+	return out, total, nil
+}
+
+// isReservedBillExtraKey 判断 key 是否属于账单/收款内部使用的保留空间。
+// 显式自定义费用只能新增业务项目，不能伪装成押金、历史占位、自定义订单来源、
+// 自定义表或收款尾差，否则会与系统生成明细撞键或污染对账口径。
+func isReservedBillExtraKey(key string) bool {
+	switch key {
+	case feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement,
+		feeKeyDeposit, feeKeyUnallocated, legacyExtraFeeKey, "__rounding__":
+		return true
+	}
+	return strings.HasPrefix(key, "deposit:") ||
+		strings.HasPrefix(key, "custom-order-source:") ||
+		strings.HasPrefix(key, "custom_meter_") ||
+		strings.HasPrefix(key, "__")
+}
+
+// existingCustomBillItems 读取账单当前的非内置明细，供编辑/预览在未传
+// extra_items 时保留原自定义项目，不被房间当前默认项目重算覆盖。
+func existingCustomBillItems(db *gorm.DB, bill *Bill) ([]BillItem, error) {
+	items := make([]BillItem, 0)
+	q := db.Where("bill_id = ?", bill.ID)
+	if ledgerColumnReady(db, "bill_items") {
+		q = q.Where("org_id = ?", bill.LedgerID)
+	}
+	if err := q.Order("id ASC").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	out := make([]BillItem, 0, len(items))
+	for _, item := range items {
+		if !isBuiltInBillFeeKey(item.FeeKey) {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func isBuiltInBillFeeKey(key string) bool {
+	switch key {
+	case feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement, feeKeyDeposit:
+		return true
+	default:
+		return strings.HasPrefix(key, "deposit:")
+	}
+}
+
+// withLegacyExtraBillItem 在历史账单没有任何自定义明细、但 extra_amount 仍
+// 大于 0 时补一条占位明细。正常账单与已有自定义明细的账单不受影响。
+func withLegacyExtraBillItem(bill *Bill, items []BillItem) []BillItem {
+	if bill == nil || bill.ExtraAmount <= feeTolerance {
+		return items
+	}
+	for _, item := range items {
+		if !isBuiltInBillFeeKey(item.FeeKey) {
+			return items
+		}
+	}
+	return append(items, legacyExtraBillItem(bill))
+}
+
+func legacyExtraBillItem(bill *Bill) BillItem {
+	return BillItem{
+		FeeKey: legacyExtraFeeKey,
+		Name:   "历史自定义费用",
+		Kind:   feeKindFixed,
+		Amount: round2(bill.ExtraAmount),
+		Detail: "历史账单未留存费用明细，按原金额保留",
+		Cycle:  payCycleMonthly,
+	}
 }
 
 // seasonRangeText 把生效月份窗口渲染成「11–3 月」这样的短文案；不限时返回空串。
@@ -861,52 +1093,73 @@ func seasonRangeText(fi FeeItem) string {
 	}
 }
 
-// handlePaymentList 收款流水（时间倒序 + 月份区间筛选），带账单快照字段。
+// paymentRow 收款流水 + 账单快照字段。列表与导出共用同一投影，避免两端字段漂移。
+type paymentRow struct {
+	Payment
+	RoomNo     string `json:"room_no"`
+	TenantName string `json:"tenant_name"`
+	Period     string `json:"period"`
+}
+
+const paymentExportMaxRows = 10000
+
+var paymentExportHeader = []string{"收款时间", "房号", "租户", "账期", "缴费明细", "金额（元）", "备注"}
+
+// buildPaymentQuery 集中收款列表/导出的筛选与台账范围，确保「列表看到什么，导出就是什么」。
+func buildPaymentQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
+	from := strings.TrimSpace(c.Query("period_from"))
+	to := strings.TrimSpace(c.Query("period_to"))
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	roomID := utils.Atoi(c.Query("room_id"), 0)
+
+	query := db.Table("payments").
+		Select("payments.*, bills.room_no as room_no, bills.tenant_name as tenant_name, bills.period as period").
+		Joins("LEFT JOIN bills ON bills.id = payments.bill_id")
+	// v0.6.0：流水按台账隔离。收款自身有 ledger_id；账单快照列再限定一次，
+	// 免得孤儿流水（历史脏数据）把别台账的房号/租户名带出来。
+	ledgerIDs := visibleLedgerIDs(c)
+	if len(ledgerIDs) == 0 {
+		return query, true
+	}
+	query = query.Where("payments.org_id IN ?", ledgerIDs).
+		Where("(payments.bill_id = 0 OR bills.org_id IN ?)", ledgerIDs)
+	if from != "" {
+		query = query.Where("payments.paid_at >= ?", from+"-01 00:00:00")
+	}
+	if to != "" {
+		query = query.Where("payments.paid_at < ?", addMonths(to, 1)+"-01 00:00:00")
+	}
+	if keyword != "" {
+		like := "%" + keyword + "%"
+		query = query.Where("(bills.room_no LIKE ? OR bills.tenant_name LIKE ? OR payments.note LIKE ?)", like, like, like)
+	}
+	if roomID > 0 {
+		// 直收款（bill_id=0）不挂房源，按房源筛选时自然排除
+		query = query.Where("bills.room_id = ?", roomID)
+	}
+	query = applyRoomDimensionFilters(db, c, query, "bills.room_id")
+	return query, false
+}
+
+// paymentListOrder 只允许白名单字段参与排序；默认保持旧的收款时间倒序。
+func paymentListOrder(c *gin.Context) string {
+	return buildListOrder(map[string]string{
+		"paid_at":     "payments.paid_at",
+		"room_no":     "bills.room_no",
+		"tenant_name": "bills.tenant_name",
+		"period":      "bills.period",
+		"amount":      "payments.amount",
+	}, "payments.paid_at DESC, payments.id DESC", "payments.id DESC", c.Query("sort"), c.Query("order"))
+}
+
+// handlePaymentList 收款流水（默认时间倒序，可选表头排序 + 月份区间筛选），带账单快照字段。
 func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := utils.NormalizePage(utils.Atoi(c.Query("page"), 1), utils.Atoi(c.Query("pageSize"), 20))
-		from := strings.TrimSpace(c.Query("period_from"))
-		to := strings.TrimSpace(c.Query("period_to"))
-		keyword := strings.TrimSpace(c.Query("keyword"))
-		roomID := utils.Atoi(c.Query("room_id"), 0)
-		community := strings.TrimSpace(c.Query("community"))
-
-		type paymentRow struct {
-			Payment
-			RoomNo     string `json:"room_no"`
-			TenantName string `json:"tenant_name"`
-			Period     string `json:"period"`
-		}
-		query := db.Table("payments").
-			Select("payments.*, bills.room_no as room_no, bills.tenant_name as tenant_name, bills.period as period").
-			Joins("LEFT JOIN bills ON bills.id = payments.bill_id")
-		// v0.6.0：流水按台账隔离。收款自身有 ledger_id；账单快照列再限定一次，
-		// 免得孤儿流水（历史脏数据）把别台账的房号/租户名带出来。
-		ledgerIDs := visibleLedgerIDs(c)
-		if len(ledgerIDs) == 0 {
+		query, empty := buildPaymentQuery(db, c)
+		if empty {
 			response.SuccessPage(c, []gin.H{}, 0, page, pageSize)
 			return
-		}
-		query = query.Where("payments.org_id IN ?", ledgerIDs).
-			Where("(payments.bill_id = 0 OR bills.org_id IN ?)", ledgerIDs)
-		if from != "" {
-			query = query.Where("payments.paid_at >= ?", from+"-01 00:00:00")
-		}
-		if to != "" {
-			query = query.Where("payments.paid_at < ?", addMonths(to, 1)+"-01 00:00:00")
-		}
-		if keyword != "" {
-			like := "%" + keyword + "%"
-			query = query.Where("bills.room_no LIKE ? OR bills.tenant_name LIKE ? OR payments.note LIKE ?", like, like, like)
-		}
-		if roomID > 0 {
-			// 直收款（bill_id=0）不挂房源，按房源筛选时自然排除
-			query = query.Where("bills.room_id = ?", roomID)
-		}
-		if community != "" {
-			// 按小区/村组筛收款：账单的房源限定在可见台账内，避免跨台账同名小区串数据
-			query = query.Where("bills.room_id IN (SELECT id FROM rooms WHERE community = ? AND org_id IN ?)",
-				community, ledgerIDs)
 		}
 
 		var total int64
@@ -915,7 +1168,7 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		rows := make([]paymentRow, 0)
-		if err := query.Order("payments.paid_at DESC, payments.id DESC").
+		if err := query.Order(paymentListOrder(c)).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).Find(&rows).Error; err != nil {
 			response.ErrorInternal(c, "查询收款记录失败")
 			return
@@ -931,6 +1184,63 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 			})
 		}
 		response.SuccessPage(c, result, total, page, pageSize)
+	}
+}
+
+// paymentItemsText 把项目分摊 JSON 拍平成 CSV 单元格；历史未分摊收款保留可读说明。
+func paymentItemsText(items []PaymentItem, formatter meterDisplayFormatter) string {
+	if len(items) == 0 {
+		return "未按项目分摊（历史收款）"
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = "未命名项目"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s 元", name, formatter.exportAmount(item.Amount)))
+	}
+	return strings.Join(parts, "；")
+}
+
+// handlePaymentExport 只读导出全部匹配的收款记录（CSV），筛选与列表共用 buildPaymentQuery。
+func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rows := [][]string{paymentExportHeader}
+		query, empty := buildPaymentQuery(db, c)
+		// 勾选导出（2026-12-10 用户要求所有数据列表支持勾选）：传 ids 只导勾选的收款记录。
+		selectedIDs, hasIDs, idErr := parseTenantExportIDs(c.Query("ids"))
+		if idErr != nil {
+			response.ErrorBadRequest(c, idErr.Error())
+			return
+		}
+		if hasIDs && !empty {
+			query = query.Where("payments.id IN ?", selectedIDs)
+		}
+		if empty {
+			writeCSV(c, utils.ExportFilename("rental_payments", "csv"), rows)
+			return
+		}
+
+		payments := make([]paymentRow, 0)
+		// 与其它导出一致限制单次行数，避免超大库把内存拉爆；排序在截断前完成。
+		if err := query.Order(paymentListOrder(c)).Limit(paymentExportMaxRows).Find(&payments).Error; err != nil {
+			response.ErrorInternal(c, "导出收款记录失败")
+			return
+		}
+		formatter := loadMeterDisplayFormatter(db)
+		for _, row := range payments {
+			paidAt := ""
+			if !row.PaidAt.IsZero() {
+				paidAt = row.PaidAt.Format("2006-01-02 15:04:05")
+			}
+			rows = append(rows, []string{
+				paidAt, row.RoomNo, row.TenantName, row.Period,
+				paymentItemsText(paymentItems(row.Items), formatter),
+				formatter.exportAmount(row.Amount), row.Note,
+			})
+		}
+		writeCSV(c, utils.ExportFilename("rental_payments", "csv"), rows)
 	}
 }
 
@@ -955,6 +1265,14 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 			})
 			return
 		}
+		failAnalytics := func(where string, err error) bool {
+			if err == nil {
+				return false
+			}
+			logger.Error("rental: 统计分析查询失败 %s: %v", where, err)
+			response.ErrorInternal(c, "统计分析查询失败")
+			return true
+		}
 
 		// 月度应收（按账期）与实收（按收款时间）。
 		type monthRow struct {
@@ -962,20 +1280,28 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 			Billed float64 `json:"billed"`
 		}
 		billedRows := make([]monthRow, 0)
-		db.Model(&Bill{}).Select("period, SUM(total_amount) as billed").
+		if failAnalytics("monthly_billed", activeBillScope(db.Model(&Bill{})).Select("period, SUM(total_amount) as billed").
 			Where("period >= ?", start[:7]).
 			Where("org_id IN ?", ledgerIDs).
-			Group("period").Order("period ASC").Scan(&billedRows)
+			Group("period").Order("period ASC").Scan(&billedRows).Error) {
+			return
+		}
 
 		type paidRow struct {
 			Month string  `json:"month"`
 			Paid  float64 `json:"paid"`
 		}
 		paidRows := make([]paidRow, 0)
-		db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM(amount) as paid").
+		// 已转移来源单的历史收款退出活跃口径，否则合并单会同时继承来源欠款
+		//又与历史收款重复比较，出现收缴率超过 100%。bill_id=0 的独立收款保留。
+		activeBills := activeBillScope(db.Model(&Bill{})).Select("id")
+		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM(amount) as paid").
 			Where("paid_at >= ?", start).
 			Where("org_id IN ?", ledgerIDs).
-			Group("month").Order("month ASC").Scan(&paidRows)
+			Where("(bill_id = 0 OR bill_id IN (?))", activeBills).
+			Group("month").Order("month ASC").Scan(&paidRows).Error) {
+			return
+		}
 
 		paidByMonth := map[string]float64{}
 		for _, r := range paidRows {
@@ -1003,9 +1329,13 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 			Amount float64 `json:"amount"`
 		}
 		itemRows := make([]itemRow, 0)
-		db.Table("bill_items").Select("name, SUM(amount) as amount").
-			Where("bill_id IN (SELECT id FROM bills WHERE period >= ? AND org_id IN ?)", start[:7], ledgerIDs).
-			Group("name").Order("amount DESC").Scan(&itemRows)
+		activeBillIDs := activeBillScope(db.Model(&Bill{})).Select("id").
+			Where("period >= ? AND org_id IN ?", start[:7], ledgerIDs)
+		if failAnalytics("item_income", db.Table("bill_items").Select("name, SUM(amount) as amount").
+			Where("bill_id IN (?)", activeBillIDs).
+			Group("name").Order("amount DESC").Scan(&itemRows).Error) {
+			return
+		}
 
 		// 当前欠缴总额（可见台账内的未结净额）。
 		//
@@ -1014,11 +1344,16 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 		// 多收的那张单会被排除，导致明明已抵扣完还显示欠款。
 		//
 		// 未开启结转的台账没有超收，两种算法等价，对老用户零影响。
-		var billedAll, paidAll float64
-		db.Model(&Bill{}).Where("org_id IN ?", ledgerIDs).
-			Select("COALESCE(SUM(total_amount), 0)").Scan(&billedAll)
-		db.Model(&Bill{}).Where("org_id IN ?", ledgerIDs).
-			Select("COALESCE(SUM(paid_amount), 0)").Scan(&paidAll)
+		var totals struct {
+			Billed float64
+			Paid   float64
+		}
+		if failAnalytics("summary_totals", activeBillScope(db.Model(&Bill{})).Where("org_id IN ?", ledgerIDs).
+			Select("COALESCE(SUM(total_amount), 0) as billed, COALESCE(SUM(paid_amount), 0) as paid").
+			Scan(&totals).Error) {
+			return
+		}
+		billedAll, paidAll := totals.Billed, totals.Paid
 		arrears := round2(billedAll - paidAll)
 		if arrears < 0 {
 			arrears = 0 // 净多收：欠缴额最小为 0，不显示负数欠款

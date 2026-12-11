@@ -9,11 +9,12 @@
 //   - 抄表开票（POST /bills 带金额）——房东最常用的路径；
 //   - 抄表记录里先填金额（POST /meter-records），之后开票自动带上。
 //
-// 另考：金额随账单快照、负数按 0 处理。
+// 另考：金额随账单快照、负数明确拒绝。
 package rental
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -188,8 +189,9 @@ func TestBillAmountCanBeEditedAndCleared(t *testing.T) {
 	}
 }
 
-// TestBillAmountNegativeTreatedAsZero 负数金额按 0 处理，不启用金额计费。
-func TestBillAmountNegativeTreatedAsZero(t *testing.T) {
+// TestBillAmountNegativeRejected 负数账单金额必须明确拒绝，不能静默归零后
+// 落出一张与用户输入不同的账单。
+func TestBillAmountNegativeRejected(t *testing.T) {
 	env := setupEnv(t)
 	roomID := env.seedRoom("AMT04", 1000, 100)
 	setRoomPricing(t, env, roomID, map[string]interface{}{
@@ -197,11 +199,21 @@ func TestBillAmountNegativeTreatedAsZero(t *testing.T) {
 		"elec_price": 1, "initial_elec": 100,
 	})
 
-	bill := createBillWith(t, env, roomID, "2026-08", map[string]interface{}{
+	w := env.do(http.MethodPost, "/api/rental/bills", map[string]interface{}{
+		"room_id": roomID, "period": "2026-08",
 		"elec_now": 150, "bill_elec_amount": -50,
 	})
-	// 负数归零 = 不启用 → 回落按读数：(150-100)×1 = 50。
-	if got := num(bill["elec_fee"]); got != 50 {
-		t.Errorf("负数金额应按 0 处理并回落读数计费得 50，实得 %v", got)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("negative bill amount = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); !strings.Contains(body, "不能为负数") {
+		t.Fatalf("negative amount error must be explicit: %s", body)
+	}
+	var count int64
+	if err := env.db.Model(&Bill{}).Where("room_id = ? AND period = ?", roomID, "2026-08").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("negative amount created %d bills, want 0", count)
 	}
 }

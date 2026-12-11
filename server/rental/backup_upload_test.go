@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -19,6 +20,7 @@ import (
 	"smallgo/server/config"
 	"smallgo/server/database"
 	"smallgo/server/sysconfig"
+	"smallgo/server/version"
 
 	"github.com/gin-gonic/gin"
 )
@@ -28,8 +30,8 @@ import (
 var backupNamePattern = regexp.MustCompile(`^backup_\d{8}_\d{6}(?:-\d+)?\.db$`)
 
 // setupUploadEnv 建一个完整可跑的备份上传环境：
-// 主库落在 <dataDir>/db/rental.db（与框架 backup.Restore 约定的路径一致，
-// 恢复用例才能按真实布局复刻替换），路由只挂上传接口（adminGroup 的鉴权由
+// 主库落在 <dataDir>/db/rental.db，同时写入 config.C.DBPath，确保框架恢复按
+// 实际配置/DSN 定位主库；路由只挂上传接口（adminGroup 的鉴权由
 // 框架 middleware 负责，这里注入身份即可）。
 func setupUploadEnv(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 	t.Helper()
@@ -52,10 +54,13 @@ func setupUploadEnv(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 	}
 
 	prevDataDir := config.C.DataDir
+	prevDBPath := config.C.DBPath
 	config.C.DataDir = dataDir
+	config.C.DBPath = dbPath
 	backup.Dir(dataDir) // 预创建备份目录
 	t.Cleanup(func() {
 		config.C.DataDir = prevDataDir
+		config.C.DBPath = prevDBPath
 		if sqlDB, e := db.DB(); e == nil {
 			_ = sqlDB.Close()
 		}
@@ -162,6 +167,27 @@ func makeDownloadedBackup(t *testing.T, db *gorm.DB, dataDir string) []byte {
 		t.Fatalf("删除服务器上的备份（模拟已下载到本机）: %v", err)
 	}
 	return body
+}
+
+func mutateBackupFile(t *testing.T, body []byte, mutate func(*gorm.DB)) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "candidate.db")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate(db)
+	if sqlDB, e := db.DB(); e == nil {
+		_ = sqlDB.Close()
+	}
+	mutated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mutated
 }
 
 // restoreByReplacingMainDB 用指定备份覆盖主库并重新打开，完全复刻框架
@@ -318,6 +344,23 @@ func TestUploadBackupRejectsBadFiles(t *testing.T) {
 	// 传输中断的半截文件：SQLite 魔数完整，完整性检查才认得出问题
 	truncated := good[:len(good)/2]
 
+	// 结构损坏：仍有 users 等表，但缺核心业务表，不能进入可恢复集合。
+	missingCore := mutateBackupFile(t, good, func(db *gorm.DB) {
+		if err := db.Exec("DROP TABLE rooms").Error; err != nil {
+			t.Fatalf("删除 rooms 表: %v", err)
+		}
+	})
+
+	// 未来版本：当前程序必须拒绝降级恢复，否则新 schema 会被旧程序改写。
+	previousVersion := version.Version
+	version.Version = "0.9.23"
+	t.Cleanup(func() { version.Version = previousVersion })
+	futureVersion := mutateBackupFile(t, good, func(db *gorm.DB) {
+		if err := db.Exec("INSERT INTO upgrade_records (version, name, upgraded_at) VALUES ('999.0.0', 'future', CURRENT_TIMESTAMP)").Error; err != nil {
+			t.Fatalf("写入未来版本记录: %v", err)
+		}
+	})
+
 	cases := []struct {
 		name     string
 		filename string
@@ -328,6 +371,8 @@ func TestUploadBackupRejectsBadFiles(t *testing.T) {
 		{"纯垃圾内容", "junk.db", []byte("this is not a database"), "不是有效的数据库备份"},
 		{"文件过小", "tiny.db", []byte("hi"), "不是有效的数据库备份"},
 		{"合法 SQLite 但缺 users 表", "other-app.db", noUsers, "users 表"},
+		{"缺核心业务表", "missing-core.db", missingCore, "核心数据表 rooms"},
+		{"未来版本库", "future.db", futureVersion, "高于当前程序"},
 		{"上传中断的半截文件", "half.db", truncated, ""},
 	}
 	for _, tc := range cases {
@@ -463,5 +508,67 @@ func TestVerifyUploadedBackupUnit(t *testing.T) {
 	// 打开失败路径：文件不存在
 	if err := verifyUploadedBackup(filepath.Join(t.TempDir(), "missing.db")); err == nil {
 		t.Error("不存在的文件应校验失败")
+	}
+}
+
+func TestLegacyBackupRestoreMaintenanceGate(t *testing.T) {
+	resetFullBackupMaintenanceForTest()
+	atomic.StoreInt32(&fullBackupRestoreRunning, 0)
+	r := gin.New()
+	r.Use(legacyBackupRestoreMaintenanceMiddleware())
+	r.GET("/api/ping", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/health", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.POST("/api/backups/example/restore", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+	release, err := beginLegacyBackupRestoreMaintenance()
+	if err != nil {
+		t.Fatalf("取得维护闸: %v", err)
+	}
+	defer release()
+	if _, err := beginLegacyBackupRestoreMaintenance(); err == nil {
+		t.Fatal("恢复期间第二次取得维护闸应失败")
+	}
+
+	resp := httptest.NewRecorder()
+	r.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("维护期间普通请求 status = %d, want 503", resp.Code)
+	}
+	resp = httptest.NewRecorder()
+	r.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("维护期间健康检查 status = %d, want 200", resp.Code)
+	}
+	resp = httptest.NewRecorder()
+	r.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/backups/example/restore", nil))
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("恢复请求本身 status = %d, want 204", resp.Code)
+	}
+
+	release()
+	resp = httptest.NewRecorder()
+	r.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("释放维护闸后请求 status = %d, want 200", resp.Code)
+	}
+}
+
+func TestLegacyBackupRestoreRejectsConfigDBPathMismatch(t *testing.T) {
+	_, db, dataDir, dbPath := setupUploadEnv(t)
+	backup.RegisterRoutes(gin.New().Group("/api"), db, dataDir)
+	name, err := backup.Create(db, dataDir)
+	if err != nil {
+		t.Fatalf("创建备份: %v", err)
+	}
+	config.C.DBPath = filepath.Join(t.TempDir(), "other.db")
+
+	if _, err := backup.Restore(dataDir, name); err == nil || !strings.Contains(err.Error(), "恢复目标与活动数据库不一致") {
+		t.Fatalf("Restore error = %v, want config/DSN mismatch", err)
+	}
+	if err := db.Exec("SELECT 1").Error; err != nil {
+		t.Fatalf("目标不一致时不应关闭活动库: %v", err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("目标不一致时不应改动真实主库: %v", err)
 	}
 }

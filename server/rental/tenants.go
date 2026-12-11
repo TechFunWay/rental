@@ -2,11 +2,14 @@
 package rental
 
 import (
+	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
+	"smallgo/server/audit"
 	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/utils"
@@ -58,7 +61,16 @@ type tenantRequest struct {
 	PayDay       *int     `json:"pay_day"`
 	RemindDays   *int     `json:"remind_days"`
 	ExcludedFees []string `json:"excluded_fees"`
-	Tags         []string `json:"tags"`
+	// 租户级计费覆盖：字段没传 = 保留原值；JSON null = 清除覆盖；数字 0 = 明确免费。
+	// 普通 *float64 无法区分 omitted 与 null，因此用带 Set 标记的可空数字类型。
+	RentOverride            nullableFloat64 `json:"rent_override"`
+	SanitationFeeOverride   nullableFloat64 `json:"sanitation_fee_override"`
+	ManagementFeeOverride   nullableFloat64 `json:"management_fee_override"`
+	ElecPriceOverride       nullableFloat64 `json:"elec_price_override"`
+	GasPriceOverride        nullableFloat64 `json:"gas_price_override"`
+	ElecPeakPriceOverride   nullableFloat64 `json:"elec_peak_price_override"`
+	ElecValleyPriceOverride nullableFloat64 `json:"elec_valley_price_override"`
+	Tags                    []string        `json:"tags"`
 	// ApplicationID 选填：由「租客自助登记」转入登记时带上，租户创建成功后
 	// 服务端把申请标记为已入库并转移身份证照片到资料附件。
 	ApplicationID uint   `json:"application_id"`
@@ -76,6 +88,33 @@ type tenantRequest struct {
 	CreateFirstBill bool `json:"create_first_bill"`
 }
 
+// nullableFloat64 表达三态：未设置（Set=false）、显式 null（Set=true/Value=nil）、
+// 显式数字（Set=true/Value 非 nil）。旧客户端不传字段时不会清掉已有覆盖。
+type nullableFloat64 struct {
+	Set   bool
+	Value *float64
+}
+
+func (n *nullableFloat64) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	if strings.TrimSpace(string(data)) == "null" {
+		n.Value = nil
+		return nil
+	}
+	var value float64
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	n.Value = &value
+	return nil
+}
+
+func applyNullableFloat64(dst **float64, src nullableFloat64) {
+	if src.Set {
+		*dst = src.Value
+	}
+}
+
 // tenantRow 是租户列表的出参视图：附加所属房源的位置标签
 // （RoomNo/RoomLabel 由代码补齐，非表字段），用于区分不同小区的同房号房源；
 // ContractsCount / AttachmentsCount 为该租户名下的合同与资料附件数量
@@ -84,8 +123,17 @@ type tenantRow struct {
 	Tenant
 	RoomNo           string `gorm:"-" json:"room_no"`
 	RoomLabel        string `gorm:"-" json:"room_label"`
+	// 房源位置四字段（区域/楼栋/单元/楼层）：列表新增列与导出按勾选列显示用，
+	// 与 room_label 同源（2026-12-10 用户要求导出列与列表一致、含楼栋单元楼层）。
+	RoomCommunity string `gorm:"-" json:"room_community"`
+	RoomBuilding  string `gorm:"-" json:"room_building"`
+	RoomUnit      string `gorm:"-" json:"room_unit"`
+	RoomFloor     string `gorm:"-" json:"room_floor"`
 	ContractsCount   int64  `gorm:"-" json:"contracts_count"`
 	AttachmentsCount int64  `gorm:"-" json:"attachments_count"`
+	// CheckoutSettlementID 已确认的退租结算单；0 表示尚未生成。列表据此提供
+	// 「结算单」入口，已退租但用旧接口办理的租户仍可补建结算单。
+	CheckoutSettlementID uint `gorm:"-" json:"checkout_settlement_id"`
 	// MembersCount 该租户名下**在住**的住户成员数（已搬离的不计），列表页据此
 	// 显示「成员 n」入口；成员弹窗里才完整列出（含已搬离）。
 	MembersCount int64 `gorm:"-" json:"members_count"`
@@ -100,6 +148,9 @@ func setupTenantRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	edit := requireLedgerModule(db, ModuleTenants, PermEdit)
 	full := requireLedgerModule(db, ModuleTenants, PermFull)
 	api.GET("/rental/tenants", view, handleTenantList(db))
+	// 首期账单状态同时暴露租户与账单信息，两个模块都必须有查看权；
+	// requireModule 会把可见台账逐步收窄到两者的交集。
+	api.GET("/rental/tenants/:id/first-bill-status", view, requireModule(db, ModuleBills, PermView), handleFirstBillStatus(db))
 	api.POST("/rental/tenants", edit, handleTenantCreate(db))
 	api.PUT("/rental/tenants/:id", edit, handleTenantUpdate(db))
 	api.POST("/rental/tenants/:id/checkout", edit, handleTenantCheckout(db))
@@ -108,6 +159,10 @@ func setupTenantRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 批量入库会整批写库，按 CSV 导入同口径的单台账完全档。
 	api.POST("/rental/tenants/parse-text", view, handleTenantTextParse())
 	api.POST("/rental/tenants/batch", requireLedgerModule(db, ModuleTenants, PermFull), handleTenantsBatch(db))
+	// 独立退租结算单：模型与路由都在新文件注册，避免挤占租户 CRUD 的职责。
+	setupCheckoutSettlementRoutes(api, db)
+	// 入住押金单/入住收据：只读聚合租户、房源、抬头与首期账单。
+	setupCheckinReceiptRoutes(api, db)
 }
 
 func handleTenantList(db *gorm.DB) gin.HandlerFunc {
@@ -116,7 +171,6 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 		keyword := strings.TrimSpace(c.Query("keyword"))
 		active := c.Query("active") // "1" 在租 / "0" 已退租 / 空=全部
 		roomID := utils.Atoi(c.Query("room_id"), 0)
-		community := strings.TrimSpace(c.Query("community"))
 
 		// v0.6.0：只列本次请求可见台账内的租户。
 		query, empty := scopeLedger(db.Model(&Tenant{}), c)
@@ -141,11 +195,7 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 		if roomID > 0 {
 			query = query.Where("room_id = ?", roomID)
 		}
-		if community != "" {
-			// 按小区/村组筛租户：房源限定在可见台账内，避免跨台账同名小区串数据
-			query = query.Where("room_id IN (SELECT id FROM rooms WHERE community = ? AND org_id IN ?)",
-				community, visibleLedgerIDs(c))
-		}
+		query = applyRoomDimensionFilters(db, c, query, "room_id")
 
 		var total int64
 		if err := query.Count(&total).Error; err != nil {
@@ -154,7 +204,18 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		rows := make([]tenantRow, 0)
-		if err := query.Order("active DESC, id DESC").
+		order := buildListOrder(map[string]string{
+			"name":           "name",
+			"phone":          "phone",
+			"room_no":        "(SELECT r.room_no FROM rooms r WHERE r.id = tenants.room_id)",
+			"move_in_date":   "move_in_date",
+			"lease_end_date": "lease_end_date",
+			"move_out_date":  "move_out_date",
+			"deposit":        "deposit",
+			"active":         "active",
+			"notes":          "notes",
+		}, "active DESC, id DESC", "id DESC", c.Query("sort"), c.Query("order"))
+		if err := query.Order(order).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).
 			Find(&rows).Error; err != nil {
 			response.ErrorInternal(c, "查询租户失败")
@@ -167,6 +228,7 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 		}
 		roomNos := map[uint]string{}
 		roomLabels := map[uint]string{}
+		roomsByID := map[uint]Room{}
 		if len(roomIDs) > 0 {
 			rooms := make([]Room, 0, len(roomIDs))
 			// 房源同样限定可见台账：列表里的租户只可能在本台账的房里，
@@ -176,6 +238,7 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 			for _, r := range rooms {
 				roomNos[r.ID] = r.RoomNo
 				roomLabels[r.ID] = roomLocationLabel(r)
+				roomsByID[r.ID] = r
 			}
 		}
 		// 合同数量批量补齐（一条 GROUP BY）。
@@ -245,13 +308,29 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 				depositPhotoCounts[cr.TenantID] = cr.Cnt
 			}
 		}
+		// 退租结算单 ID 批量补齐：一条查询，避免在列表循环里逐租户查库。
+		checkoutSettlementIDs := map[uint]uint{}
+		if len(tenantIDs) > 0 && db.Migrator().HasTable(&CheckoutSettlement{}) {
+			settlements := make([]CheckoutSettlement, 0, len(tenantIDs))
+			sq, _ := scopeLedger(db.Select("id, tenant_id").Where("tenant_id IN ?", tenantIDs), c)
+			sq.Find(&settlements)
+			for _, settlement := range settlements {
+				checkoutSettlementIDs[settlement.TenantID] = settlement.ID
+			}
+		}
 		for i := range rows {
 			rows[i].RoomNo = roomNos[rows[i].RoomID]
 			rows[i].RoomLabel = roomLabels[rows[i].RoomID]
+			room := roomsByID[rows[i].RoomID]
+			rows[i].RoomCommunity = room.Community
+			rows[i].RoomBuilding = room.Building
+			rows[i].RoomUnit = room.Unit
+			rows[i].RoomFloor = room.Floor
 			rows[i].ContractsCount = contractCounts[rows[i].ID]
 			rows[i].AttachmentsCount = attachmentCounts[rows[i].ID]
 			rows[i].MembersCount = memberCounts[rows[i].ID]
 			rows[i].DepositPhotosCount = depositPhotoCounts[rows[i].ID]
+			rows[i].CheckoutSettlementID = checkoutSettlementIDs[rows[i].ID]
 		}
 		response.SuccessPage(c, rows, total, page, pageSize)
 	}
@@ -333,7 +412,11 @@ func handleTenantCreate(db *gorm.DB) gin.HandlerFunc {
 		applyTenantDerived(&tenant)
 		// 租户与「入住成员」一个事务落库：任一步失败就整体回滚，
 		// 不会出现「租户建好了、成员没进去」这种半成品档案。
-		if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			// 覆盖冲突必须在写事务内复检：不能沿用事务外读到的旧租户集合。
+			if err := validateTenantBillingOverrideConflicts(tx, room, tenant); err != nil {
+				return err
+			}
 			if err := tx.Create(&tenant).Error; err != nil {
 				return err
 			}
@@ -352,6 +435,12 @@ func handleTenantCreate(db *gorm.DB) gin.HandlerFunc {
 			}
 			return nil
 		}); err != nil {
+			if isTenantBillingConflict(err) || isTenantFeeBusinessError(err) {
+				auditTenantBillingChange(db, c, tenantBillingCreateAuditAction, tenant.ID, Tenant{}, tenant, "failed", err.Error())
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			auditTenantBillingChange(db, c, tenantBillingCreateAuditAction, tenant.ID, Tenant{}, tenant, "failed", err.Error())
 			var bad memberPayloadError
 			if errors.As(err, &bad) {
 				response.ErrorBadRequest(c, bad.msg)
@@ -372,6 +461,7 @@ func handleTenantCreate(db *gorm.DB) gin.HandlerFunc {
 				consumeApplication(db, &app, &tenant)
 			}
 		}
+		auditTenantBillingChange(db, c, tenantBillingCreateAuditAction, tenant.ID, Tenant{}, tenant, "success", "")
 		response.Success(c, tenant)
 	}
 }
@@ -385,6 +475,7 @@ func handleTenantUpdate(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, tenant.LedgerID, ModuleTenants, PermEdit) {
 			return
 		}
+		before := *tenant
 		var req tenantRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "请填写租户姓名并选择房源")
@@ -436,7 +527,10 @@ func handleTenantUpdate(db *gorm.DB) gin.HandlerFunc {
 		}
 		// 已退租的租户编辑资料不自动恢复在租，恢复需另行处理。
 		// 成员与租户同一事务：表单里删掉的行在这里一并删除（表单即真相）。
-		if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			if err := validateTenantBillingOverrideConflicts(tx, room, *tenant); err != nil {
+				return err
+			}
 			if err := tx.Save(tenant).Error; err != nil {
 				return err
 			}
@@ -445,6 +539,12 @@ func handleTenantUpdate(db *gorm.DB) gin.HandlerFunc {
 			}
 			return applyMemberPayload(tx, tenant.LedgerID, tenant.ID, tenant.UserID, req.Members)
 		}); err != nil {
+			if isTenantBillingConflict(err) || isTenantFeeBusinessError(err) {
+				auditTenantBillingChange(db, c, tenantBillingUpdateAuditAction, tenant.ID, before, *tenant, "failed", err.Error())
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			auditTenantBillingChange(db, c, tenantBillingUpdateAuditAction, tenant.ID, before, *tenant, "failed", err.Error())
 			var bad memberPayloadError
 			if errors.As(err, &bad) {
 				response.ErrorBadRequest(c, bad.msg)
@@ -453,6 +553,7 @@ func handleTenantUpdate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "保存租户失败")
 			return
 		}
+		auditTenantBillingChange(db, c, tenantBillingUpdateAuditAction, tenant.ID, before, *tenant, "success", "")
 		response.Success(c, tenant)
 	}
 }
@@ -476,6 +577,36 @@ func validateTenantBillingRequest(c *gin.Context, req *tenantRequest) bool {
 	if req.InitWater < 0 || req.InitElec < 0 || req.InitGas < 0 {
 		response.ErrorBadRequest(c, "水电煤气起始读数不能为负数")
 		return false
+	}
+	for _, item := range []struct {
+		name  string
+		value nullableFloat64
+		limit float64
+	}{
+		{"租金覆盖", req.RentOverride, 1_000_000_000},
+		{"卫生费覆盖", req.SanitationFeeOverride, 1_000_000_000},
+		{"管理费覆盖", req.ManagementFeeOverride, 1_000_000_000},
+		{"电价覆盖", req.ElecPriceOverride, 1_000_000},
+		{"燃气单价覆盖", req.GasPriceOverride, 1_000_000},
+		{"峰时电价覆盖", req.ElecPeakPriceOverride, 1_000_000},
+		{"谷时电价覆盖", req.ElecValleyPriceOverride, 1_000_000},
+	} {
+		if !item.value.Set || item.value.Value == nil {
+			continue
+		}
+		value := *item.value.Value
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			response.ErrorBadRequest(c, item.name+"必须是有限数字")
+			return false
+		}
+		if value < 0 {
+			response.ErrorBadRequest(c, item.name+"不能为负数")
+			return false
+		}
+		if value > item.limit {
+			response.ErrorBadRequest(c, item.name+"超过合理上限")
+			return false
+		}
 	}
 	return true
 }
@@ -512,6 +643,128 @@ func applyTenantBilling(tenant *Tenant, req *tenantRequest) {
 	if req.RemindDays != nil {
 		tenant.RemindDays = *req.RemindDays
 	}
+	applyNullableFloat64(&tenant.RentOverride, req.RentOverride)
+	applyNullableFloat64(&tenant.SanitationFeeOverride, req.SanitationFeeOverride)
+	applyNullableFloat64(&tenant.ManagementFeeOverride, req.ManagementFeeOverride)
+	applyNullableFloat64(&tenant.ElecPriceOverride, req.ElecPriceOverride)
+	applyNullableFloat64(&tenant.GasPriceOverride, req.GasPriceOverride)
+	applyNullableFloat64(&tenant.ElecPeakPriceOverride, req.ElecPeakPriceOverride)
+	applyNullableFloat64(&tenant.ElecValleyPriceOverride, req.ElecValleyPriceOverride)
+}
+
+const (
+	tenantBillingCreateAuditAction = "rental.tenant.billing.create"
+	tenantBillingUpdateAuditAction = "rental.tenant.billing.update"
+)
+
+// tenantBillingAuditSnapshot 只保留会影响资金与租期的字段，避免把身份证号、
+// 联系电话等非财务资料复制进审计详情。
+type tenantBillingAuditSnapshot struct {
+	RoomID                  uint          `json:"room_id"`
+	MoveInDate              string        `json:"move_in_date"`
+	LeaseEndDate            string        `json:"lease_end_date"`
+	MoveOutDate             string        `json:"move_out_date"`
+	Active                  bool          `json:"active"`
+	Deposit                 float64       `json:"deposit"`
+	DepositItems            []DepositItem `json:"deposit_items"`
+	RentOverride            *float64      `json:"rent_override"`
+	SanitationFeeOverride   *float64      `json:"sanitation_fee_override"`
+	ManagementFeeOverride   *float64      `json:"management_fee_override"`
+	ElecPriceOverride       *float64      `json:"elec_price_override"`
+	GasPriceOverride        *float64      `json:"gas_price_override"`
+	ElecPeakPriceOverride   *float64      `json:"elec_peak_price_override"`
+	ElecValleyPriceOverride *float64      `json:"elec_valley_price_override"`
+	WaterMode               string        `json:"water_mode"`
+	WaterPrice              float64       `json:"water_price"`
+	WaterMonthlyFee         float64       `json:"water_monthly_fee"`
+	PayCycle                string        `json:"pay_cycle"`
+	BillingAnchorDay        int           `json:"billing_anchor_day"`
+	CycleBilling            bool          `json:"cycle_billing"`
+	ExcludedFees            []string      `json:"excluded_fees"`
+}
+
+type tenantBillingAuditDetail struct {
+	TenantID  uint                       `json:"tenant_id"`
+	LedgerID  uint                       `json:"ledger_id"`
+	Before    tenantBillingAuditSnapshot `json:"before"`
+	After     tenantBillingAuditSnapshot `json:"after"`
+	Result    string                     `json:"result"`
+	Message   string                     `json:"message,omitempty"`
+	RenewalID uint                       `json:"renewal_id,omitempty"`
+	Months    int                        `json:"months,omitempty"`
+}
+
+func auditTenantBillingSnapshot(tenant Tenant) tenantBillingAuditSnapshot {
+	cloneFloat := func(v *float64) *float64 {
+		if v == nil {
+			return nil
+		}
+		out := *v
+		return &out
+	}
+	return tenantBillingAuditSnapshot{
+		RoomID: tenant.RoomID, MoveInDate: tenant.MoveInDate,
+		LeaseEndDate: tenant.LeaseEndDate, MoveOutDate: tenant.MoveOutDate, Active: tenant.Active,
+		Deposit: tenant.Deposit, DepositItems: append([]DepositItem(nil), tenant.DepositItems...),
+		RentOverride:            cloneFloat(tenant.RentOverride),
+		SanitationFeeOverride:   cloneFloat(tenant.SanitationFeeOverride),
+		ManagementFeeOverride:   cloneFloat(tenant.ManagementFeeOverride),
+		ElecPriceOverride:       cloneFloat(tenant.ElecPriceOverride),
+		GasPriceOverride:        cloneFloat(tenant.GasPriceOverride),
+		ElecPeakPriceOverride:   cloneFloat(tenant.ElecPeakPriceOverride),
+		ElecValleyPriceOverride: cloneFloat(tenant.ElecValleyPriceOverride),
+		WaterMode:               tenant.WaterMode, WaterPrice: tenant.WaterPrice,
+		WaterMonthlyFee: tenant.WaterMonthlyFee, PayCycle: tenant.PayCycle,
+		BillingAnchorDay: tenant.BillingAnchorDay, CycleBilling: tenant.CycleBilling,
+		ExcludedFees: append([]string(nil), tenant.ExcludedFees...),
+	}
+}
+
+func auditTenantBillingChange(db *gorm.DB, c *gin.Context, action string, tenantID uint, before, after Tenant, result, message string) {
+	detail := tenantBillingAuditDetail{
+		TenantID: tenantID, LedgerID: after.LedgerID,
+		Before: auditTenantBillingSnapshot(before), After: auditTenantBillingSnapshot(after),
+		Result: result, Message: message,
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		logger.Error("rental: 序列化租户计费审计详情失败 tenant=%d action=%s: %v", tenantID, action, err)
+		raw = []byte(`{"result":"failed","message":"audit detail encode failed"}`)
+	}
+	audit.Log(db, c, action, "tenant", tenantID, string(raw))
+}
+
+// BeforeDelete 保证任何租户删除路径都清理租户特殊费用。房源删除会批量删除
+// 历史租户，此时钩子拿到的是零值租户；从外层 WHERE 子句还原目标 ID，再在同一
+// 事务内清理费用行。清理失败则阻止删除，避免留下永久孤儿。
+func (t *Tenant) BeforeDelete(tx *gorm.DB) error {
+	if tx == nil || tx.Statement == nil {
+		return nil
+	}
+	ids := make([]uint, 0, 1)
+	if t != nil && t.ID > 0 {
+		ids = append(ids, t.ID)
+	} else if where, ok := tx.Statement.Clauses["WHERE"]; ok {
+		q := freshQuery(tx, &Tenant{})
+		q = q.Where(where.Expression)
+		if err := q.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+	}
+	if len(ids) == 0 || !tableExists(freshQuery(tx, &TenantFeeItem{}), "tenant_fee_items") {
+		return nil
+	}
+	q := freshQuery(tx, &TenantFeeItem{}).Where("tenant_id IN ?", ids)
+	if t != nil && t.ID > 0 {
+		if ledgerColumnReady(tx, "tenant_fee_items") {
+			q = q.Where("org_id = ?", t.LedgerID)
+		}
+	} else if ledgerColumnReady(tx, "tenant_fee_items") && ledgerColumnReady(tx, "tenants") {
+		// 批量删历史租户时只清这些租户实际所属台账的费用，避免同 ID 的跨台账
+		// 异常数据被顺手删掉。
+		q = q.Where("org_id IN (SELECT org_id FROM tenants WHERE id IN ?)", ids)
+	}
+	return q.Delete(&TenantFeeItem{}).Error
 }
 
 // handleTenantCheckout 办理退租：记录退租日期并置为不在租。
@@ -523,6 +776,16 @@ func handleTenantCheckout(db *gorm.DB) gin.HandlerFunc {
 		}
 		if !requireLedgerWrite(db, c, tenant.LedgerID, ModuleTenants, PermEdit) {
 			return
+		}
+		// 已生成结算单后，旧退租入口只做幂等返回，不能把退租日期改掉导致
+		// 结算单与租户档案互相矛盾。
+		if db.Migrator().HasTable(&CheckoutSettlement{}) {
+			var count int64
+			db.Model(&CheckoutSettlement{}).Where("tenant_id = ? AND org_id = ?", tenant.ID, tenant.LedgerID).Count(&count)
+			if count > 0 {
+				response.Success(c, tenant)
+				return
+			}
 		}
 		var req struct {
 			MoveOutDate string `json:"move_out_date"`
@@ -545,6 +808,144 @@ func handleTenantCheckout(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+type tenantDeleteProtectionError struct {
+	message string
+}
+
+func (e *tenantDeleteProtectionError) Error() string { return e.message }
+
+// ensureTenantDeletable 在立即事务内复核财务与凭证保护。检查不能放在事务外，
+// 否则「检查后、提交前」并发收款会绕过保护。
+func ensureTenantDeletable(tx *gorm.DB, tenant *Tenant) error {
+	if tx == nil || tenant == nil {
+		return errors.New("tenant delete target is nil")
+	}
+	if tx.Migrator().HasTable(&CheckoutSettlement{}) {
+		var count int64
+		if err := tx.Model(&CheckoutSettlement{}).
+			Where("tenant_id = ? AND org_id = ?", tenant.ID, tenant.LedgerID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return &tenantDeleteProtectionError{message: "已有退租结算单，不能删除租户档案"}
+		}
+	}
+	paid, err := tenantHasPaidBillReference(tx, tenant)
+	if err != nil {
+		return err
+	}
+	if paid {
+		return &tenantDeleteProtectionError{message: "该租户存在已收款账单或收款流水，不能删除；历史账单与收款记录必须保留"}
+	}
+	if tableExists(freshQuery(tx, &TenantAttachment{}), "tenant_attachments") {
+		var count int64
+		if err := tx.Model(&TenantAttachment{}).
+			Where("tenant_id = ? AND org_id = ? AND label = ?", tenant.ID, tenant.LedgerID, attachmentLabelDeposit).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return &tenantDeleteProtectionError{message: "该租户存在押金单凭证，不能删除；请先保留押金证据"}
+		}
+	}
+	return nil
+}
+
+// tenantHasPaidBillReference 同时覆盖新账单的 tenant_id、合住联系人快照和老账单的
+// 「精确姓名 + 租期重叠」回退。任何真实收款流水都算财务证据，即使 paid_amount 因旧
+// 数据漂移暂时为 0 也不能删。
+func tenantHasPaidBillReference(tx *gorm.DB, tenant *Tenant) (bool, error) {
+	paidWhere, paidArgs := paidBillReferenceCondition(tx)
+	var count int64
+	if err := tx.Model(&Bill{}).
+		Where("tenant_id = ? AND "+paidWhere, append([]interface{}{tenant.ID}, paidArgs...)...).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+
+	hasContacts := tx.Migrator().HasColumn(&Bill{}, "tenant_contacts")
+	contactPattern := "\"tenant_id\":" + strconv.FormatUint(uint64(tenant.ID), 10)
+	args := []interface{}{tenant.RoomID, tenant.LedgerID}
+	args = append(args, paidArgs...)
+	where := "room_id = ? AND org_id = ? AND " + paidWhere + " AND (tenant_id IS NULL OR tenant_id = 0"
+	if hasContacts {
+		where += " OR instr(tenant_contacts, ?) > 0"
+		args = append(args, contactPattern)
+	}
+	where += ")"
+	var bills []Bill
+	if err := tx.Where(where, args...).Find(&bills).Error; err != nil {
+		return false, err
+	}
+	for i := range bills {
+		bill := &bills[i]
+		if bill.TenantID == tenant.ID {
+			return true, nil
+		}
+		for _, contact := range bill.TenantContacts {
+			if contact.TenantID == tenant.ID {
+				return true, nil
+			}
+		}
+		if bill.TenantID == 0 && strings.TrimSpace(bill.TenantName) == strings.TrimSpace(tenant.Name) &&
+			checkinTenantMatchesBill(tenant, bill) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func paidBillReferenceCondition(tx *gorm.DB) (string, []interface{}) {
+	parts := []string{"paid_amount > ?", "status = ?"}
+	args := []interface{}{0, billStatusPaid}
+	if tableExists(freshQuery(tx, &Payment{}), "payments") {
+		parts = append(parts, "id IN (SELECT bill_id FROM payments)")
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
+// deleteTenantDependenciesTx 清理租户下的申请、合同、附件与成员。所有文件只写待办，
+// 任一步失败都向上返回，由外层立即事务整体回滚。
+func deleteTenantDependenciesTx(tx *gorm.DB, tenant *Tenant) error {
+	if err := ensureTenantDeletable(tx, tenant); err != nil {
+		return err
+	}
+	if err := releaseTenantAccount(tx, tenant); err != nil {
+		return err
+	}
+	if err := deleteTenantChangeRequestsTx(tx, tenant.ID, tenant.LedgerID); err != nil {
+		return err
+	}
+	if err := deleteTenantContracts(tx, tenant.ID, tenant.LedgerID); err != nil {
+		return err
+	}
+	if err := deleteTenantAttachments(tx, tenant.ID, tenant.LedgerID); err != nil {
+		return err
+	}
+	return tx.Where("tenant_id = ? AND org_id = ?", tenant.ID, tenant.LedgerID).Delete(&TenantMember{}).Error
+}
+
+func deleteTenantChangeRequestsTx(tx *gorm.DB, tenantID uint, ledgerID uint) error {
+	if !tableExists(freshQuery(tx, &TenantChangeRequest{}), "tenant_change_requests") {
+		return nil
+	}
+	var rows []TenantChangeRequest
+	if err := tx.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Find(&rows).Error; err != nil {
+		return err
+	}
+	paths := make([]string, 0)
+	for _, row := range rows {
+		paths = append(paths, row.NewPhotos...)
+	}
+	if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, ledgerID, paths)); err != nil {
+		return err
+	}
+	return tx.Where("tenant_id = ? AND org_id = ?", tenantID, ledgerID).Delete(&TenantChangeRequest{}).Error
+}
+
 func handleTenantDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, ok := findUserTenant(db, c)
@@ -554,26 +955,31 @@ func handleTenantDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, tenant.LedgerID, ModuleTenants, PermFull) {
 			return
 		}
-		// v0.6.10：档案被删除时，把它绑定的登录账号退回「等待关联」态
-		// （账号不删）——否则账号会卡在「已关联」但档案已消失，租户登录后
-		// 门户一片空白也说不清原因。解绑失败不阻断删除（房东的删除意图优先），
-		// 账号下次尝试进门户时 portalTenant 取不到档案，同样会被引导去找房东。
-		if err := releaseTenantAccount(db, tenant); err != nil {
-			logger.Error("rental: 删除租户时解绑登录账号失败 tenant=%d: %v", tenant.ID, err)
-		}
-		// 待审的变更申请随档案一起清掉（档案都没了，审核无意义）；
-		// 历史记录一并删，避免留下指向不存在档案的孤儿申请。
-		db.Where("tenant_id = ? AND org_id = ?", tenant.ID, tenant.LedgerID).
-			Delete(&TenantChangeRequest{})
-		// 账单仅快照租户姓名，删除租户不影响历史账单；合同文件与资料附件随之清理。
-		if err := db.Delete(tenant).Error; err != nil {
-			response.ErrorInternal(c, "删除租户失败")
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current Tenant
+			if err := tx.First(&current, tenant.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != tenant.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := deleteTenantDependenciesTx(tx, &current); err != nil {
+				return err
+			}
+			result := tx.Delete(&current)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errDeleteTargetChanged
+			}
+			return nil
+		})
+		if err != nil {
+			handleDeleteTransactionError(c, "租户不存在", "删除租户失败", err)
 			return
 		}
-		deleteTenantContracts(db, tenant.ID, tenant.LedgerID)
-		deleteTenantAttachments(db, tenant.ID, tenant.LedgerID)
-		// 住户成员随档案一起删除（成员挂在租户下，档案没了就没有归属可言）。
-		deleteTenantMembers(db, tenant.ID, tenant.LedgerID)
+		flushFileCleanupOutbox(db)
 		response.Success(c, nil)
 	}
 }

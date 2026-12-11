@@ -1,0 +1,80 @@
+# 部署文件（latest 自动更新，随发行产物分发）
+# 使用 latest 标签镜像，配合 Watchtower 自动拉取新版本并重启容器，保持始终最新。
+#
+# 用法：
+#   cd release/<VERSION>
+#   docker compose -f docker-compose.latest.yml pull
+#   docker compose -f docker-compose.latest.yml up -d
+#
+# 镜像说明：
+#   - latest 模式需要镜像可从仓库拉取；本地构建的 latest 镜像不会自动更新，
+#     需先将 techfunways/rental:latest 推送到镜像仓库
+#
+# Watchtower 默认每 24 小时（86400 秒）检查一次更新，仅监控 techfunway-rental 容器，
+# 更新后自动清理旧镜像。调整检查频率请修改 watchtower 的 --interval 参数（单位：秒）。
+# 更新前先调用应用本地全盘备份接口（写闸 + SQLite VACUUM INTO），再独立校验
+# manifest、每个文件的 SHA256 与数据库 integrity_check，通过后发布到
+# /app/data/backups/watchtower-*.zip 并写入 .sha256；失败会以非 0 退出并中止升级。
+# 旧版本若使用项目前缀卷，需先把旧卷数据迁移到 techfunway-rental-data。
+version: '3.8'
+services:
+  rental:
+    image: techfunways/rental:latest
+    container_name: techfunway-rental
+    ports:
+      - "8910:8910"
+    volumes:
+      # 运行时数据/配置目录：数据库、上传文件、日志均存放于此。
+      # 持久化该目录即可在重建/升级后保留全部账号、配置与数据。
+      - techfunway-rental-data:/app/data
+    labels:
+      # Watchtower 发现新镜像后、停止旧容器前执行静态备份助手。
+      # 备份失败会以非 0 退出，Watchtower 将中止本次升级。
+      com.centurylinklabs.watchtower.lifecycle.pre-update: /usr/local/bin/watchtower-backup
+      # 单位是分钟（不是秒）。默认 30 分钟，覆盖较大数据库与附件目录；
+      # 数据量特别大时可在启动 Compose 前设置 WATCHTOWER_BACKUP_TIMEOUT_MINUTES。
+      com.centurylinklabs.watchtower.lifecycle.pre-update-timeout: "${WATCHTOWER_BACKUP_TIMEOUT_MINUTES:-30}"
+    environment:
+      # 日志模式：release 或 debug
+      - ENV=release
+      # 数据目录（容器内路径，需与上方 volume 挂载点一致）
+      - DATA_DIR=/app/data
+      # 升级前备份发布目录；应用原生全盘备份仍保留在 /app/data/full-backups。
+      - BACKUP_DIR=/app/data/backups
+      # helper 内部 HTTP 超时；Watchtower 的 hook 超时见上方 label，两者都按真实数据量调整。
+      - WATCHTOWER_BACKUP_TIMEOUT=${WATCHTOWER_BACKUP_TIMEOUT:-${WATCHTOWER_BACKUP_TIMEOUT_MINUTES:-30}m}
+      # 本地一致备份接口。修改 PORT 时 Compose 会自动同步。
+      - WATCHTOWER_BACKUP_API_URL=http://127.0.0.1:${PORT:-8910}/api/rental/backups/full
+      # 可选：显式提供管理员 API Key；未提供时 helper 从本地 SQLite 自动读取。
+      # - WATCHTOWER_BACKUP_API_TOKEN=replace-with-admin-api-key
+      # 服务端口（修改时需同步调整上方 ports 映射）
+      # - PORT=8910
+      # 公开接口每分钟限流，0 表示不限
+      # - RATE_LIMIT=20
+      # 允许的 CORS 来源，* 表示全部
+      # - CORS_ORIGIN=*
+      # 日志保留天数，0 表示永久保留
+      # - LOG_RETENTION_DAYS=30
+    restart: unless-stopped
+
+  # Watchtower：监控 rental 容器，发现新镜像自动拉取并滚动重启。
+  #
+  # 镜像用 nickfedor/watchtower 而不是 containrrr/watchtower：后者已停止维护，
+  # 最后的镜像停在 2023-11（Docker API 1.25），在 Docker 24+ 上会一直报
+  # 「client version 1.25 is too old. Minimum supported API version is 1.40」
+  # 并无限重启（2026-12-02 实测）。nickfedor 是原项目的活跃分支，已适配新 API。
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: techfunway-rental-watchtower
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # --cleanup：更新后删除旧镜像
+    # --enable-lifecycle-hooks：启用 rental 容器上的升级前备份 hook
+    # --interval 86400：检查间隔（秒），86400 = 24 小时
+    # techfunway-rental：仅监控该容器，不影响宿主机上其他容器
+    command: --cleanup --enable-lifecycle-hooks --interval 86400 techfunway-rental
+    restart: unless-stopped
+
+volumes:
+  techfunway-rental-data:
+    name: techfunway-rental-data

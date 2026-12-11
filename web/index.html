@@ -25,8 +25,8 @@
       // light flash cuts in before Pinia's theme store runs apply().
       (function () {
         try {
-          var mode = localStorage.getItem('smallgo-theme-mode') || 'system';
-          var brand = localStorage.getItem('smallgo-theme-brand') || 'default';
+          var mode = localStorage.getItem('rental-theme-mode') || localStorage.getItem('smallgo-theme-mode') || 'system';
+          var brand = localStorage.getItem('rental-theme-brand') || localStorage.getItem('smallgo-theme-brand') || 'default';
           var dark = mode === 'dark' ||
             (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           var root = document.documentElement;

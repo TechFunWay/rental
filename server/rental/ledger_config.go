@@ -163,7 +163,7 @@ var rentalConfigKeys = []string{
 	"rental_property_name", "rental_contact", "rental_receipt_note",
 	// 表种启停（2026-10-30 粉丝反馈）：必须列在这里，否则台账设置接口的
 	// 白名单会把开关挡掉——房东在界面上点了关，后端 400，以为关了其实没关。
-	meterElecEnabledKey, meterGasEnabledKey,
+	meterWaterEnabledKey, meterElecEnabledKey, meterGasEnabledKey,
 	// 少交/多交结转开关（issue #5 需求 7）：默认关闭，按台账开启。
 	// 必须列在这里，否则台账设置接口的白名单会把它挡掉（见 ledger_api.go 的校验）。
 	carryoverConfigKey,

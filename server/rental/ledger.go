@@ -475,33 +475,52 @@ func ledgerExists(db *gorm.DB, ledgerID uint) bool {
 }
 
 // ledgerHasBusinessData 台账里是否已经有业务数据（删台账/删账号的前置检查）。
-func ledgerHasBusinessData(db *gorm.DB, ledgerID uint) bool {
+func ledgerHasBusinessData(db *gorm.DB, ledgerID uint) (bool, error) {
 	for _, t := range ledgerScopedTables {
-		if !tableExists(db, t) {
+		exists, err := tableExistsChecked(db, t)
+		if err != nil {
+			return false, err
+		}
+		if !exists {
 			continue
 		}
 		var n int64
 		if err := db.Table(t).Where("org_id = ?", ledgerID).Count(&n).Error; err != nil {
-			continue
+			return false, err
 		}
 		if n > 0 {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	if exists, err := tableExistsChecked(db, "file_cleanup_outbox"); err != nil {
+		return false, err
+	} else if exists {
+		var pending int64
+		if err := db.Table("file_cleanup_outbox").Where("ledger_id = ?", ledgerID).Count(&pending).Error; err != nil {
+			return false, err
+		}
+		if pending > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // businessDataLedgerIDs 全部「已经有业务数据」的台账 ID（清理时保住它们）。
-func businessDataLedgerIDs(db *gorm.DB) []uint {
+func businessDataLedgerIDs(db *gorm.DB) ([]uint, error) {
 	seen := map[uint]bool{}
 	out := make([]uint, 0)
 	for _, t := range ledgerScopedTables {
-		if !tableExists(db, t) {
+		exists, err := tableExistsChecked(db, t)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
 			continue
 		}
 		part := make([]uint, 0)
 		if err := db.Table(t).Distinct().Pluck("org_id", &part).Error; err != nil {
-			continue
+			return nil, err
 		}
 		for _, id := range part {
 			if !seen[id] {
@@ -510,7 +529,21 @@ func businessDataLedgerIDs(db *gorm.DB) []uint {
 			}
 		}
 	}
-	return out
+	if exists, err := tableExistsChecked(db, "file_cleanup_outbox"); err != nil {
+		return nil, err
+	} else if exists {
+		part := make([]uint, 0)
+		if err := db.Table("file_cleanup_outbox").Distinct().Pluck("ledger_id", &part).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range part {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 // userOwnsLedgerWithData 是「删账号」的守卫判定：这个账号名下有没有不能
@@ -529,7 +562,11 @@ func userOwnsLedgerWithData(db *gorm.DB, userID uint) (bool, error) {
 		if l.Kind == LedgerKindShared {
 			return true, nil
 		}
-		if ledgerHasBusinessData(db, l.ID) {
+		hasData, err := ledgerHasBusinessData(db, l.ID)
+		if err != nil {
+			return false, err
+		}
+		if hasData {
 			return true, nil
 		}
 	}

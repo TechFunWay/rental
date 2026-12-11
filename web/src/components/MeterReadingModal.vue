@@ -1,6 +1,6 @@
 <template>
   <Modal :model-value="modelValue" title="抄表开票" @update:model-value="emit('update:modelValue', $event)">
-    <form class="space-y-4" @submit.prevent="saveReading">
+    <form class="space-y-4" novalidate @submit.prevent="saveReading">
       <!-- 独立表单：自选账期 + 全部在租房间，未建账的保存时自动生成 -->
       <div class="grid grid-cols-2 gap-3">
         <div>
@@ -30,6 +30,28 @@
           </select>
         </div>
       </div>
+      <div v-if="readingForm" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div>
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">覆盖起始日</label>
+          <input v-model="readingForm.coverage_start" :type="(readingForm.coverage_start || '').length === 10 ? 'date' : 'text'" class="input-field tabular-nums" placeholder="YYYY-MM-DD 或 YYYY-MM" :disabled="(readingForm.paid_amount || 0) > 0.005" @change="onBillingBasisChange" />
+        </div>
+        <div>
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">覆盖截止日</label>
+          <input v-model="readingForm.coverage_end" :type="(readingForm.coverage_end || '').length === 10 ? 'date' : 'text'" class="input-field tabular-nums" placeholder="YYYY-MM-DD 或 YYYY-MM" :disabled="(readingForm.paid_amount || 0) > 0.005" @change="onBillingBasisChange" />
+        </div>
+        <div>
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">计费方式</label>
+          <select v-model="readingForm.calculation_mode" class="input-field" @change="onBillingBasisChange">
+            <option value="auto">自动（默认）</option>
+            <option value="daily_actual">按实际天数</option>
+            <option value="daily_30">按固定 30 天</option>
+            <option value="manual">手工金额</option>
+          </select>
+        </div>
+      </div>
+      <p v-if="readingForm && (readingForm.paid_amount || 0) > 0.005" class="text-[11px] text-amber-600 dark:text-amber-300 bg-amber-500/10 rounded-lg px-2.5 py-2">
+        已收款账单不能修改覆盖区间。
+      </p>
       <div v-if="readingCandidates.length" class="text-xs text-muted-foreground">
         本轮已抄 <strong class="text-foreground tabular-nums">{{ sessionDone.size }}</strong> / {{ readingCandidates.length }} 间，保存后自动跳下一间本轮未抄的。
       </div>
@@ -57,8 +79,8 @@
       <template v-else-if="readingForm">
         <div class="rounded-xl border border-border p-2.5 sm:p-3.5 space-y-2 sm:space-y-3">
           <p class="text-xs font-semibold text-muted-foreground">录入本月读数（上月读数自动带入）</p>
-          <!-- 水费：包月房不抄表，只核对包月金额 -->
-          <div v-if="readingForm" class="rounded-lg bg-muted/60 px-2.5 py-2">
+          <!-- 水费：包月房不抄表，只核对包月金额；台账关掉水表时整块不出现 -->
+          <div v-if="readingForm && waterEnabled" class="rounded-lg bg-muted/60 px-2.5 py-2">
             <div class="flex items-center justify-between mb-1 gap-2">
               <span class="text-sm font-medium text-foreground flex items-center gap-2">
                 水费
@@ -76,21 +98,21 @@
             <label v-if="readingForm.water_mode === 'monthly'" class="block">
               <span class="text-[11px] text-muted-foreground block sm:hidden">包月金额（元/月）</span>
               <span class="hidden text-[11px] text-muted-foreground">包月金额（元/月），不抄表</span>
-              <input v-model.number="readingForm.water_price" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
+              <input v-model.number="readingForm.water_price" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
             </label>
             <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 items-end">
               <div class="hidden sm:block">
                 <span class="text-[11px] text-muted-foreground block">上月读数（吨）</span>
-                <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ fmtRead(readingForm.water_last) }}</div>
+                <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ formatMeterNumber(readingForm.water_last, 'water') }}</div>
               </div>
               <label class="block">
-                <span class="text-[11px] text-muted-foreground block sm:hidden">本月（吨，上月 {{ fmtRead(readingForm.water_last) }}）</span>
+                <span class="text-[11px] text-muted-foreground block sm:hidden">本月（吨，上月 {{ formatMeterNumber(readingForm.water_last, 'water') }}）</span>
                 <span class="hidden text-[11px] text-muted-foreground">本月读数（吨）*</span>
-                <input v-model.number="readingForm.water_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="readingForm.water_now" type="number" :step="meterInputStep('water')" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">单价（元/吨）</span>
-                <input v-model.number="readingForm.water_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
+                <input v-model.number="readingForm.water_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
               </label>
             </div>
             <!-- 表盘照片：按「房间 + 账期」归属，与读数分开存（照片是现场凭证，
@@ -123,31 +145,31 @@
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 items-end">
                 <div class="hidden sm:block">
                   <span class="text-[11px] text-muted-foreground block">上月峰（度）</span>
-                  <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ fmtRead(readingForm.elec_peak_last) }}</div>
+                  <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ formatMeterNumber(readingForm.elec_peak_last, 'elec') }}</div>
                 </div>
                 <label class="block">
-                  <span class="text-[11px] text-muted-foreground block sm:hidden">本月峰（度，上月 {{ fmtRead(readingForm.elec_peak_last) }}）</span>
+                  <span class="text-[11px] text-muted-foreground block sm:hidden">本月峰（度，上月 {{ formatMeterNumber(readingForm.elec_peak_last, 'elec') }}）</span>
                   <span class="hidden text-[11px] text-muted-foreground">本月峰读数（度）*</span>
-                  <input v-model.number="readingForm.elec_peak_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="readingForm.elec_peak_now" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">峰价（元/度）</span>
-                  <input v-model.number="readingForm.elec_peak_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
+                  <input v-model.number="readingForm.elec_peak_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
                 </label>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 items-end">
                 <div class="hidden sm:block">
                   <span class="text-[11px] text-muted-foreground block">上月谷（度）</span>
-                  <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ fmtRead(readingForm.elec_valley_last) }}</div>
+                  <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ formatMeterNumber(readingForm.elec_valley_last, 'elec') }}</div>
                 </div>
                 <label class="block">
-                  <span class="text-[11px] text-muted-foreground block sm:hidden">本月谷（度，上月 {{ fmtRead(readingForm.elec_valley_last) }}）</span>
+                  <span class="text-[11px] text-muted-foreground block sm:hidden">本月谷（度，上月 {{ formatMeterNumber(readingForm.elec_valley_last, 'elec') }}）</span>
                   <span class="hidden text-[11px] text-muted-foreground">本月谷读数（度）*</span>
-                  <input v-model.number="readingForm.elec_valley_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="readingForm.elec_valley_now" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">谷价（元/度）</span>
-                  <input v-model.number="readingForm.elec_valley_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
+                  <input v-model.number="readingForm.elec_valley_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
                 </label>
               </div>
             </div>
@@ -175,16 +197,16 @@
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 items-end">
               <div class="hidden sm:block">
                 <span class="text-[11px] text-muted-foreground block">上月读数（{{ m.unit }}）</span>
-                <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ fmtRead(readingForm[m.lastKey]) }}</div>
+                <div class="input-field !px-2 !py-1.5 text-right bg-muted/80 text-muted-foreground tabular-nums">{{ formatMeterNumber(readingForm[m.lastKey], m.meter) }}</div>
               </div>
               <label class="block">
-                <span class="text-[11px] text-muted-foreground block sm:hidden">本月（{{ m.unit }}，上月 {{ fmtRead(readingForm[m.lastKey]) }}）</span>
+                <span class="text-[11px] text-muted-foreground block sm:hidden">本月（{{ m.unit }}，上月 {{ formatMeterNumber(readingForm[m.lastKey], m.meter) }}）</span>
                 <span class="hidden text-[11px] text-muted-foreground">本月读数（{{ m.unit }}）*</span>
-                <input v-model.number="readingForm[m.nowKey]" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="readingForm[m.nowKey]" type="number" :step="meterInputStep(m.meter)" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">单价（元/{{ m.unit }}）</span>
-                <input v-model.number="readingForm[m.priceKey]" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
+                <input v-model.number="readingForm[m.priceKey]" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" @input="markEdited" />
               </label>
             </div>
             <div class="mt-1.5">
@@ -211,15 +233,15 @@
           <div class="grid grid-cols-3 gap-2">
             <label class="block">
               <span class="text-[11px] text-muted-foreground">水费金额（元）</span>
-              <input v-model.number="readingForm.bill_water_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+              <input v-model.number="readingForm.bill_water_amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
             </label>
             <label class="block">
               <span class="text-[11px] text-muted-foreground">电费金额（元）</span>
-              <input v-model.number="readingForm.bill_elec_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+              <input v-model.number="readingForm.bill_elec_amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
             </label>
             <label class="block">
               <span class="text-[11px] text-muted-foreground">燃气费金额（元）</span>
-              <input v-model.number="readingForm.bill_gas_amount" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
+              <input v-model.number="readingForm.bill_gas_amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按读数算" @input="markEdited" />
             </label>
           </div>
         </div>
@@ -237,7 +259,7 @@
           <input
             id="mr-rent"
             v-model.number="readingForm.rent"
-            type="number" step="0.01" min="0"
+            type="number" :step="amountInputStep()" min="0"
             class="input-field !px-2 !py-1.5 text-right"
             :disabled="feeExcluded('rent')"
             @input="markEdited"
@@ -245,6 +267,24 @@
           <p v-if="feeExcluded('rent')" class="text-[11px] text-muted-foreground">
             {{ feeDisabledByLedger('rent') ? '「租金」已在收费项目里停用' : '本租户不参与租金收费' }}，出账费用为 0。
           </p>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">卫生费（元）</span>
+              <input v-model.number="readingForm.sanitation_fee" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" :disabled="feeExcluded('sanitation')" @input="markEdited" />
+            </label>
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">管理费（元）</span>
+              <input v-model.number="readingForm.management_fee" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" :disabled="feeExcluded('management')" @input="markEdited" />
+            </label>
+            <label class="block">
+              <span class="text-[11px] text-muted-foreground">押金（元）</span>
+              <input v-model.number="readingForm.deposit_fee" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" @input="markDepositEdited" />
+            </label>
+          </div>
+          <label v-if="readingForm.calculation_mode === 'manual'" class="block">
+            <span class="text-[11px] text-muted-foreground">最终金额（元，手工模式不重算）</span>
+            <input v-model.number="readingForm.total_amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="留空按当前费用项求和" @input="markEdited" />
+          </label>
           <label class="block" for="mr-remark">
             <span class="text-[11px] text-muted-foreground">备注</span>
             <textarea
@@ -256,11 +296,29 @@
             />
           </label>
         </div>
+        <div v-if="readingForm" class="rounded-xl border border-border p-2.5 sm:p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-muted-foreground">本单自定义费用</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">未添加时使用收费项目默认；添加后完全替换默认自定义明细。</p>
+            </div>
+            <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] shrink-0" @click="addExtraItem">+ 添加</button>
+          </div>
+          <div v-for="(item, index) in readingForm.extra_items || []" :key="index" class="rounded-lg bg-muted/60 p-2 space-y-1.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              <input v-model="item.key" class="input-field !px-2 !py-1.5" placeholder="可选 key" @input="markEdited" />
+              <input v-model="item.name" class="input-field !px-2 !py-1.5" placeholder="费用名称" @input="markEdited" />
+              <input v-model.number="item.amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="金额" @input="markEdited" />
+              <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] text-destructive" @click="removeExtraItem(index)">删除</button>
+            </div>
+            <input v-model="item.detail" class="input-field !px-2 !py-1.5" placeholder="说明（选填）" @input="markEdited" />
+          </div>
+        </div>
         <!-- 自定义收费项目 / 押金 / 上期结转：开票时一并显示并计入合计。
              此前弹窗只算内置六项，保存后账单却含宽带费等自定义项目与押金，
              用户看到的「应付合计」比真实账单少（2026-10-17 粉丝反馈）。 -->
         <div
-          v-if="additionalRows.length || previewCarry || previewLoading || previewError"
+          v-if="readingForm.extra_items === undefined && (additionalRows.length || previewCarry || previewLoading || previewError)"
           class="rounded-xl border border-border p-2.5 sm:p-3 space-y-1.5"
         >
           <div class="flex items-center justify-between gap-2">
@@ -281,7 +339,7 @@
           </div>
         </div>
         <div class="rounded-xl bg-muted p-3 text-sm flex items-center justify-between">
-          <span class="text-muted-foreground">本期应缴（含租金与其他费用）</span>
+          <span class="text-muted-foreground">{{ readingForm.calculation_mode === "manual" ? "最终金额（手工模式不重算）" : "本期应缴（含租金与其他费用）" }}</span>
           <strong class="text-foreground tabular-nums">{{ fmtMoney(readingTotal()) }} 元</strong>
         </div>
       </template>
@@ -304,10 +362,11 @@ import { toast } from '../utils/toast'
 import { useLedgerStore } from '../stores/ledger'
 import { defaultBilling, fetchBillingDefaults, meterUnit, type BillingDefaults, type MeterKind } from '../utils/billing'
 import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
+import { amountInputStep, formatMeterNumber, meterInputStep } from '../utils/meterDisplay'
 import { cycleLabel, cycleMonths, monthsBetween, normalizeCycle } from '../utils/cycle'
 import {
   createBill, fmtMoney, getAllBills, getAllRooms, previewBill, updateBill,
-  type Bill, type BillItemDetail, type RoomView,
+  type Bill, type BillExtraItemInput, type BillItemDetail, type RoomView,
 } from '../api/rental'
 
 // 抄表开票弹窗（账单页与抄表记录页共用）：录本月读数，保存即建账/更新账单，
@@ -362,27 +421,32 @@ const previewError = ref('')
 let previewToken = 0
 // 用户是否手动改过租金/单价：预览返回前就改过的字段不能被服务端预填值覆盖。
 const manualEdit = ref(false)
+// 押金单独跟踪：修改租金/水电/自定义费时不能把预览里的陈旧押金一并回传。
+const depositDirty = ref(false)
 
 function markEdited() {
   manualEdit.value = true
 }
 
+function markDepositEdited() {
+  manualEdit.value = true
+  depositDirty.value = true
+}
+
 interface AdditionalRow { key: string; name: string; detail: string; amount: number }
 
 const additionalRows = computed<AdditionalRow[]>(() => {
+  if (readingForm.value?.extra_items !== undefined) return []
   const rows = previewItems.value
-    .filter((it) => !BUILTIN_FEE_KEYS.has(it.key))
+    .filter((it) => !BUILTIN_FEE_KEYS.has(it.key) && !it.key.startsWith("deposit"))
     .map((it) => ({ key: it.key, name: it.name, detail: it.detail, amount: it.amount }))
   if (rows.length > 0) return rows
-  // 预览失败或老账单明细缺失时的兜底：用账单自己的自定义合计与押金字段，
-  // 金额仍然准确（只是不再逐项列出自定义项目名称）。
+  // 预览失败或老账单明细缺失时的兜底：用账单自己的自定义合计，
+  // 金额仍然准确（只是不再逐项列出自定义项目名称）。押金始终单独计入合计。
   const f = readingForm.value
   if (!f || readingIsNew.value) return rows
   if ((f.extra_amount || 0) > 0) {
     rows.push({ key: 'custom', name: '其他费用（自定义收费项目）', detail: '自定义收费项目合计', amount: f.extra_amount })
-  }
-  if ((f.deposit_fee || 0) > 0) {
-    rows.push({ key: 'deposit', name: '押金', detail: '入住押金，退租时结算退还', amount: f.deposit_fee })
   }
   return rows
 })
@@ -397,8 +461,12 @@ const previewCarry = computed(() => {
 // 只动金额与周期，不动用户已经录入的读数；手动改过金额时不覆盖。
 function applyServerPrefill(bill: Bill, roomId: number, period: string) {
   const f = readingForm.value
-  if (!f || !readingIsNew.value) return
+  if (!f) return
   if (f.room_id !== roomId || f.period !== period) return
+  f.coverage_start = bill.coverage_start
+  f.coverage_end = bill.coverage_end
+  f.calculation_mode = bill.calculation_mode || "auto"
+  f.billing_anchor_day = bill.billing_anchor_day
   f.rent = bill.rent
   f.water_price = bill.water_price
   f.elec_price = bill.elec_price
@@ -412,11 +480,33 @@ function applyServerPrefill(bill: Bill, roomId: number, period: string) {
   f.bill_gas_amount = bill.bill_gas_amount || 0
   f.sanitation_fee = bill.sanitation_fee
   f.management_fee = bill.management_fee
+  f.deposit_fee = bill.deposit_fee
+  f.extra_amount = bill.extra_amount
+  f.total_amount = bill.total_amount
   f.water_mode = bill.water_mode || f.water_mode
   f.pay_cycle = bill.pay_cycle || f.pay_cycle
+  // 读数同样以服务端预填为准（Gitee issue #14 第 2/4 条）：
+  //  - 本期已用「录入读数/集中抄表」录过 → 本月读数自动代入；
+  //  - 租户入住时录了表底数 → 上月读数用入住底数，不再是空的/0。
+  // 用户手动改过读数（manualEdit）时不覆盖，避免把已录的数冲掉。
+  if (readingIsNew.value && !manualEdit.value) {
+    f.water_last = bill.water_last
+    f.water_now = bill.water_now ?? bill.water_last
+    f.gas_last = bill.gas_last
+    f.gas_now = bill.gas_now ?? bill.gas_last
+    if (!f.elec_tou) {
+      f.elec_last = bill.elec_last
+      f.elec_now = bill.elec_now ?? bill.elec_last
+    } else {
+      f.elec_peak_last = bill.elec_peak_last
+      f.elec_peak_now = bill.elec_peak_now ?? bill.elec_peak_last
+      f.elec_valley_last = bill.elec_valley_last
+      f.elec_valley_now = bill.elec_valley_now ?? bill.elec_valley_last
+    }
+  }
 }
 
-async function loadPreview(roomId: number, period: string) {
+async function loadPreview(roomId: number, period: string, options?: Parameters<typeof previewBill>[2]) {
   const token = ++previewToken
   previewItems.value = []
   previewCarryIn.value = 0
@@ -425,7 +515,7 @@ async function loadPreview(roomId: number, period: string) {
   if (!roomId || !period) return
   previewLoading.value = true
   try {
-    const res = await previewBill(roomId, period)
+    const res = await previewBill(roomId, period, options)
     if (token !== previewToken) return
     if (res.data?.code === 0) {
       const data = res.data.data as { exists: boolean; bill: Bill; items: BillItemDetail[] }
@@ -435,7 +525,7 @@ async function loadPreview(roomId: number, period: string) {
       // 待生成账单：用服务端按周期锚点算好的固定费（租金/卫生/管理）与单价
       // 覆盖弹窗本地预填值。否则非锚点月会被本地预填成整期租金，预览与落库
       // 金额对不上（服务端 newBillFromRoom 在非锚点月固定费为 0）。
-      if (!data.exists && !manualEdit.value) applyServerPrefill(data.bill, roomId, period)
+      if (!manualEdit.value) applyServerPrefill(data.bill, roomId, period)
     } else {
       previewError.value = res.data?.message || '费用预览加载失败'
     }
@@ -447,7 +537,42 @@ async function loadPreview(roomId: number, period: string) {
   }
 }
 
+function billingBasisOptions(): Parameters<typeof previewBill>[2] {
+  const f = readingForm.value
+  const options: NonNullable<Parameters<typeof previewBill>[2]> = {}
+  if (!f) return options
+  if (f.coverage_start) options.coverage_start = f.coverage_start
+  if (f.coverage_end) options.coverage_end = f.coverage_end
+  if (f.calculation_mode) options.calculation_mode = f.calculation_mode
+  return options
+}
+
+function onBillingBasisChange() {
+  const f = readingForm.value
+  if (!f) return
+  manualEdit.value = false
+  depositDirty.value = false
+  void loadPreview(f.room_id, f.period, billingBasisOptions())
+}
+
+function addExtraItem() {
+  const f = readingForm.value
+  if (!f) return
+  if (!f.extra_items) f.extra_items = []
+  const item: BillExtraItemInput = { name: "", amount: 0 }
+  f.extra_items.push(item)
+  markEdited()
+}
+
+function removeExtraItem(index: number) {
+  const f = readingForm.value
+  if (!f?.extra_items) return
+  f.extra_items.splice(index, 1)
+  markEdited()
+}
+
 // 表种启停（2026-10-30）：来自计费默认接口，跟着台账走。
+const waterEnabled = computed(() => billingDefaults.value.waterEnabled)
 const elecEnabled = computed(() => billingDefaults.value.elecEnabled)
 const gasEnabled = computed(() => billingDefaults.value.gasEnabled)
 
@@ -469,6 +594,7 @@ const meterBlocks = computed((): {
   ]
   return blocks.filter((m) => {
     // 表种开关：关掉电表/燃气表后不出现对应的块
+    if (m.meter === 'water' && !waterEnabled.value) return false
     if (m.meter === 'elec' && !elecEnabled.value) return false
     if (m.meter === 'gas' && !gasEnabled.value) return false
     // 峰谷分时：电费在上方单独成块，这里不再重复
@@ -537,10 +663,6 @@ function gasPreview(f: Bill | null): number {
 // 当前表单的缴费周期覆盖月数（月付 1 / 两月付 2 / 季付 3 / 半年付 6 / 年付 12）：
 // 租金输入框用它标注"本期覆盖 N 个月"，文案不再写死季付 ×3。
 const readingCycleMonths = computed(() => cycleMonths(readingForm.value?.pay_cycle))
-
-function fmtRead(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
 
 // 抄表读数文案（带单位）：包月水费不看表读数，直接标"包月"；按吨显示 上月→本月 吨
 
@@ -642,6 +764,7 @@ async function loadReadingData() {
 // 上月读数取上一期账单的本月读数，无历史则房间底数——与后端 prefillReadings 同口径）
 function selectReadingCandidate(c: ReadingCandidate | null) {
   manualEdit.value = false
+  depositDirty.value = false
   if (!c) {
     readingForm.value = null
     readingIsNew.value = false
@@ -653,7 +776,7 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
   if (c.bill) {
     readingBillId.value = c.bill.id
     readingRoomId.value = 0
-    readingForm.value = { ...c.bill, water_mode: c.bill.water_mode || 'meter' }
+    readingForm.value = { ...c.bill, water_mode: c.bill.water_mode || 'meter', calculation_mode: c.bill.calculation_mode || 'auto' }
     readingIsNew.value = false
   } else {
     const room = c.room
@@ -687,6 +810,7 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
     readingRoomId.value = room.id
     readingForm.value = {
       id: 0, room_id: room.id, period: readingPeriod.value, room_no: room.room_no,
+      coverage_start: "", coverage_end: "", calculation_mode: "auto",
       tenant_name: room.current_tenants?.map((t) => t.name).join('、') || '—',
       rent: Math.round((room.default_rent || 0) * months * 100) / 100,
       water_last: waterLast, water_now: waterLast,
@@ -703,6 +827,7 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
       gas_price: (room.gas_price || 0) > 0 ? room.gas_price : billingDefaults.value.gasPrice,
       sanitation_fee: Math.round((room.default_sanitation_fee || 0) * months * 100) / 100,
       management_fee: Math.round((room.default_management_fee || 0) * months * 100) / 100,
+      deposit_fee: 0, extra_amount: 0, total_amount: 0,
       // 该房生效的"不参与计费项目"（租户勾选），预估费用按 0 计；服务端建账时同口径
       excluded_fees: billing?.excluded_fees ?? [],
     } as Bill
@@ -790,6 +915,7 @@ function onReadingPick(e: Event) {
 function readingTotal(): number {
   const f = readingForm.value
   if (!f) return 0
+  if (f.calculation_mode === "manual") return Number(f.total_amount || 0)
   // 与服务端 recalc 同口径：被排除的项目按 0 计。
   const builtin =
     (feeExcluded('rent') ? 0 : (f.rent || 0)) +
@@ -798,9 +924,11 @@ function readingTotal(): number {
     (feeExcluded('gas') ? 0 : gasPreview(f)) +
     (feeExcluded('sanitation') ? 0 : (f.sanitation_fee || 0)) +
     (feeExcluded('management') ? 0 : (f.management_fee || 0))
-  // 自定义收费项目/押金（逐项或兜底汇总）+ 上期结转，均来自服务端预览。
-  const extra = additionalRows.value.reduce((sum, row) => sum + (row.amount || 0), 0)
-  const t = builtin + extra + previewCarry.value
+  // 自定义收费项目（显式本单费用或默认预览）+ 押金 + 上期结转。
+  const extra = f.extra_items !== undefined
+    ? f.extra_items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+    : additionalRows.value.reduce((sum, row) => sum + (row.amount || 0), 0)
+  const t = builtin + extra + (f.deposit_fee || 0) + previewCarry.value
   return Math.round(t * 100) / 100
 }
 
@@ -831,6 +959,13 @@ async function saveReading() {
   f.elec_valley_last = num(f.elec_valley_last)
   f.gas_now = num(f.gas_now)
   f.gas_last = num(f.gas_last)
+  f.sanitation_fee = num(f.sanitation_fee)
+  f.management_fee = num(f.management_fee)
+  f.deposit_fee = num(f.deposit_fee)
+  f.total_amount = num(f.total_amount)
+  if (f.extra_items) {
+    for (const item of f.extra_items) item.amount = num(item.amount)
+  }
   f.remark = text(f.remark)
   // 包月水费不看抄表，读数倒挂不拦；峰谷电表按分路校验；
   // 关掉的表种也不拦（界面上本来就不显示，残留的历史读数不该拦住本期开票）。
@@ -854,24 +989,31 @@ async function saveReading() {
   saving.value = true
   readingError.value = ''
   try {
-    // 无账单：带读数直建账单，租金与备注一并提交（remark 是 createBill 新增参数，
-    // 用来记录"租金对应哪个租期"）；有账单：更新读数、租金与备注。
+    // 未手动改费用时只提交读数与计费口径，让服务端按租户/房间默认值与天数模式算；
+    // 手动改过费用时才把显式金额一并提交，保证“显式输入 > 默认值”。
+    const base = {
+      water_now: f.water_now, elec_now: f.elec_now, gas_now: f.gas_now,
+      elec_peak_now: f.elec_tou ? f.elec_peak_now : undefined,
+      elec_valley_now: f.elec_tou ? f.elec_valley_now : undefined,
+      coverage_start: f.coverage_start || undefined,
+      coverage_end: f.coverage_end || undefined,
+      calculation_mode: f.calculation_mode || "auto",
+      remark: f.remark,
+    }
+    const explicit = (manualEdit.value || f.extra_items !== undefined) ? {
+      elec_peak_price: f.elec_tou ? f.elec_peak_price : undefined,
+      elec_valley_price: f.elec_tou ? f.elec_valley_price : undefined,
+      water_mode: f.water_mode === "monthly" ? "monthly" as const : "meter" as const,
+      water_price: f.water_price, elec_price: f.elec_price, gas_price: f.gas_price,
+      bill_water_amount: f.bill_water_amount,
+      bill_elec_amount: f.bill_elec_amount,
+      bill_gas_amount: f.bill_gas_amount,
+      rent: f.rent, sanitation_fee: f.sanitation_fee, management_fee: f.management_fee,
+      deposit_fee: depositDirty.value ? f.deposit_fee : undefined, extra_items: f.extra_items, total_amount: f.total_amount,
+    } : {}
     const res = readingIsNew.value
-      ? await createBill(f.room_id, f.period, {
-          water_now: f.water_now, elec_now: f.elec_now, gas_now: f.gas_now,
-          // 峰谷分时房：本月峰/谷读数与单价一并提交（服务端只对 TOU 房生效）
-          elec_peak_now: f.elec_tou ? f.elec_peak_now : undefined,
-          elec_valley_now: f.elec_tou ? f.elec_valley_now : undefined,
-          elec_peak_price: f.elec_tou ? f.elec_peak_price : undefined,
-          elec_valley_price: f.elec_tou ? f.elec_valley_price : undefined,
-          water_mode: f.water_mode === 'monthly' ? 'monthly' : 'meter',
-          water_price: f.water_price, elec_price: f.elec_price, gas_price: f.gas_price,
-          bill_water_amount: f.bill_water_amount,
-          bill_elec_amount: f.bill_elec_amount,
-          bill_gas_amount: f.bill_gas_amount,
-          rent: f.rent, remark: f.remark,
-        })
-      : await updateBill(f.id, f)
+      ? await createBill(f.room_id, f.period, { ...base, ...explicit })
+      : await updateBill(f.id, { room_id: f.room_id, period: f.period, ...base, ...explicit })
     if (res.data?.code === 0) {
       toast(`已保存 ${f.room_no} ${f.period} 抄表读数${readingIsNew.value ? '（已生成账单）' : ''}`)
       rememberMeterPeriod(f.period)

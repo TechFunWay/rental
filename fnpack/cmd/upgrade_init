@@ -1,5 +1,453 @@
 #!/bin/bash
 
-### This script is called before the user upgrades the application.
+### fnOS 升级前守卫：核对旧进程数据目录、核心行数，并创建可验证的一致快照。
+### 任何一步失败都非零退出，阻止飞牛继续升级；正常首次安装不走本脚本。
 
+set -u
+
+META_FILE=".upgrade_guard.json"
+SNAPSHOT_FILE=".upgrade_guard_snapshot"
+SNAPSHOT_SHA_FILE=".upgrade_guard_snapshot_sha256"
+FILES_SNAPSHOT_FILE=".upgrade_guard_files_snapshot"
+BLOCK_FILE=".upgrade_guard_blocked"
+FAILED_META_FILE=".upgrade_guard_failed.json"
+TABLES="users system_configs orgs user_orgs rooms tenants tenant_members contracts tenant_attachments tenant_fee_items tenant_applications room_applications tenant_change_requests bills bill_payment_requests bill_items payments fee_items meter_records meter_photos room_photos room_items room_item_photos lease_renewals checkout_settlements checkout_settlement_items custom_order_sources custom_order_payment_requests rental_custom_meters rental_custom_meter_readings rental_custom_meter_allocations rental_custom_meter_shares file_cleanup_outbox rental_business_configs"
+snapshot=""
+snapshot_created=0
+files_manifest=""
+files_manifest_created=0
+files_snapshot=""
+files_snapshot_created=0
+files_snapshot_tmp=""
+
+fail() {
+    printf '[升级保护] %s\n' "$*" >&2
+    printf '%s\n' "[升级保护] 升级已阻止，原数据未被修改。请检查飞牛存储卷与数据目录挂载，确认旧数据可访问后重试；不要在空目录上继续升级。" >&2
+    exit 1
+}
+
+cleanup() {
+    if [ "${snapshot_created}" -eq 1 ] && [ -n "${snapshot}" ]; then
+        rm -f -- "${snapshot}"
+    fi
+    if [ "${files_manifest_created}" -eq 1 ] && [ -n "${files_manifest}" ]; then
+        rm -f -- "${files_manifest}"
+    fi
+    if [ "${files_snapshot_created}" -eq 1 ] && [ -n "${files_snapshot}" ]; then
+        rm -rf -- "${files_snapshot}"
+    fi
+    if [ -n "${files_snapshot_tmp}" ]; then
+        rm -rf -- "${files_snapshot_tmp}"
+    fi
+}
+trap cleanup EXIT
+
+json_escape() {
+    local value=$1
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    value=${value//$'\n'/\\n}
+    value=${value//$'\r'/\\r}
+    value=${value//$'\t'/\\t}
+    printf '%s' "${value}"
+}
+
+sha256_file() {
+    local file=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "${file}" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "${file}" | awk '{print $1}'
+    else
+        return 1
+    fi
+}
+
+data_dir_from_process() {
+    local pid=$1 arg previous="" cmdline
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        while IFS= read -r -d '' arg; do
+            if [ "${previous}" = "-data-dir" ]; then
+                printf '%s' "${arg}"
+                return 0
+            fi
+            case "${arg}" in
+                -data-dir=*)
+                    printf '%s' "${arg#-data-dir=}"
+                    return 0
+                    ;;
+            esac
+            previous="${arg}"
+        done < "/proc/${pid}/cmdline"
+    fi
+
+    # macOS/非 proc 环境只用于脚本演练；fnOS Linux 优先走上面的 NUL 分隔参数。
+    cmdline=$(ps -p "${pid}" -o command= 2>/dev/null) || return 1
+    if [[ "${cmdline}" =~ (^|[[:space:]])-data-dir=([^[:space:]]+) ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
+        return 0
+    fi
+    if [[ "${cmdline}" =~ (^|[[:space:]])-data-dir[[:space:]]+([^[:space:]]+) ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"
+        return 0
+    fi
+    return 1
+}
+
+find_rental_process() {
+    local cmdline pid first arg found=""
+    [ -d /proc ] || return 1
+    for cmdline in /proc/[0-9]*/cmdline; do
+        [ -r "${cmdline}" ] || continue
+        pid=${cmdline#/proc/}
+        pid=${pid%/cmdline}
+        IFS= read -r -d '' first < "${cmdline}" 2>/dev/null || continue
+        case "$(basename -- "${first}")" in
+            rental|rental-*) ;;
+            *) continue ;;
+        esac
+        while IFS= read -r -d '' arg; do
+            case "${arg}" in
+                -data-dir|-data-dir=*)
+                    if [ -n "${found}" ] && [ "${found}" != "${pid}" ]; then
+                        return 2
+                    fi
+                    found="${pid}"
+                    break
+                    ;;
+            esac
+        done < "${cmdline}"
+    done
+    [ -n "${found}" ] || return 1
+    printf '%s' "${found}"
+}
+
+[ -n "${TRIM_PKGVAR:-}" ] || fail "缺少 TRIM_PKGVAR，无法确定旧数据目录。"
+DATA_DIR="${TRIM_PKGVAR}"
+[ -d "${DATA_DIR}" ] || fail "旧数据目录不存在：${DATA_DIR}"
+
+if [ -e "${DATA_DIR}/${BLOCK_FILE}" ] || [ -L "${DATA_DIR}/${BLOCK_FILE}" ] || \
+   [ -e "${DATA_DIR}/${FAILED_META_FILE}" ] || [ -L "${DATA_DIR}/${FAILED_META_FILE}" ]; then
+    printf '[升级保护] 上次升级已停用新库，当前处于人工恢复保护状态。\n' >&2
+    for marker in "${DATA_DIR}/${BLOCK_FILE}" "${DATA_DIR}/${FAILED_META_FILE}"; do
+        [ -f "${marker}" ] && [ ! -L "${marker}" ] && cat "${marker}" >&2 2>/dev/null
+    done
+    exit 1
+fi
+for block_tmp in "${DATA_DIR}"/.upgrade_guard_blocked.tmp.*; do
+    if [ -e "${block_tmp}" ] || [ -L "${block_tmp}" ]; then
+        printf '[升级保护] 检测到未完成的升级保护标记写入，当前处于启动封锁状态。\n' >&2
+        [ -f "${block_tmp}" ] && [ ! -L "${block_tmp}" ] && cat "${block_tmp}" >&2 2>/dev/null
+        exit 1
+    fi
+done
+if [ -e "${DATA_DIR}/${META_FILE}" ]; then
+    fail "存在尚未完成启动校验的升级记录，请先按 .upgrade_guard_blocked 提示恢复或确认数据后重试。"
+fi
+
+DATA_DIR=$(CDPATH= cd -- "${DATA_DIR}" && pwd -P) || fail "无法解析旧数据目录。"
+files_manifest="${DATA_DIR}/.upgrade_guard_files"
+DB_FILE="${DATA_DIR}/db/rental.db"
+[ -f "${DB_FILE}" ] || fail "旧数据库不存在：${DB_FILE}"
+[ -s "${DB_FILE}" ] || fail "旧数据库为空：${DB_FILE}"
+
+PID_FILE="${DATA_DIR}/app.pid"
+old_pid=""
+if [ -r "${PID_FILE}" ]; then
+    candidate_pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    case "${candidate_pid}" in
+        ''|*[!0-9]*) ;;
+        *)
+            if kill -0 "${candidate_pid}" 2>/dev/null; then
+                old_pid="${candidate_pid}"
+            fi
+            ;;
+    esac
+fi
+if [ -z "${old_pid}" ]; then
+    discover_status=0
+    old_pid=$(find_rental_process) || discover_status=$?
+    if [ "${discover_status}" -eq 2 ]; then
+        fail "检测到多个带 -data-dir 的租房进程，无法确定唯一旧数据目录。"
+    fi
+fi
+
+if [ -n "${old_pid}" ] && kill -0 "${old_pid}" 2>/dev/null; then
+    process_data_dir=$(data_dir_from_process "${old_pid}") || fail "无法从旧进程 ${old_pid} 的命令行读取 -data-dir。"
+    [ -n "${process_data_dir}" ] || fail "旧进程 ${old_pid} 未显式传入 -data-dir。"
+    case "${process_data_dir}" in
+        /*) ;;
+        *)
+            process_cwd=$(readlink "/proc/${old_pid}/cwd" 2>/dev/null || true)
+            [ -n "${process_cwd}" ] || fail "无法解析旧进程相对数据目录。"
+            process_data_dir="${process_cwd}/${process_data_dir}"
+            ;;
+    esac
+    process_data_dir=$(CDPATH= cd -- "${process_data_dir}" 2>/dev/null && pwd -P) || fail "旧进程 -data-dir 指向的目录不存在：${process_data_dir}"
+    [ "${process_data_dir}" = "${DATA_DIR}" ] || fail "旧进程 -data-dir（${process_data_dir}）与升级目标数据目录（${DATA_DIR}）不一致。"
+    fail "检测到旧进程 ${old_pid} 仍在运行；请先停止应用或冻结写入后再升级。"
+fi
+
+mkdir -p "${DATA_DIR}/backups" || fail "无法创建快照目录：${DATA_DIR}/backups"
+snapshot="${DATA_DIR}/backups/upgrade_$(date +%Y%m%d_%H%M%S).db"
+suffix=1
+while [ -e "${snapshot}" ] || [ -e "${snapshot}.files" ]; do
+    snapshot="${DATA_DIR}/backups/upgrade_$(date +%Y%m%d_%H%M%S)-${suffix}.db"
+    suffix=$((suffix + 1))
+done
+snapshot_created=1
+files_manifest_created=1
+files_snapshot="${snapshot}.files"
+files_snapshot_created=1
+
+if command -v python3 >/dev/null 2>&1 && [ "${RENTAL_UPGRADE_GUARD_BACKEND:-auto}" != "sqlite3" ]; then
+    python3 - "${DB_FILE}" "${snapshot}" "${DATA_DIR}" "${TABLES}" <<'PY' || fail "创建或校验一致快照失败（python3）。"
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import urllib.parse
+
+source, snapshot, data_dir, tables_text = sys.argv[1:5]
+tables = tables_text.split()
+
+def atomic_write(path, text):
+    fd, temporary = tempfile.mkstemp(prefix=".upgrade-guard-", dir=data_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+def source_files_manifest():
+    lines = []
+    for tree in ("attachments", "contracts"):
+        root = os.path.join(data_dir, tree)
+        if not os.path.lexists(root):
+            continue
+        if os.path.islink(root) or not os.path.isdir(root):
+            raise RuntimeError("附件目录包含符号链接或非目录: %s" % root)
+        for directory, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in list(dirnames):
+                candidate = os.path.join(directory, name)
+                if os.path.islink(candidate):
+                    raise RuntimeError("附件目录包含符号链接: %s" % candidate)
+            dirnames.sort()
+            for name in filenames:
+                file_path = os.path.join(directory, name)
+                if os.path.islink(file_path) or not os.path.isfile(file_path):
+                    raise RuntimeError("附件目录包含符号链接或特殊文件: %s" % file_path)
+                rel = os.path.relpath(file_path, data_dir).replace(os.sep, "/")
+                if "\n" in rel or "\r" in rel:
+                    raise RuntimeError("附件路径包含换行，无法生成安全清单: %s" % rel)
+                hasher = hashlib.sha256()
+                with open(file_path, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+                lines.append("%s  %s\n" % (hasher.hexdigest(), rel))
+    return sorted(lines)
+
+def build_files_snapshot():
+    source_lines = source_files_manifest()
+    final = snapshot + ".files"
+    if os.path.lexists(final):
+        raise RuntimeError("升级前附件快照已存在: %s" % final)
+    temporary = tempfile.mkdtemp(prefix=".upgrade-files-", dir=os.path.dirname(snapshot))
+    try:
+        for tree in ("attachments", "contracts"):
+            os.makedirs(os.path.join(temporary, tree), mode=0o700)
+        for line in source_lines:
+            checksum, rel = line.rstrip("\n").split("  ", 1)
+            source_path = os.path.join(data_dir, rel)
+            target_path = os.path.join(temporary, rel)
+            os.makedirs(os.path.dirname(target_path), mode=0o700, exist_ok=True)
+            hasher = hashlib.sha256()
+            with open(source_path, "rb") as source_handle, open(target_path, "xb") as target_handle:
+                for chunk in iter(lambda: source_handle.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+                    target_handle.write(chunk)
+                target_handle.flush()
+                os.fsync(target_handle.fileno())
+            os.chmod(target_path, 0o600)
+            if hasher.hexdigest() != checksum:
+                raise RuntimeError("附件复制后哈希不一致: %s" % rel)
+        if source_files_manifest() != source_lines:
+            raise RuntimeError("附件/合同在快照期间发生变化，请停止写入后重试")
+        content = "".join(source_lines)
+        manifest_path = os.path.join(data_dir, ".upgrade_guard_files")
+        atomic_write(manifest_path, content)
+        os.replace(temporary, final)
+        temporary = ""
+        return manifest_path, hashlib.sha256(content.encode("utf-8")).hexdigest(), final
+    finally:
+        if temporary and os.path.exists(temporary):
+            shutil.rmtree(temporary)
+
+try:
+    uri = "file:" + urllib.parse.quote(source, safe="/") + "?mode=ro"
+    src = sqlite3.connect(uri, uri=True, timeout=30)
+    src.execute("PRAGMA busy_timeout=30000")
+    dst = sqlite3.connect(snapshot, timeout=30)
+    src.backup(dst)
+    dst.close()
+    src.close()
+    os.chmod(snapshot, 0o600)
+
+    check = sqlite3.connect("file:" + urllib.parse.quote(snapshot, safe="/") + "?mode=ro", uri=True)
+    try:
+        integrity = check.execute("PRAGMA integrity_check").fetchall()
+        if integrity != [("ok",)]:
+            raise RuntimeError("快照完整性检查失败: %r" % (integrity,))
+        hasher = hashlib.sha256()
+        with open(snapshot, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                hasher.update(chunk)
+        snapshot_sha256 = hasher.hexdigest()
+        counts = {}
+        for table in tables:
+            exists = check.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+            counts[table] = check.execute('SELECT COUNT(*) FROM "%s"' % table.replace('"', '""')).fetchone()[0] if exists else 0
+        if counts.get("users", 0) <= 0:
+            raise RuntimeError("旧数据库没有任何账号，拒绝按升级继续")
+    finally:
+        check.close()
+
+    files_manifest, files_sha256, files_snapshot = build_files_snapshot()
+
+    metadata = {
+        "version": 1,
+        "source_db": source,
+        "snapshot": snapshot,
+        "snapshot_sha256": snapshot_sha256,
+        "files_manifest": files_manifest,
+        "files_sha256": files_sha256,
+        "files_snapshot": files_snapshot,
+        "counts": counts,
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    # 元数据必须最后写：侧车文件失败时不能留下指向已清理快照的元数据。
+    atomic_write(os.path.join(data_dir, ".upgrade_guard_snapshot"), snapshot + "\n")
+    atomic_write(os.path.join(data_dir, ".upgrade_guard_snapshot_sha256"), snapshot_sha256 + "\n")
+    atomic_write(os.path.join(data_dir, ".upgrade_guard_files_snapshot"), files_snapshot + "\n")
+    atomic_write(os.path.join(data_dir, ".upgrade_guard.json"), json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
+    print(" ".join("%s=%d" % (table, counts[table]) for table in tables))
+except Exception as exc:
+    print("[升级保护] 一致快照校验失败：%s" % exc, file=sys.stderr)
+    sys.exit(1)
+PY
+elif command -v sqlite3 >/dev/null 2>&1; then
+    (CDPATH= cd -- "${DATA_DIR}/backups" && sqlite3 -cmd ".timeout 30000" "${DB_FILE}" ".backup '$(basename -- "${snapshot}")'") || fail "创建一致快照失败（sqlite3）。"
+    [ -s "${snapshot}" ] || fail "一致快照为空。"
+    integrity=$(sqlite3 -readonly "${snapshot}" "PRAGMA integrity_check;" 2>/dev/null) || fail "无法校验一致快照。"
+    [ "${integrity}" = "ok" ] || fail "一致快照完整性检查失败。"
+    snapshot_sha256=$(sha256_file "${snapshot}") || fail "系统缺少 sha256sum/shasum，无法生成升级前快照校验和。"
+    case "${snapshot_sha256}" in
+        *[!0-9a-fA-F]*|'') fail "升级前快照校验和无效。" ;;
+    esac
+    [ "${#snapshot_sha256}" -eq 64 ] || fail "升级前快照校验和长度无效。"
+
+    sqlite_count() {
+        local table=$1 exists
+        exists=$(sqlite3 -readonly "${snapshot}" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='${table}';" 2>/dev/null) || return 1
+        if [ "${exists}" = "0" ]; then
+            printf '0'
+            return 0
+        fi
+        sqlite3 -readonly "${snapshot}" "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null
+    }
+
+    counts_json="{"
+    separator=""
+    for table in ${TABLES}; do
+        count=$(sqlite_count "${table}") || fail "读取关键行数失败：${table}"
+        counts_json="${counts_json}${separator}\"$(json_escape "${table}")\":${count}"
+        separator=","
+    done
+    counts_json="${counts_json}}"
+    users_count=$(sqlite_count users) || fail "读取账号数失败。"
+    [ "${users_count}" -gt 0 ] || fail "旧数据库没有任何账号，拒绝按升级继续。"
+
+    files_manifest_created=1
+    files_snapshot_tmp="${files_snapshot}.tmp.$$"
+    [ ! -e "${files_snapshot_tmp}" ] || fail "升级前附件临时快照已存在：${files_snapshot_tmp}"
+    mkdir -p "${files_snapshot_tmp}/attachments" "${files_snapshot_tmp}/contracts" || fail "创建升级前附件快照目录失败。"
+    : > "${files_manifest}" || fail "创建升级前附件清单失败。"
+    for tree in attachments contracts; do
+        tree_root="${DATA_DIR}/${tree}"
+        [ -e "${tree_root}" ] || continue
+        [ ! -L "${tree_root}" ] || fail "升级前附件目录不能是符号链接：${tree_root}"
+        [ -d "${tree_root}" ] || fail "升级前附件路径不是目录：${tree_root}"
+        if [ -n "$(find "${tree_root}" -type l -print -quit 2>/dev/null)" ]; then
+            fail "升级前附件目录包含符号链接：${tree_root}"
+        fi
+        while IFS= read -r -d '' file_path; do
+            rel_path="${file_path#"${DATA_DIR}/"}"
+            target_path="${files_snapshot_tmp}/${rel_path}"
+            mkdir -p "$(dirname -- "${target_path}")" || fail "创建附件快照子目录失败：${rel_path}"
+            cp -p -- "${file_path}" "${target_path}" || fail "复制升级前附件失败：${rel_path}"
+            file_hash=$(sha256_file "${target_path}") || fail "计算附件快照哈希失败：${rel_path}"
+            printf '%s  %s\n' "${file_hash}" "${rel_path}" >> "${files_manifest}" || fail "写入升级前附件清单失败。"
+        done < <(find "${tree_root}" -type f -print0 2>/dev/null)
+    done
+    LC_ALL=C sort -o "${files_manifest}" "${files_manifest}" || fail "排序升级前附件清单失败。"
+
+    # 再扫一遍源目录，确认复制期间没有新增、删除或内容变化；否则快照不能
+    # 与数据库恢复点视为一致，必须阻止升级。
+    source_after="${files_snapshot_tmp}/.source-after"
+    : > "${source_after}" || fail "创建附件复核清单失败。"
+    for tree in attachments contracts; do
+        tree_root="${DATA_DIR}/${tree}"
+        [ -e "${tree_root}" ] || continue
+        while IFS= read -r -d '' file_path; do
+            rel_path="${file_path#"${DATA_DIR}/"}"
+            file_hash=$(sha256_file "${file_path}") || fail "复核附件哈希失败：${rel_path}"
+            printf '%s  %s\n' "${file_hash}" "${rel_path}" >> "${source_after}" || fail "写入附件复核清单失败。"
+        done < <(find "${tree_root}" -type f -print0 2>/dev/null)
+    done
+    LC_ALL=C sort -o "${source_after}" "${source_after}" || fail "排序附件复核清单失败。"
+    cmp -s "${files_manifest}" "${source_after}" || fail "附件/合同在快照期间发生变化，请停止写入后重试。"
+    rm -f -- "${source_after}" || fail "清理附件复核清单失败。"
+    mv -- "${files_snapshot_tmp}" "${files_snapshot}" || fail "保存升级前附件快照失败。"
+    files_snapshot_tmp=""
+    files_sha256=$(sha256_file "${files_manifest}") || fail "计算升级前附件清单哈希失败。"
+    [ "${#files_sha256}" -eq 64 ] || fail "升级前附件清单哈希长度无效。"
+
+    created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    meta_tmp="${DATA_DIR}/.upgrade_guard.json.tmp.$$"
+    {
+        printf '{\n'
+        printf '  "version": 1,\n'
+        printf '  "source_db": "%s",\n' "$(json_escape "${DB_FILE}")"
+        printf '  "snapshot": "%s",\n' "$(json_escape "${snapshot}")"
+        printf '  "snapshot_sha256": "%s",\n' "${snapshot_sha256}"
+        printf '  "files_manifest": "%s",\n' "$(json_escape "${files_manifest}")"
+        printf '  "files_sha256": "%s",\n' "${files_sha256}"
+        printf '  "files_snapshot": "%s",\n' "$(json_escape "${files_snapshot}")"
+        printf '  "counts": %s,\n' "${counts_json}"
+        printf '  "created_at": "%s"\n' "${created_at}"
+        printf '}\n'
+    } > "${meta_tmp}" || fail "写入升级保护记录失败。"
+    printf '%s\n' "${snapshot}" > "${DATA_DIR}/${SNAPSHOT_FILE}" || fail "保存快照路径失败。"
+    printf '%s\n' "${snapshot_sha256}" > "${DATA_DIR}/${SNAPSHOT_SHA_FILE}" || fail "保存快照校验和失败。"
+    printf '%s\n' "${files_snapshot}" > "${DATA_DIR}/${FILES_SNAPSHOT_FILE}" || fail "保存附件快照路径失败。"
+    mv -f "${meta_tmp}" "${DATA_DIR}/${META_FILE}" || fail "保存升级保护记录失败。"
+    chmod 600 "${snapshot}" 2>/dev/null || true
+    printf '%s\n' "${counts_json}"
+else
+    fail "系统缺少 python3/sqlite3，无法创建 SQLite 一致快照；请先安装其一或手动备份旧数据库后再升级。"
+fi
+
+snapshot_created=0
+files_manifest_created=0
+files_snapshot_created=0
+printf '[升级保护] 升级前一致快照已创建：%s\n' "${snapshot}"
+printf '[升级保护] 关键行数已记录，启动后将再次核对账号与业务数据。\n'
 exit 0

@@ -1,5 +1,137 @@
 <template>
   <div class="page-container animate-fade-in">
+    <!-- ============ 全盘备份 ============ -->
+    <div class="surface rounded-2xl overflow-hidden">
+      <div class="flex flex-wrap items-start justify-between gap-3 p-4 sm:p-6 border-b border-border">
+        <div class="flex items-start gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-brand-500/10 text-brand-500 dark:text-brand-300 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16v13H4zM2 4h20v3H2zM9 12h6"/></svg>
+          </div>
+          <div class="min-w-0">
+            <h2 class="text-base font-bold text-foreground">全盘备份（数据库 + 合同 + 附件）</h2>
+            <p class="text-xs sm:text-sm text-muted-foreground mt-1 leading-relaxed">
+              打包 SQLite 数据库、<code class="px-1 rounded bg-muted text-xs">attachments</code> 与
+              <code class="px-1 rounded bg-muted text-xs">contracts</code>，并附逐文件校验清单。
+              存放于 <code class="px-1 rounded bg-muted text-xs">{{ fullBackupDir || 'full-backups/' }}</code>，
+              保留最近 {{ fullKeepCount }} 份。旧 .db 备份仍可在下方单独使用。
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button class="btn-brand !px-4 !py-2" :disabled="creatingFull" @click="handleFullCreate">
+            {{ creatingFull ? '备份中…' : '立即全盘备份' }}
+          </button>
+          <button class="btn-ghost !px-4 !py-2" :disabled="uploadingFull" @click="fullFileInput?.click()">
+            {{ uploadingFull ? '上传中…' : '上传全盘备份' }}
+          </button>
+          <input
+            ref="fullFileInput"
+            type="file"
+            accept=".zip,application/zip"
+            class="hidden"
+            @change="handleFullUploadFile"
+          />
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-6 border-b border-border">
+        <div class="min-w-0">
+          <h3 class="text-sm font-bold text-foreground">全盘备份文件</h3>
+          <p class="text-xs sm:text-sm text-muted-foreground mt-0.5">共 {{ fullItems.length }} 份 · 新的在前</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button @click="loadFull" class="btn-ghost !px-4 !py-2">刷新</button>
+        </div>
+      </div>
+
+      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <span class="text-xs text-muted-foreground">共 {{ fullItems.length }} 份</span>
+        <TableColumnSettings
+          class="hidden md:inline-flex"
+          :columns="fullBackupColumns"
+          :visible="isFullBackupColumnVisible"
+          :toggle="toggleFullBackupColumn"
+          :reset="resetFullBackupColumns"
+          :sticky-action="fullBackupStickyAction"
+          :toggle-sticky-action="toggleFullBackupStickyAction"
+          show-sticky-toggle
+        />
+      </div>
+
+      <!-- 桌面：表格 -->
+      <div class="hidden md:block overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
+              <th v-if="isFullBackupColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
+              <th v-if="isFullBackupColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
+              <th v-if="isFullBackupColumnVisible('file_count')" class="py-3.5 px-4 font-semibold">文件数</th>
+              <th v-if="isFullBackupColumnVisible('created_at')" class="py-3.5 px-4 font-semibold">创建时间</th>
+              <th class="py-3.5 px-6 font-semibold text-right" :class="{ 'sticky-action-column': fullBackupStickyAction }">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            <tr v-for="item in fullItems" :key="item.name" class="hover:bg-muted/50 transition-colors">
+              <td v-if="isFullBackupColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <code class="text-xs truncate">{{ item.name }}</code>
+                  <span v-if="!item.manifest_valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0">清单损坏</span>
+                  <span v-else-if="!item.valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0" :title="item.validation_error || '归档校验失败'">不可恢复</span>
+                  <span v-else-if="item.reason === 'pre_restore'" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 shrink-0">恢复前快照</span>
+                  <span v-else-if="item.missing_files" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 shrink-0" :title="'备份已完成，但这些历史附件/合同文件当时已缺失'">{{ item.missing_files }} 个文件缺失</span>
+                </div>
+              </td>
+              <td v-if="isFullBackupColumnVisible('size')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatSize(item.size) }}</td>
+              <td v-if="isFullBackupColumnVisible('file_count')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ item.file_count }}</td>
+              <td v-if="isFullBackupColumnVisible('created_at')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatTime(item.created_at) }}</td>
+              <td class="py-3.5 px-6 text-right whitespace-nowrap" :class="{ 'sticky-action-column': fullBackupStickyAction }">
+                <button @click="handleFullDownload(item)" class="text-sm font-medium text-brand-600 dark:text-brand-300 hover:underline mr-4">下载</button>
+                <button
+                  @click="confirmFullRestore = { show: true, name: item.name }"
+                  :disabled="!item.valid || restoringFull"
+                  class="text-sm font-medium text-amber-600 dark:text-amber-300 hover:underline mr-4 disabled:opacity-40"
+                >恢复</button>
+                <button @click="confirmFullDelete = { show: true, name: item.name }" class="text-sm font-medium text-destructive hover:underline">删除</button>
+              </td>
+            </tr>
+            <tr v-if="fullItems.length === 0">
+              <td :colspan="visibleFullBackupColumns.length" class="py-12 text-center text-sm text-muted-foreground">
+                还没有全盘备份：点击「立即全盘备份」，或上传本机保存的 .zip 全盘备份。
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 手机：卡片化，避免横向溢出 -->
+      <div class="md:hidden p-2 space-y-1.5">
+        <div v-for="item in fullItems" :key="item.name" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
+          <div class="flex items-center gap-2 min-w-0">
+            <code class="text-xs text-foreground font-medium min-w-0 flex-1 truncate">{{ item.name }}</code>
+            <span v-if="!item.manifest_valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0">清单损坏</span>
+            <span v-else-if="!item.valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0" :title="item.validation_error || '归档校验失败'">不可恢复</span>
+            <span v-else-if="item.reason === 'pre_restore'" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 shrink-0">恢复前快照</span>
+            <span v-else-if="item.missing_files" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 shrink-0">{{ item.missing_files }} 个文件缺失</span>
+          </div>
+          <div class="text-[11px] text-muted-foreground truncate">
+            {{ formatTime(item.created_at) }} · {{ formatSize(item.size) }} · {{ item.file_count }} 个文件
+          </div>
+          <div class="flex items-center justify-end gap-3">
+            <button @click="handleFullDownload(item)" class="text-xs font-medium text-brand-600 dark:text-brand-300 min-h-10 px-1">下载</button>
+            <button
+              @click="confirmFullRestore = { show: true, name: item.name }"
+              :disabled="!item.valid || restoringFull"
+              class="text-xs font-medium text-amber-600 dark:text-amber-300 min-h-10 px-1 disabled:opacity-40"
+            >恢复</button>
+            <button @click="confirmFullDelete = { show: true, name: item.name }" class="text-xs font-medium text-destructive min-h-10 px-1">删除</button>
+          </div>
+        </div>
+        <div v-if="fullItems.length === 0" class="py-10 text-center text-sm text-muted-foreground">
+          还没有全盘备份，点上方「立即全盘备份」生成第一份。
+        </div>
+      </div>
+    </div>
+
     <!-- 自动备份说明 -->
     <div class="surface rounded-2xl p-5 sm:p-6">
       <div class="flex flex-wrap items-start justify-between gap-4">
@@ -14,7 +146,7 @@
               <code class="px-1.5 py-0.5 rounded bg-muted text-xs">{{ backupDir || 'backups/' }}</code> 下。
               自动备份默认每天 03:00 执行，保留最近 {{ keepCount }} 份；
               可在 <RouterLink to="/admin/configs" class="text-brand-500 dark:text-brand-300 hover:underline">系统配置</RouterLink> 中调整开关与数量。
-              换机或异地容灾时，可用「上传备份」把下载到本机的 .db 传回来。
+              .db 上传仅用于同版本数据库紧急恢复，不包含附件/合同，不用于换机；换机请使用上方「全盘备份」ZIP。
             </p>
           </div>
         </div>
@@ -26,7 +158,7 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
             {{ creating ? '备份中…' : '立即备份' }}
           </button>
-          <!-- 上传备份：换机 / 异地容灾时把下载到本机的 .db 传回来。
+          <!-- 上传备份：仅同版本数据库紧急恢复，不用于换机。
                严格两步——上传只入库不恢复，恢复仍点列表行的「恢复」。 -->
           <button
             class="btn-ghost !px-4 !py-2"
@@ -55,33 +187,49 @@
           <h2 class="text-lg font-bold text-foreground">备份文件</h2>
           <p class="text-sm text-muted-foreground">共 {{ items.length }} 份 · 新的在前</p>
         </div>
-        <button @click="load" class="btn-ghost !px-4 !py-2">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          刷新
-        </button>
+        <div class="flex items-center gap-2">
+          <button @click="load" class="btn-ghost !px-4 !py-2">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <span class="text-xs text-muted-foreground">共 {{ items.length }} 份</span>
+        <TableColumnSettings
+          class="hidden md:inline-flex"
+          :columns="backupColumns"
+          :visible="isBackupColumnVisible"
+          :toggle="toggleBackupColumn"
+          :reset="resetBackupColumns"
+          :sticky-action="backupStickyAction"
+          :toggle-sticky-action="toggleBackupStickyAction"
+          show-sticky-toggle
+        />
       </div>
 
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
-              <th class="py-3.5 px-6 font-semibold">文件名</th>
-              <th class="py-3.5 px-4 font-semibold">大小</th>
-              <th class="py-3.5 px-4 font-semibold">创建时间</th>
-              <th class="py-3.5 px-6 font-semibold text-right">操作</th>
+              <th v-if="isBackupColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
+              <th v-if="isBackupColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
+              <th v-if="isBackupColumnVisible('created_at')" class="py-3.5 px-4 font-semibold">创建时间</th>
+              <th class="py-3.5 px-6 font-semibold text-right" :class="{ 'sticky-action-column': backupStickyAction }">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="item in items" :key="item.name" class="hover:bg-muted/50 transition-colors">
-              <td class="py-3.5 px-6 font-medium text-foreground">
+              <td v-if="isBackupColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
                 <div class="flex items-center gap-2.5">
                   <svg class="w-4 h-4 text-brand-500 dark:text-brand-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a4 4 0 008 0V7m-12 0h16M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
                   <code class="text-xs">{{ item.name }}</code>
                 </div>
               </td>
-              <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatSize(item.size) }}</td>
-              <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatTime(item.created_at) }}</td>
-              <td class="py-3.5 px-6 text-right whitespace-nowrap">
+              <td v-if="isBackupColumnVisible('size')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatSize(item.size) }}</td>
+              <td v-if="isBackupColumnVisible('created_at')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatTime(item.created_at) }}</td>
+              <td class="py-3.5 px-6 text-right whitespace-nowrap" :class="{ 'sticky-action-column': backupStickyAction }">
                 <button @click="handleDownload(item)" class="text-sm font-medium text-brand-600 dark:text-brand-300 hover:underline mr-4">下载</button>
                 <button
                   @click="handleEmailBackup(item)"
@@ -93,7 +241,7 @@
               </td>
             </tr>
             <tr v-if="items.length === 0">
-              <td colspan="4" class="py-16 text-center">
+              <td :colspan="visibleBackupColumns.length" class="py-16 text-center">
                 <div class="flex flex-col items-center gap-3 text-muted-foreground">
                   <svg class="w-12 h-12 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
                   <span class="text-sm">还没有备份：点击右上角「立即备份」创建一份，或用「上传备份」把本机已有的备份传上来</span>
@@ -226,10 +374,26 @@
             共 {{ exportItems.length }} 份 · 新的在前 · 应用只保留最近 {{ exportKeepCount }} 份
           </p>
         </div>
-        <button @click="loadExports" class="btn-ghost !px-4 !py-2">
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          刷新
-        </button>
+        <div class="flex items-center gap-2">
+          <button @click="loadExports" class="btn-ghost !px-4 !py-2">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <span class="text-xs text-muted-foreground">共 {{ exportItems.length }} 份</span>
+        <TableColumnSettings
+          class="hidden md:inline-flex"
+          :columns="exportArchiveColumns"
+          :visible="isExportArchiveColumnVisible"
+          :toggle="toggleExportArchiveColumn"
+          :reset="resetExportArchiveColumns"
+          :sticky-action="exportArchiveStickyAction"
+          :toggle-sticky-action="toggleExportArchiveStickyAction"
+          show-sticky-toggle
+        />
       </div>
 
       <!-- 桌面：表格 -->
@@ -237,29 +401,29 @@
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
-              <th class="py-3.5 px-6 font-semibold">文件名</th>
-              <th class="py-3.5 px-4 font-semibold">大小</th>
-              <th class="py-3.5 px-4 font-semibold">导出时间</th>
-              <th class="py-3.5 px-6 font-semibold text-right">操作</th>
+              <th v-if="isExportArchiveColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
+              <th v-if="isExportArchiveColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
+              <th v-if="isExportArchiveColumnVisible('created_at')" class="py-3.5 px-4 font-semibold">导出时间</th>
+              <th class="py-3.5 px-6 font-semibold text-right" :class="{ 'sticky-action-column': exportArchiveStickyAction }">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="item in exportItems" :key="item.name" class="hover:bg-muted/50 transition-colors">
-              <td class="py-3.5 px-6 font-medium text-foreground">
+              <td v-if="isExportArchiveColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
                 <div class="flex items-center gap-2.5">
                   <svg class="w-4 h-4 text-brand-500 dark:text-brand-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a4 4 0 008 0V7m-12 0h16M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
                   <code class="text-xs">{{ item.name }}</code>
                 </div>
               </td>
-              <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatSize(item.size) }}</td>
-              <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatTime(item.created_at) }}</td>
-              <td class="py-3.5 px-6 text-right whitespace-nowrap">
+              <td v-if="isExportArchiveColumnVisible('size')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatSize(item.size) }}</td>
+              <td v-if="isExportArchiveColumnVisible('created_at')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ formatTime(item.created_at) }}</td>
+              <td class="py-3.5 px-6 text-right whitespace-nowrap" :class="{ 'sticky-action-column': exportArchiveStickyAction }">
                 <button @click="handleExportDownload(item)" class="text-sm font-medium text-brand-600 dark:text-brand-300 hover:underline mr-4">下载</button>
                 <button @click="confirmExportDelete = { show: true, name: item.name }" class="text-sm font-medium text-destructive hover:underline">删除</button>
               </td>
             </tr>
             <tr v-if="exportItems.length === 0">
-              <td colspan="4" class="py-12 text-center">
+              <td :colspan="visibleExportArchiveColumns.length" class="py-12 text-center">
                 <div class="flex flex-col items-center gap-3 text-muted-foreground">
                   <svg class="w-12 h-12 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                   <span class="text-sm">还没有导出存档，点右上角「立即导出」生成第一份</span>
@@ -309,6 +473,23 @@
     <Toast :message="toastMsg" :type="toastType" />
 
     <ConfirmDialog
+      v-model="confirmFullDelete.show"
+      title="删除全盘备份"
+      :message="`确定删除全盘备份 ${confirmFullDelete.name} 吗？此操作不可恢复。`"
+      confirm-type="danger"
+      @confirm="doFullDelete"
+    />
+
+    <ConfirmDialog
+      v-model="confirmFullRestore.show"
+      title="恢复全盘备份"
+      :message="`用 ${confirmFullRestore.name} 覆盖当前数据库、attachments 与 contracts？恢复前会自动创建一份全盘快照；飞牛/Docker 会自动重启，桌面版需手动重启，期间请勿操作。`"
+      confirm-type="danger"
+      confirm-text="确认恢复"
+      @confirm="doFullRestore"
+    />
+
+    <ConfirmDialog
       v-model="confirmExportDelete.show"
       title="删除导出存档"
       :message="`确定删除导出存档 ${confirmExportDelete.name} 吗？此操作不可恢复。`"
@@ -340,9 +521,20 @@ import { ref, computed, nextTick, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Toast from '../components/Toast.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
 import request from '../api/request'
 import { listBackups, createBackup, deleteBackup, downloadBackup, restoreBackup, type BackupItem } from '../api/system'
+import {
+  listFullBackups,
+  createFullBackup,
+  deleteFullBackup,
+  downloadFullBackup,
+  uploadFullBackup,
+  restoreFullBackup,
+  type FullBackupItem,
+} from '../api/fullBackup'
 import { updateConfig } from '../api/config'
+import { useResizableColumns } from '../composables/useResizableColumns'
 
 const items = ref<BackupItem[]>([])
 const backupDir = ref('')
@@ -351,6 +543,64 @@ const keepCount = ref(7)
 const creating = ref(false)
 const uploading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+
+const fullBackupColumns = [
+  { key: 'name', label: '文件名', defaultWidth: 320, minWidth: 240 },
+  { key: 'size', label: '大小', defaultWidth: 110, minWidth: 90 },
+  { key: 'file_count', label: '文件数', defaultWidth: 100, minWidth: 80 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 190, minWidth: 160 },
+  { key: 'operation', label: '操作', defaultWidth: 220, minWidth: 180, hideable: false },
+]
+const {
+  isVisible: isFullBackupColumnVisible,
+  toggleColumn: toggleFullBackupColumn,
+  resetColumns: resetFullBackupColumns,
+  stickyAction: fullBackupStickyAction,
+  toggleStickyAction: toggleFullBackupStickyAction,
+} = useResizableColumns('admin-full-backups', fullBackupColumns)
+const visibleFullBackupColumns = computed(() => fullBackupColumns.filter((column) => column.key === 'operation' || isFullBackupColumnVisible(column.key)))
+
+const backupColumns = [
+  { key: 'name', label: '文件名', defaultWidth: 320, minWidth: 240 },
+  { key: 'size', label: '大小', defaultWidth: 110, minWidth: 90 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 190, minWidth: 160 },
+  { key: 'operation', label: '操作', defaultWidth: 280, minWidth: 240, hideable: false },
+]
+const {
+  isVisible: isBackupColumnVisible,
+  toggleColumn: toggleBackupColumn,
+  resetColumns: resetBackupColumns,
+  stickyAction: backupStickyAction,
+  toggleStickyAction: toggleBackupStickyAction,
+} = useResizableColumns('admin-backups', backupColumns)
+const visibleBackupColumns = computed(() => backupColumns.filter((column) => column.key === 'operation' || isBackupColumnVisible(column.key)))
+
+const exportArchiveColumns = [
+  { key: 'name', label: '文件名', defaultWidth: 320, minWidth: 240 },
+  { key: 'size', label: '大小', defaultWidth: 110, minWidth: 90 },
+  { key: 'created_at', label: '导出时间', defaultWidth: 190, minWidth: 160 },
+  { key: 'operation', label: '操作', defaultWidth: 160, minWidth: 130, hideable: false },
+]
+const {
+  isVisible: isExportArchiveColumnVisible,
+  toggleColumn: toggleExportArchiveColumn,
+  resetColumns: resetExportArchiveColumns,
+  stickyAction: exportArchiveStickyAction,
+  toggleStickyAction: toggleExportArchiveStickyAction,
+} = useResizableColumns('admin-export-archives', exportArchiveColumns)
+const visibleExportArchiveColumns = computed(() => exportArchiveColumns.filter((column) => column.key === 'operation' || isExportArchiveColumnVisible(column.key)))
+
+// ---------- 全盘备份 ----------
+
+const fullItems = ref<FullBackupItem[]>([])
+const fullBackupDir = ref('')
+const fullKeepCount = ref(7)
+const creatingFull = ref(false)
+const uploadingFull = ref(false)
+const restoringFull = ref(false)
+const fullFileInput = ref<HTMLInputElement | null>(null)
+const confirmFullDelete = ref({ show: false, name: '' })
+const confirmFullRestore = ref({ show: false, name: '' })
 
 // ---------- 定时导出存档 ----------
 
@@ -380,8 +630,120 @@ async function toast(message: string, type: 'success' | 'error' = 'success') {
 
 onMounted(() => {
   load()
+  loadFull()
   loadExports()
 })
+
+async function loadFull() {
+  try {
+    const res = await listFullBackups()
+    if (res.data?.code === 0 && res.data.data) {
+      fullItems.value = res.data.data.items || []
+      fullBackupDir.value = res.data.data.dir || ''
+      fullKeepCount.value = res.data.data.keep_count || 7
+    }
+  } catch (e: any) {
+    await toast(e?.response?.data?.message || '读取全盘备份失败', 'error')
+  }
+}
+
+async function handleFullCreate() {
+  creatingFull.value = true
+  try {
+    const res = await createFullBackup()
+    if (res.data?.code === 0) {
+      const missing = res.data.data?.missing_files || 0
+      await toast(missing ? `全盘备份创建成功，但 ${missing} 个历史附件/合同文件缺失，未包含在备份中` : '全盘备份创建成功', missing ? 'error' : 'success')
+      await loadFull()
+    } else {
+      await toast(res.data?.message || '全盘备份失败', 'error')
+    }
+  } catch (e: any) {
+    await toast(e?.response?.data?.message || '全盘备份失败，请稍后重试', 'error')
+  } finally {
+    creatingFull.value = false
+  }
+}
+
+async function handleFullUploadFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    await toast('只支持 .zip 全盘备份文件，请重新选择', 'error')
+    return
+  }
+  if (file.size === 0) {
+    await toast('文件是空的，请重新选择', 'error')
+    return
+  }
+  uploadingFull.value = true
+  try {
+    const res = await uploadFullBackup(file)
+    if (res.data?.code === 0) {
+      await toast('全盘备份上传成功，点击该行的「恢复」完成恢复', 'success')
+      await loadFull()
+    } else {
+      await toast(res.data?.message || '上传失败', 'error')
+    }
+  } catch (e: any) {
+    await toast(e?.response?.data?.message || '上传失败，请稍后重试', 'error')
+  } finally {
+    uploadingFull.value = false
+  }
+}
+
+async function handleFullDownload(item: FullBackupItem) {
+  try {
+    const res = await downloadFullBackup(item.name)
+    const url = window.URL.createObjectURL(res.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = item.name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+  } catch {
+    await toast('下载失败，请重试', 'error')
+  }
+}
+
+async function doFullRestore() {
+  const name = confirmFullRestore.value.name
+  restoringFull.value = true
+  try {
+    const res = await restoreFullBackup(name)
+    if (res.data?.code === 0) {
+      const restarting = res.data.data?.restarting
+      await toast(restarting
+        ? '全盘备份恢复已完成，应用正在重启，请约半分钟后刷新页面'
+        : '全盘备份恢复已完成，请手动重启应用后刷新页面', 'success')
+    } else {
+      await toast(res.data?.message || '恢复失败', 'error')
+    }
+  } catch (e: any) {
+    await toast(e?.response?.data?.message || '恢复失败', 'error')
+  } finally {
+    restoringFull.value = false
+  }
+}
+
+async function doFullDelete() {
+  const name = confirmFullDelete.value.name
+  try {
+    const res = await deleteFullBackup(name)
+    if (res.data?.code === 0) {
+      await toast('全盘备份已删除', 'success')
+      await loadFull()
+    } else {
+      await toast(res.data?.message || '删除失败', 'error')
+    }
+  } catch (e: any) {
+    await toast(e?.response?.data?.message || '删除失败', 'error')
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 定时导出存档

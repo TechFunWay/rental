@@ -85,6 +85,64 @@ func contractAbsPath(rel string) string {
 	return filepath.Join(contractsDir(), filepath.FromSlash(rel))
 }
 
+// validContractRel 在访问磁盘前拒绝绝对路径与父目录跳转。路径由服务端生成，
+// 正常数据只包含 ledger-<id>/年/月/日/<uuid><ext>；因此对 Windows 风格的
+// 反斜杠、盘符和 UNC 路径也按分隔符处理，避免跨平台恢复后产生歧义。
+func validContractRel(rel string) bool {
+	if rel == "" || strings.ContainsRune(rel, '\x00') {
+		return false
+	}
+	normalized := strings.ReplaceAll(rel, `\`, "/")
+	if strings.HasPrefix(normalized, "/") {
+		return false
+	}
+	if len(normalized) >= 2 && normalized[1] == ':' &&
+		((normalized[0] >= 'a' && normalized[0] <= 'z') || (normalized[0] >= 'A' && normalized[0] <= 'Z')) {
+		return false
+	}
+	for _, part := range strings.Split(normalized, "/") {
+		// Windows 会忽略路径段末尾的空格和点，".. " 仍可能成为父目录。
+		if strings.TrimRight(part, " .") == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// contractResolveFile 解析一个已通过台账规则校验的相对路径，并同时做词法与
+// 符号链接两层根目录约束。返回解析后的真实路径，避免后续 Open 跟随逃逸链接。
+func contractResolveFile(rel string) (string, bool) {
+	root, err := filepath.Abs(contractsDir())
+	if err != nil {
+		return "", false
+	}
+	candidate := filepath.Join(root, filepath.FromSlash(rel))
+	if !pathWithinRoot(root, candidate) {
+		return "", false
+	}
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	candidateReal, err := filepath.EvalSymlinks(candidate)
+	if err != nil || !pathWithinRoot(rootReal, candidateReal) {
+		return "", false
+	}
+	info, err := os.Stat(candidateReal)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return candidateReal, true
+}
+
+func pathWithinRoot(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
 // contractLedgerRel 拼接某个台账的新版相对路径：ledger-<ledgerId>/年/月/日/<uuid><ext>。
 //
 // 为什么要按台账分目录：合同是敏感件，若全部堆在同一个日期目录下，只要
@@ -120,7 +178,7 @@ func contractLedgerDir(ledgerID uint) string {
 // 回退查找既能兼容存量，又不会在失败时把数据弄丢。
 func contractResolve(ledgerID uint, rel string) (string, bool) {
 	rel = strings.TrimSpace(rel)
-	if rel == "" {
+	if !validContractRel(rel) {
 		return "", false
 	}
 	rel = filepath.ToSlash(rel)
@@ -128,11 +186,8 @@ func contractResolve(ledgerID uint, rel string) (string, bool) {
 
 	// 新版布局：FilePath 自带本台账的 ledger-<ledgerId>/ 前缀。
 	if strings.HasPrefix(rel, prefix+"/") {
-		if abs := contractAbsPath(rel); fileExists(abs) {
-			return abs, true
-		}
 		// 带本台账前缀但文件不在：不再猜测别的布局，避免越权兜底。
-		return "", false
+		return contractResolveFile(rel)
 	}
 
 	// FilePath 带的是**别的台账**的 ledger-<n>/ 前缀时一律拒绝：
@@ -147,10 +202,7 @@ func contractResolve(ledgerID uint, rel string) (string, bool) {
 	if ledgerID != LegacySharedLedgerID {
 		return "", false
 	}
-	if abs := contractAbsPath(rel); fileExists(abs) {
-		return abs, true
-	}
-	return "", false
+	return contractResolveFile(rel)
 }
 
 // otherLedgerPrefix 判断相对路径是否以某个 ledger-<n>/ 目录开头
@@ -367,42 +419,51 @@ func handleContractDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, contract.LedgerID, ModuleTenants, PermFull) {
 			return
 		}
-		if err := db.Delete(contract).Error; err != nil {
-			response.ErrorInternal(c, "删除合同失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current Contract
+			if err := tx.First(&current, contract.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != contract.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupContract, current.LedgerID, []string{current.FilePath})); err != nil {
+				return err
+			}
+			return tx.Delete(&current).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "合同不存在", "删除合同失败", err)
 			return
 		}
-		// 删文件同样按数据库里的 LedgerID 解析，兼容旧布局的存量文件——
-		// 否则老合同删了行却留下文件，磁盘上永远清不掉。
-		if abs, found := contractResolve(contract.LedgerID, contract.FilePath); found {
-			_ = os.Remove(abs)
-		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": true})
 	}
 }
 
-// deleteTenantContracts 删除某租户的全部合同行与文件。
+// deleteTenantContracts 删除某租户的全部合同行，并把文件清理加入同一事务的待办。
 // 只删该租户所属台账的合同：跨台账孤儿合同（历史脏数据）不随本台账的
 // 租户删除而被误清。
-func deleteTenantContracts(db *gorm.DB, tenantID uint, ledgerID uint) {
+func deleteTenantContracts(db *gorm.DB, tenantID uint, ledgerID uint) error {
 	rows := make([]Contract, 0)
 	q := db.Where("tenant_id = ?", tenantID)
 	if ledgerColumnReady(db, "contracts") {
 		q = q.Where("org_id = ?", ledgerID)
 	}
 	if err := q.Find(&rows).Error; err != nil {
-		return
+		return err
 	}
+	paths := make([]string, 0, len(rows))
 	for _, row := range rows {
-		// 逐条按各自的 LedgerID 解析，老布局（ledger 0）与新布局都能清掉。
-		if abs, found := contractResolve(row.LedgerID, row.FilePath); found {
-			_ = os.Remove(abs)
-		}
+		paths = append(paths, row.FilePath)
+	}
+	if err := enqueueFileCleanups(db, fileCleanupJobs(fileCleanupContract, ledgerID, paths)); err != nil {
+		return err
 	}
 	dq := db.Where("tenant_id = ?", tenantID)
 	if ledgerColumnReady(db, "contracts") {
 		dq = dq.Where("org_id = ?", ledgerID)
 	}
-	_ = dq.Delete(&Contract{}).Error
+	return dq.Delete(&Contract{}).Error
 }
 
 func findUserContract(db *gorm.DB, c *gin.Context) (*Contract, bool) {

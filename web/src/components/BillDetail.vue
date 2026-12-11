@@ -4,7 +4,7 @@
     <div class="rounded-xl bg-muted/60 px-3.5 py-3 text-sm space-y-2">
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="text-base font-bold text-foreground">{{ bill.room_no }}</span>
+          <span class="text-base font-bold text-foreground truncate" :title="bill.room_label || bill.room_no">{{ bill.room_label || bill.room_no }}</span>
           <span v-if="coveredMonths(bill.period, bill.pay_cycle, bill.coverage_end, bill.coverage_start) > 1" class="badge !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle">{{ cycleLabel(bill.pay_cycle) }}</span>
         </div>
         <span class="badge shrink-0" :class="statusClass">{{ statusText }}</span>
@@ -14,8 +14,28 @@
         <div class="flex justify-between gap-2"><span class="text-muted-foreground shrink-0">账期</span><span class="text-foreground tabular-nums">{{ bill.period }}</span></div>
         <div class="flex justify-between gap-2"><span class="text-muted-foreground shrink-0">缴费周期</span><span class="text-foreground">{{ cycleText }}</span></div>
         <div class="flex justify-between gap-2"><span class="text-muted-foreground shrink-0">单据编号</span><span class="text-foreground tabular-nums truncate">{{ bill.receipt_no || '—' }}</span></div>
+        <div v-if="bill.issuer_name" class="flex justify-between gap-2"><span class="text-muted-foreground shrink-0">开单人</span><span class="text-foreground truncate" :title="bill.issuer_name">{{ bill.issuer_name }}</span></div>
         <div v-if="bill.remark" class="flex justify-between gap-2 col-span-2"><span class="text-muted-foreground shrink-0">备注</span><span class="text-foreground whitespace-pre-line break-words text-right">{{ bill.remark }}</span></div>
       </div>
+    </div>
+
+    <!-- 居住人联系信息是开票时的脱敏快照；老账单没有快照时不占地方。 -->
+    <div v-if="bill.tenant_contacts?.length" class="rounded-xl border border-border p-3">
+      <p class="text-xs font-semibold text-muted-foreground mb-1.5">居住人联系信息</p>
+      <div class="space-y-1.5">
+        <div v-for="(contact, index) in bill.tenant_contacts" :key="`${contact.tenant_id}-${index}`" class="rounded-lg bg-muted/40 px-2.5 py-2 text-xs">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="font-semibold text-foreground">{{ contact.name || '—' }}</span>
+            <span v-if="contact.phone" class="text-muted-foreground">电话：{{ contact.phone }}</span>
+            <span v-if="maskedID(contact.id_card_masked)" class="text-muted-foreground tabular-nums">证件号：{{ maskedID(contact.id_card_masked) }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="bill.statement" class="rounded-xl border border-border bg-muted/30 p-3 text-xs text-foreground">
+      <p class="font-semibold text-muted-foreground mb-1">书面声明</p>
+      <p class="whitespace-pre-line break-words">{{ bill.statement }}</p>
     </div>
 
     <!-- 抄表照片：本期读数凭证（只看不传，上传在抄表入口）。没拍过就不占地方。 -->
@@ -26,11 +46,19 @@
     <!-- 费用项目：桌面表格 / 手机卡片 -->
     <div>
       <p class="text-xs font-semibold text-muted-foreground mb-1.5">费用项目（{{ items.length }} 项）</p>
-      <table class="hidden sm:table w-full text-sm border border-border rounded-xl overflow-hidden">
+      <table class="hidden sm:table table-fixed w-full text-sm border border-border rounded-xl overflow-hidden">
+        <colgroup>
+          <col style="width: 190px" />
+          <col />
+          <col style="width: 70px" />
+          <col style="width: 105px" />
+          <col style="width: 105px" />
+          <col style="width: 105px" />
+        </colgroup>
         <thead>
           <tr class="bg-muted/60 text-muted-foreground text-xs">
-            <th class="py-2 px-2.5 text-left font-medium whitespace-nowrap">项目</th>
-            <th class="py-2 px-2.5 text-left font-medium">计费说明</th>
+            <th class="py-2 px-2.5 border-r border-border/60 text-left font-medium whitespace-nowrap">项目</th>
+            <th class="py-2 px-2.5 pl-4 text-left font-medium">计费说明</th>
             <th class="py-2 px-2.5 text-right font-medium whitespace-nowrap">周期</th>
             <th class="py-2 px-2.5 text-right font-medium whitespace-nowrap">金额（元）</th>
             <th class="py-2 px-2.5 text-right font-medium whitespace-nowrap">已收（元）</th>
@@ -39,8 +67,8 @@
         </thead>
         <tbody class="divide-y divide-border/70">
           <tr v-for="it in items" :key="it.key" class="text-foreground">
-            <td class="py-2 px-2.5 font-medium whitespace-nowrap">{{ it.name }}</td>
-            <td class="py-2 px-2.5 text-xs text-muted-foreground">{{ it.detail || '—' }}</td>
+            <td class="py-2 px-2.5 pr-3 border-r border-border/60 font-medium leading-5 break-words" :title="it.name">{{ it.name }}</td>
+            <td class="py-2 px-2.5 pl-4 text-xs text-muted-foreground break-words" :title="it.detail || undefined">{{ it.detail || '—' }}</td>
             <td class="py-2 px-2.5 text-right text-muted-foreground whitespace-nowrap">{{ cycleShort(it.cycle) }}</td>
             <td class="py-2 px-2.5 text-right tabular-nums">{{ fmtMoney(it.amount) }}</td>
             <td class="py-2 px-2.5 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ fmtMoney(it.paid) }}</td>
@@ -126,11 +154,13 @@ import { computed } from 'vue'
 import MeterPhotoGallery from './MeterPhotoGallery.vue'
 import { arrearsOf, carryInOf, fmtMoney, isArrears, payableOf, type Bill, type BillItemDetail, type FeeItem } from '../api/rental'
 import { coveredMonths, coveredPeriodText, cycleLabel, cycleShort as cycleShortFn } from '../utils/cycle'
+import type { ReceiptBillSnapshot } from '../stores/receipt'
+import { safeMaskedIDCard } from '../utils/receipt-text'
 
 // 账单详情：全部费用项目（含自定义项目）逐项列出金额/已收/欠缴，
 // 附收款流水。数据来自 /api/rental/bills/:id（服务端算好分摊）。
 const props = defineProps<{
-  bill: Bill
+  bill: Bill & ReceiptBillSnapshot
   /** 账单费用明细（内置 + 自定义收费项目，金额为 0 的项目不生成） */
   items: BillItemDetail[]
   /** 收款流水（按时间倒序） */
@@ -178,6 +208,7 @@ const cycleText = computed(() => {
 
 // 明细行的周期缩写统一走 cycleShort（月/季/半/年）。
 const cycleShort = cycleShortFn
+const maskedID = safeMaskedIDCard
 
 // 排除项目名称（租户收费项目勾选中未勾选的部分，账单快照）
 const excludedNames = computed(() =>

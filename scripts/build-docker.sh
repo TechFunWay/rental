@@ -17,7 +17,6 @@ docker build \
   --build-arg "BUILD_TIME=${BUILD_TIME}" \
   --build-arg "GIT_COMMIT=${GIT_COMMIT}" \
   -t "${IMAGE}:v${VERSION}" \
-  -t "${IMAGE}:${VERSION}" \
   -t "${IMAGE}:latest" \
   .
 

@@ -21,7 +21,6 @@ package rental
 import (
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -198,26 +197,101 @@ func portalTenantRequired(db *gorm.DB, c *gin.Context) (*Tenant, bool) {
 //     会让新租客看到前任的账单。开票时会把在租租户姓名快照进 Bill.TenantName，
 //     姓名字段**租户不可修改**，因此这个匹配长期稳定。
 //     快照为空的历史账单放行：老数据没有快照，不能因此让租户看不到自己的账单。
-//  4. 账期落在 [入住月, 退租月] 窗口内 —— 与 3 互补，堵住「姓名相同/为空」时
-//     把入住前的账单漏给对方的情形。
+//  4. 普通账单账期落在 [入住月, 退租月] 窗口内 —— 与 3 互补，堵住「姓名相同/为空」时
+//     把入住前的账单漏给对方的情形。退租后才生成的自定义订单不受自身账期上限约束，
+//     改为要求它的全部来源账单都落在本人租期内，避免承接欠账后门户完全看不到。
 //
 // 宿舍一房多人的**联名账单**（TenantName 为「张三、李四」）会被每一位命中姓名的
 // 租户看到——这正是期望行为：那张账单确实是他们共同的。
 func applyPortalBillScope(q *gorm.DB, t *Tenant) *gorm.DB {
 	q = q.Where("org_id = ? AND room_id = ?", t.LedgerID, t.RoomID)
 	name := strings.TrimSpace(t.Name)
+	from := portalBillFloor(q, t, name)
+	to := periodOfDate(t.MoveOutDate)
+
+	regular := make([]string, 0, 4)
+	args := make([]interface{}, 0, 6)
 	if name != "" {
-		q = q.Where("(tenant_name = '' OR tenant_name LIKE ?)", "%"+name+"%")
+		regular = append(regular, "(tenant_name = '' OR tenant_name LIKE ?)")
+		args = append(args, "%"+name+"%")
 	}
 	// 下界**一定**要有（见 portalBillFloor 的注释）：姓名快照为空的历史账单要放行，
 	// 但「快照为空」+「入住日期没填」的组合会让同房前任的账单落到新租户眼里。
-	if from := portalBillFloor(q, t, name); from != "" {
-		q = q.Where("period >= ?", from)
+	if from != "" {
+		regular = append(regular, "period >= ?")
+		args = append(args, from)
 	}
-	if to := periodOfDate(t.MoveOutDate); to != "" {
-		q = q.Where("period <= ?", to)
+	if to != "" {
+		regular = append(regular, "period <= ?")
+		args = append(args, to)
+	}
+	// 自定义订单不能靠自身的 tenant_name/period 命中普通账单分支：订单生成时
+	// 快照的可能是当时的新租户，而其来源其实属于已退租的前任。
+	regular = append(regular, `NOT EXISTS (
+		SELECT 1 FROM custom_order_sources AS portal_regular_cos
+		WHERE portal_regular_cos.custom_order_bill_id = bills.id
+		  AND portal_regular_cos.org_id = bills.org_id
+	)`)
+	regular = append(regular, "(remark IS NULL OR remark NOT LIKE ?)")
+	args = append(args, customOrderRemarkPrefix+"%")
+
+	if customSQL, customArgs := portalCustomOrderScope(t, from); customSQL != "" {
+		q = q.Where("("+strings.Join(regular, " AND ")+") OR ("+customSQL+")", append(args, customArgs...)...)
+	} else {
+		q = q.Where(strings.Join(regular, " AND "), args...)
 	}
 	return q
+}
+
+// portalCustomOrderScope 只放行「全部来源账单都属于当前租户」的自定义订单。
+// 任一来源属于他人、缺失或落在本人租期外时整单隐藏，避免合并金额与明细泄露
+// 同房其他租户的欠账。来源姓名按顿号/逗号分词精确匹配，不用会误命中子串的 LIKE。
+func portalCustomOrderScope(t *Tenant, from string) (string, []interface{}) {
+	name := strings.TrimSpace(t.Name)
+	if name == "" || from == "" {
+		return "", nil
+	}
+	sourceNotVisible := `portal_source.id IS NULL
+		OR portal_source.org_id <> bills.org_id
+		OR portal_source.room_id <> bills.room_id
+		OR portal_source.tenant_name IS NULL
+		OR length(portal_source.period) != 7
+		OR NOT (
+			portal_source.tenant_name = '' OR
+			instr(
+				'、' || replace(replace(portal_source.tenant_name, '，', '、'), ',', '、') || '、',
+				'、' || ? || '、'
+		) > 0
+		)
+		OR portal_source.period < ?`
+	args := []interface{}{name, from}
+	if to := periodOfDate(t.MoveOutDate); to != "" {
+		sourceNotVisible += " OR portal_source.period > ?"
+		args = append(args, to)
+	}
+	return `EXISTS (
+		SELECT 1 FROM custom_order_sources AS portal_cos
+		WHERE portal_cos.custom_order_bill_id = bills.id
+		  AND portal_cos.org_id = bills.org_id
+	) AND NOT EXISTS (
+		SELECT 1 FROM custom_order_sources AS portal_cos
+		LEFT JOIN bills AS portal_source
+		  ON portal_source.id = portal_cos.source_bill_id
+		 AND portal_source.org_id = portal_cos.org_id
+		WHERE portal_cos.custom_order_bill_id = bills.id
+		  AND portal_cos.org_id = bills.org_id
+		  AND (` + sourceNotVisible + `)
+	)`, args
+}
+
+// portalBillDisplayTenantName 修正自定义订单快照可能写成「当时在租的新租户」的问题。
+// 能走到门户说明全部来源都已鉴权属于本人；展示层固定回当前租户姓名，避免订单
+// 快照里的同房其他租户姓名被顺带泄露出去。
+func portalBillDisplayTenantName(bill *Bill, t *Tenant) {
+	if bill == nil || !strings.HasPrefix(strings.TrimSpace(bill.Remark), customOrderRemarkPrefix) {
+		return
+	}
+	bill.TenantName = strings.TrimSpace(t.Name)
 }
 
 // portalBillFloor 我的账单可见范围的**下界账期**，三级回退，保证一定有下界：
@@ -255,7 +329,8 @@ func portalBillFloor(q *gorm.DB, t *Tenant, name string) string {
 
 // portalBillQuery 我的账单查询（模型预设好，调用方继续加过滤/排序）。
 func portalBillQuery(db *gorm.DB, t *Tenant) *gorm.DB {
-	return applyPortalBillScope(db.Model(&Bill{}), t)
+	// 已合并来源单退出活跃欠缴视图，租户只看到承接欠账的自定义订单，避免重复催收。
+	return applyPortalBillScope(db.Model(&Bill{}).Scopes(activeBillScope), t)
 }
 
 // periodOfDate 把 YYYY-MM-DD 转成账单账期 YYYY-MM；解析失败返回空串（不设边界）。
@@ -333,14 +408,30 @@ func handlePortalStatus(db *gorm.DB) gin.HandlerFunc {
 			"bound":    false,
 			"status":   userStatus(db, userID),
 			"username": c.GetString("username"),
+			// 租户门户只需要安全的显示格式，不暴露完整业务配置表。
+			"meter_display": portalMeterDisplayConfig(db),
 		}
 		if t, ok := portalTenant(db, userID); ok {
 			out["bound"] = true
 			out["tenant_name"] = t.Name
 			out["ledger_name"] = ledgerNameOf(db, t.LedgerID)
-			out["room_label"] = portalRoomLabel(db, t)
+			if room, ok := portalRoom(db, t); ok {
+				out["room_label"] = roomLocationLabel(room)
+				out["billing_summary"] = portalBillingSummary(db, &room)
+			}
 		}
 		response.Success(c, out)
+	}
+}
+
+func portalMeterDisplayConfig(db *gorm.DB) gin.H {
+	formatter := loadMeterDisplayFormatter(db)
+	return gin.H{
+		"show_unit":         formatter.showUnit,
+		"water_decimals":    formatter.waterDecimals,
+		"electric_decimals": formatter.electricDecimals,
+		"gas_decimals":      formatter.gasDecimals,
+		"amount_decimals":   formatter.amountDecimals,
 	}
 }
 
@@ -356,13 +447,13 @@ func ledgerNameOf(db *gorm.DB, ledgerID uint) string {
 	return l.Name
 }
 
-// portalRoomLabel 档案所在房源的位置标签（小区 楼栋 单元 N层 房号）。
-func portalRoomLabel(db *gorm.DB, t *Tenant) string {
+// portalRoom 档案所在房源；找不到时返回 false。
+func portalRoom(db *gorm.DB, t *Tenant) (Room, bool) {
 	var room Room
 	if err := db.Where("id = ? AND org_id = ?", t.RoomID, t.LedgerID).First(&room).Error; err != nil {
-		return ""
+		return Room{}, false
 	}
-	return roomLocationLabel(room)
+	return room, true
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +534,8 @@ func portalBillingSummary(db *gorm.DB, room *Room) string {
 		return ""
 	}
 	cfg := effectiveRoomBilling(db, room)
-	parts := []string{waterModeLabel(cfg.WaterMode) + " " + formatAmount(cfg.WaterAmount)}
+	formatter := loadMeterDisplayFormatter(db)
+	parts := []string{waterModeLabel(cfg.WaterMode) + " " + formatter.amount(cfg.WaterAmount)}
 	parts = append(parts, cycleLabel(cfg.PayCycle))
 	if cfg.AnchorDay > 1 {
 		parts = append(parts, fmt.Sprintf("每月 %d 号起算", cfg.AnchorDay))
@@ -451,11 +543,6 @@ func portalBillingSummary(db *gorm.DB, room *Room) string {
 		parts = append(parts, fmt.Sprintf("每月 %d 号收", cfg.PayDay))
 	}
 	return strings.Join(parts, " · ")
-}
-
-// formatAmount 金额展示：两位小数（计费摘要用，与前端展示口径一致）。
-func formatAmount(v float64) string {
-	return strconv.FormatFloat(round2(v), 'f', 2, 64)
 }
 
 // maskIDCard 证件号脱敏：只露前 6 后 4（18 位），中间打码。
@@ -498,6 +585,24 @@ func handlePortalBillList(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "查询账单失败")
 			return
 		}
+		// 列表只用于概览，不返回任何居住人联系信息；详情/单据接口再按本人过滤。
+		ledgerReceiptSettingsOwners := make(map[uint]uint)
+		for i := range rows {
+			portalBillDisplayTenantName(&rows[i], t)
+			rows[i].TenantContacts = nil
+			// 门户不读取租户账号的个人偏好；账单快照优先，历史单回退到
+			// 档案覆盖，再回退到旧版默认，保证与房东侧历史重打一致。
+			userID := rows[i].UserID
+			if userID == 0 && rows[i].LedgerID > 0 {
+				ownerID, cached := ledgerReceiptSettingsOwners[rows[i].LedgerID]
+				if !cached {
+					ownerID = portalLedgerReceiptSettingsUserID(db, rows[i].LedgerID)
+					ledgerReceiptSettingsOwners[rows[i].LedgerID] = ownerID
+				}
+				userID = ownerID
+			}
+			rows[i].ReceiptSettings = snapshotBillReceiptSettings(db, &rows[i], userID)
+		}
 		response.SuccessPage(c, rows, total, page, pageSize)
 	}
 }
@@ -514,6 +619,8 @@ func portalBill(db *gorm.DB, c *gin.Context, t *Tenant) (*Bill, bool) {
 		response.ErrorNotFound(c, "账单不存在")
 		return nil, false
 	}
+	portalBillDisplayTenantName(&bill, t)
+	bill.TenantContacts = tenantContactsForPortal(bill.TenantContacts, t.ID)
 	return &bill, true
 }
 
@@ -554,6 +661,7 @@ func handlePortalBillReceipt(db *gorm.DB) gin.HandlerFunc {
 // 没有台账范围。这里改成显式按**已校验过的本人档案**收窄，语义更直白，也避免
 // 为了复用去伪造 context 里的台账。
 func portalBillDetailPayload(db *gorm.DB, t *Tenant, bill *Bill) gin.H {
+	bill.ReceiptSettings = snapshotBillReceiptSettings(db, bill, portalBillReceiptSettingsUserID(db, bill))
 	items := make([]BillItem, 0)
 	db.Where("bill_id = ? AND org_id = ?", bill.ID, t.LedgerID).Order("id ASC").Find(&items)
 
@@ -570,18 +678,7 @@ func portalBillDetailPayload(db *gorm.DB, t *Tenant, bill *Bill) gin.H {
 	}
 	// 单据「不单列」的项目：与房东侧同一口径（按账单所属台账读收费项目设置），
 	// 否则租户在门户里打印出来的单据会与房东打印的不一致。
-	hidden := excludedFeeSet(hiddenReceiptFeeKeys(db, t.LedgerID))
-	itemRows := make([]gin.H, 0, len(items))
-	for _, it := range items {
-		itemRows = append(itemRows, gin.H{
-			"key": it.FeeKey, "name": it.Name, "kind": it.Kind,
-			"amount": it.Amount, "detail": it.Detail, "cycle": it.Cycle,
-			"paid":    paids[it.FeeKey],
-			"arrears": round2(it.Amount - paids[it.FeeKey]),
-			// 单据不单列该项目（只在收费单据上生效）
-			"receipt_hidden": hidden[it.FeeKey],
-		})
-	}
+	itemRows := billItemRowsFrom(items, paids, hiddenReceiptFeeKeys(db, t.LedgerID))
 	payRows := make([]gin.H, 0, len(payments))
 	for _, p := range payments {
 		payRows = append(payRows, gin.H{
@@ -598,6 +695,28 @@ func portalBillDetailPayload(db *gorm.DB, t *Tenant, bill *Bill) gin.H {
 	}
 }
 
+// portalBillReceiptSettingsUserID 历史账单没有收据快照时，门户必须沿用房东重打
+// 单据使用的用户偏好：优先账单录入人，老数据未记录录入人时回退台账所有者。
+func portalBillReceiptSettingsUserID(db *gorm.DB, bill *Bill) uint {
+	if bill == nil {
+		return 0
+	}
+	if bill.UserID > 0 {
+		return bill.UserID
+	}
+	return portalLedgerReceiptSettingsUserID(db, bill.LedgerID)
+}
+
+func portalLedgerReceiptSettingsUserID(db *gorm.DB, ledgerID uint) uint {
+	if ledgerID > 0 {
+		var ledger Ledger
+		if err := db.Select("owner_user_id").Where("id = ?", ledgerID).Take(&ledger).Error; err == nil {
+			return ledger.OwnerUserID
+		}
+	}
+	return 0
+}
+
 // ---------------------------------------------------------------------------
 // 我的缴费记录
 // ---------------------------------------------------------------------------
@@ -610,9 +729,10 @@ func handlePortalPaymentList(db *gorm.DB) gin.HandlerFunc {
 		}
 		page, pageSize := utils.NormalizePage(utils.Atoi(c.Query("page"), 1), utils.Atoi(c.Query("pageSize"), 20))
 
-		// 只回「可见账单」的收款：用子查询把范围下推到 SQL，分页前就把范围算准，
+		// 只回「活跃且可见账单」的收款：已合并来源单退出，避免与自定义订单付款并列，
+		// 用子查询把范围下推到 SQL，分页前就把范围算准，
 		// 不把账单拉回内存（账单可能上千张）。
-		visibleBills := applyPortalBillScope(db.Model(&Bill{}).Select("id"), t)
+		visibleBills := portalBillQuery(db, t).Select("id")
 		q := db.Model(&Payment{}).
 			Where("org_id = ? AND bill_id IN (?)", t.LedgerID, visibleBills)
 

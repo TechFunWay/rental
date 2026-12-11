@@ -54,10 +54,10 @@
               </span>
               {{ item.label }}
               <span
-                v-if="item.to === '/admin/bills' && paymentDueCount"
+                v-if="item.to === '/admin/bills' && unsettledBillCount"
                 class="ml-auto inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-bold bg-rose-500 text-white tabular-nums"
-                title="待收缴费提醒"
-              >{{ paymentDueCount > 99 ? '99+' : paymentDueCount }}</span>
+                title="未结账单"
+              >{{ unsettledBillCount > 99 ? '99+' : unsettledBillCount }}</span>
             </RouterLink>
 
           <!-- 租客门户（多角色，2026-11-25）：本账号同时被关联为某条租户档案时，
@@ -76,7 +76,7 @@
             <span class="ml-auto text-[10px] text-muted-foreground">我是租客</span>
           </RouterLink>
 
-            <template v-if="authStore.isAdmin && visibleAdminNav.length">
+            <template v-if="authStore.isAdmin">
               <div class="px-3 pt-6 pb-2">
                 <span class="text-[11px] font-bold text-muted-foreground uppercase tracking-widest">系统管理</span>
               </div>
@@ -95,8 +95,11 @@
                 <span v-html="item.icon" class="w-5 h-5 block"></span>
               </span>
               {{ item.label }}
-            </RouterLink>
-          </template>
+              </RouterLink>
+              <p v-if="!visibleAdminNav.length" class="px-3 py-2 text-[11px] leading-5 text-muted-foreground">
+                当前账号未分配后台管理权限，请联系超级管理员授权。
+              </p>
+            </template>
         </nav>
 
         <!-- User card -->
@@ -108,7 +111,7 @@
             <div class="min-w-0 flex-1">
               <div class="text-sm font-semibold text-foreground truncate">{{ authStore.user?.username }}</div>
               <div class="text-xs text-muted-foreground truncate">
-                {{ authStore.isAdmin ? '系统管理员' : `房东 · ${ledgerStore.levelLabel}` }}
+                {{ authStore.isSuperAdmin ? '超级管理员' : (authStore.isAdmin ? '系统管理员' : `房东 · ${ledgerStore.levelLabel}`) }}
                 <template v-if="ledgerStore.current">
                   · {{ ledgerStore.current.kind === 'personal' ? '我的台账' : ledgerStore.current.name }}
                 </template>
@@ -233,7 +236,10 @@
 
       <!-- 手机端密度：页边距 p-3（原 p-4），底部预留 pb-24 给底部导航；
            sm 起恢复 p-6 / pb-8。顶栏在窄屏是两行（约 106px），页边距收紧一点补回来。 -->
-      <main class="flex-1 p-3 pb-24 sm:p-6 sm:pb-28 lg:pb-8 xl:p-8 overflow-auto">
+      <main
+        class="flex-1 min-w-0 p-3 pb-24 sm:p-6 sm:pb-28 lg:pb-8 xl:p-8 overflow-visible"
+        :style="route.name === 'Home' && supportStore.bannerVisible ? { paddingTop: '5px' } : undefined"
+      >
         <!-- 新版本提示条（管理员，每个最新版本一次）；一键更新 + 多下载入口 -->
         <div v-if="supportStore.updateBannerVisible && hasAdminPerm('update')" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3">
           <div class="text-sm text-foreground min-w-0">
@@ -263,17 +269,20 @@
           <button class="text-muted-foreground hover:text-foreground text-lg leading-none px-1" title="关闭" @click="supportStore.dismissUpdateBanner()">×</button>
         </div>
 
-        <!-- 赞赏横幅（管理员，每个版本一次）；手机端只留一句，长文案桌面端才显示 -->
-        <div v-if="supportStore.bannerVisible" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3">
-          <span class="text-sm text-foreground">
-            ❤ <button class="font-semibold text-brand-600 dark:text-brand-300 hover:underline" @click="supportStore.open()">请作者喝杯咖啡</button><span class="hidden sm:inline">（不赞赏不影响任何功能）</span><span class="sm:hidden">，不赞赏不影响功能</span>。
+        <!-- 赞赏横幅仅总览显示：压缩为一条细提示，不占用业务页面顶部空间。 -->
+        <div v-if="supportStore.bannerVisible && route.name === 'Home'" class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs">
+          <span class="text-foreground">
+            ❤ <button class="font-semibold text-brand-600 dark:text-brand-300 hover:underline" @click="supportStore.open()">支持作者</button><span class="hidden sm:inline">（不支持也不影响使用）</span><span class="sm:hidden">，不支持也不影响使用</span>。
           </span>
-          <button class="text-muted-foreground hover:text-foreground text-lg leading-none px-1" title="关闭" @click="supportStore.dismissBanner()">×</button>
+          <button class="text-muted-foreground hover:text-foreground text-base leading-none px-0.5" title="关闭" @click="supportStore.dismissBanner()">×</button>
         </div>
 
         <RouterView v-slot="{ Component }">
           <!-- 手机端体验：短淡入即可（out-in 长动画会有"停顿-再出现"的卡顿感） -->
-          <transition mode="out-in" enter-active-class="transition-[opacity,transform] duration-150 ease-out" enter-from-class="opacity-0 translate-y-1.5" leave-active-class="transition-opacity duration-75" leave-to-class="opacity-0">
+          <!-- 不用 mode="out-in"：Vue 3.5 下 keyed 异步路由组件可能停在 leave 占位，
+               表现为 URL 已变化但主内容空白且后续导航也不恢复。默认模式让新页立即渲染，
+               旧页仅做 75ms 淡出，避免空白页。 -->
+          <transition enter-active-class="transition-[opacity,transform] duration-150 ease-out" enter-from-class="opacity-0 translate-y-1.5" leave-active-class="transition-opacity duration-75" leave-to-class="opacity-0">
             <!-- key 带台账选择：切换台账后当前页面整体重挂载，各页 onMounted
                  里的 load() 会带上新的 ledger_id 重新取数（业务页都是挂载即拉）。
                  不加 key 的话页面不会自动刷新，用户会以为数据没隔离。 -->
@@ -306,9 +315,9 @@
               <span v-html="item.icon" class="w-5 h-5 block"></span>
             </span>
             <span
-              v-if="item.to === '/admin/bills' && paymentDueCount"
+              v-if="item.to === '/admin/bills' && unsettledBillCount"
               class="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold bg-rose-500 text-white flex items-center justify-center tabular-nums"
-            >{{ paymentDueCount > 99 ? '99+' : paymentDueCount }}</span>
+            >{{ unsettledBillCount > 99 ? '99+' : unsettledBillCount }}</span>
           </span>
           {{ item.label }}
         </RouterLink>
@@ -351,12 +360,13 @@ import { useThemeStore } from '../stores/theme'
 import { useLedgerStore } from '../stores/ledger'
 import type { ModuleKey } from '../api/rental'
 import { getVersion } from '../api/config'
-import { getStats } from '../api/rental'
+import { getUnsettledBillCount } from '../api/rental'
 import { getPortalStatus } from '../api/tenant'
 import { getMyAdminPerms, type MyAdminPerms } from '../api/user'
 import { permScore } from '../utils/perm'
 import { landingRouteName } from '../router'
 import { useSupportStore } from '../stores/support'
+import { useBusinessConfigStore } from '../stores/businessConfig'
 import UiThemeToggle from '../components/ui/ThemeToggle.vue'
 import Modal from '../components/Modal.vue'
 import SupportModal from '../components/SupportModal.vue'
@@ -368,6 +378,7 @@ const route = useRoute()
 const authStore = useAuthStore()
 const themeStore = useThemeStore()
 const supportStore = useSupportStore()
+const businessConfigStore = useBusinessConfigStore()
 // 业务权限的唯一口径是**当前台账**（ledgerStore）：侧栏菜单、底部导航、角标与
 // 页面内按钮、路由守卫全部读它，菜单亮着就一定点得动。
 // （历史上菜单/按钮读的是跨台账并集，与按台账判定的守卫不同源，普通用户
@@ -397,21 +408,22 @@ async function loadMyPerms() {
   }
 }
 
-// 缴费提醒角标：待提醒的缴费笔数，挂在「抄表账单」导航项上。
-// 轮询 + 路由切换时刷新，失败静默（角标只是提醒，不阻塞任何页面）。
-const paymentDueCount = ref(0)
-let paymentTimer: number | undefined
+// 未结账单角标：当前台账内所有未结清账单数量，挂在「抄表账单」导航项上。
+// 不能用 payment_due（缴费提醒）代替：提醒会受在租状态、缴费日和提醒窗口过滤，
+// 真实存在的未结账单会被漏掉。轮询 + 路由切换时刷新，失败静默。
+const unsettledBillCount = ref(0)
+let badgeTimer: number | undefined
 
-async function refreshPaymentBadge() {
-  // 当前台账没有统计分析查看权就拿不到统计接口，角标直接清零不再轮询。
-  if (!ledgerStore.canView('analytics')) {
-    paymentDueCount.value = 0
+async function refreshUnsettledBadge() {
+  // 角标属于账单模块，只要求账单查看权，不额外要求统计分析权。
+  if (!ledgerStore.canView('bills')) {
+    unsettledBillCount.value = 0
     return
   }
   try {
-    const res = await getStats()
+    const res = await getUnsettledBillCount()
     if (res.data?.code === 0) {
-      paymentDueCount.value = (res.data.data?.payment_due ?? []).length
+      unsettledBillCount.value = Number(res.data.data?.count ?? 0)
     }
   } catch { /* 静默 */ }
 }
@@ -434,8 +446,7 @@ onMounted(async () => {
   // 登录/注册是 setToken + setUser 直接进入本布局的，init 可能已在未登录态
   // 执行过；这里补拉一次，确保新登录用户的安全问题状态也是权威值。
   if (authStore.isAuthenticated) await authStore.refreshSecurityQuestions()
-  await ledgerStore.ensureLoaded()
-  await loadMyPerms()
+  await Promise.all([ledgerStore.ensureLoaded(), loadMyPerms(), businessConfigStore.load()])
   if (authStore.isAuthenticated && authStore.user?.role === 'user') {
     try {
       const res = await getPortalStatus()
@@ -443,17 +454,17 @@ onMounted(async () => {
     } catch { /* 未绑定或不可用：不显示入口 */ }
   }
   supportStore.init(authStore.isAdmin)
-  // 缴费提醒角标：立即拉一次，之后每 5 分钟刷新
-  refreshPaymentBadge()
-  paymentTimer = window.setInterval(refreshPaymentBadge, 5 * 60 * 1000)
+  // 未结账单角标：立即拉一次，之后每 5 分钟刷新
+  refreshUnsettledBadge()
+  badgeTimer = window.setInterval(refreshUnsettledBadge, 5 * 60 * 1000)
 })
 
 onBeforeUnmount(() => {
-  if (paymentTimer) window.clearInterval(paymentTimer)
+  if (badgeTimer) window.clearInterval(badgeTimer)
 })
 
 // 路由切换时刷新角标（在账单页收款后回到其它页面时数字能及时更新）。
-watch(() => route.path, () => refreshPaymentBadge())
+watch(() => route.path, () => refreshUnsettledBadge())
 
 // 切换台账后：角标按新台账重算，并把当前页面整体重挂载（下方 :key），
 // 让正在显示的业务列表立刻按新 ledger_id 重新拉数据——否则用户会看到
@@ -470,7 +481,7 @@ watch(() => route.path, () => refreshPaymentBadge())
 // （2026-10-14 定位，详见 stores/auth.endSession 的注释）。
 watch(() => ledgerStore.selection, () => {
   if (!authStore.isAuthenticated) return
-  refreshPaymentBadge()
+  refreshUnsettledBadge()
   const mod = route.meta.module as ModuleKey | undefined
   if (route.meta.requiresAccess && mod && !ledgerStore.canView(mod)) {
     router.replace({ name: landingRouteName(ledgerStore) ?? 'Profile' })
@@ -523,6 +534,7 @@ const mainNav = [
 const adminNav = [
   { to: '/admin/users', label: '用户管理', perm: 'users', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>' },
   { to: '/admin/configs', label: '系统配置', perm: 'configs', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>' },
+  { to: '/admin/business-configs', label: '业务配置', perm: 'configs', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16M8 4v6m8 0v6M10 14v6"/></svg>' },
   { to: '/admin/backups', label: '备份管理', perm: 'backup', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>' },
   { to: '/admin/audit', label: '操作日志', perm: 'audit', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>' },
 ]
@@ -542,6 +554,7 @@ const titleMap: Record<string, string> = {
   '/admin/settings': '偏好设置',
   '/admin/users': '用户管理',
   '/admin/configs': '系统配置',
+  '/admin/business-configs': '业务配置',
   '/admin/backups': '备份管理',
   '/admin/audit': '操作日志',
 }
@@ -564,6 +577,7 @@ function handleLogout() {
   // 台账选择也要清：不清的话下一个账号会继承上一个账号的台账选择
   // （虽然守卫会按新账号的台账列表纠正，但不该让上一任的 id 留在本地）。
   ledgerStore.reset()
+  businessConfigStore.reset()
   router.push('/login')
 }
 

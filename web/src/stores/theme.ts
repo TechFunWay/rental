@@ -9,16 +9,18 @@ import {
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type ThemeBrand = 'default'  // extend this union when adding brand-* palettes
 
-const STORAGE_MODE = 'smallgo-theme-mode'
-const STORAGE_BRAND = 'smallgo-theme-brand'
+const STORAGE_MODE = 'rental-theme-mode'
+const STORAGE_BRAND = 'rental-theme-brand'
+const LEGACY_STORAGE_MODE = 'smallgo-theme-mode'
+const LEGACY_STORAGE_BRAND = 'smallgo-theme-brand'
 
 function readStoredMode(): ThemeMode {
-  const v = localStorage.getItem(STORAGE_MODE)
+  const v = localStorage.getItem(STORAGE_MODE) || localStorage.getItem(LEGACY_STORAGE_MODE)
   return v === 'light' || v === 'dark' || v === 'system' ? v : 'system'
 }
 
 function readStoredBrand(): ThemeBrand {
-  const v = localStorage.getItem(STORAGE_BRAND)
+  const v = localStorage.getItem(STORAGE_BRAND) || localStorage.getItem(LEGACY_STORAGE_BRAND)
   return (v as ThemeBrand) || 'default'
 }
 

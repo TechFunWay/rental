@@ -34,6 +34,7 @@ memory/
 .opencode/
 
 # Build output
+server/tmp/
 dev/
 build/
 release/

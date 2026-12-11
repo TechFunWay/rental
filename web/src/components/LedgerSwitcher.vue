@@ -43,7 +43,7 @@
       <div
         v-if="open"
         ref="panelRef"
-        class="fixed inset-x-3 top-[6.5rem] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 w-auto sm:w-80 rounded-2xl surface shadow-card p-1.5 sm:origin-top-right z-50 max-h-[calc(100dvh-12rem)] sm:max-h-[70dvh] overflow-y-auto"
+        class="fixed inset-x-3 top-[6.5rem] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 w-auto sm:w-80 rounded-2xl bg-surface border border-border shadow-card p-1.5 sm:origin-top-right z-50 max-h-[calc(100dvh-12rem)] sm:max-h-[70dvh] overflow-y-auto"
         role="listbox"
       >
         <div class="px-3 py-2 border-b border-border mb-1">

@@ -1,0 +1,88 @@
+# SmallGo CI（Gitea Actions）
+# 触发：push 到 main / 打 tag。运行后端静态检查与全量测试、前端构建、Windows/Linux 浏览器 E2E。
+# 发布流水线（多平台二进制、Docker、fpk）仍走本地 `make build-all` / `make fnpack`，
+# 需要远程发布时在 runner 上追加调用 scripts/build-all.sh 并上传 release/<version>/ 产物。
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: go vet
+        working-directory: server
+        run: go vet ./...
+      - name: full backend and scripted test suite
+        run: bash scripts/test-all.sh
+      - name: watchtower backup helper unit tests
+        working-directory: server
+        run: CGO_ENABLED=1 go test -count=1 ../scripts/watchtower-backup.go ../scripts/watchtower-backup_test.go
+      - name: upgrade guard shell tests
+        run: bash scripts/test-upgrade-guard.sh
+      - name: govulncheck
+        working-directory: server
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Type check
+        working-directory: web
+        run: npx vue-tsc --noEmit
+      - name: Dependency audit
+        working-directory: web
+        run: npm audit --omit=dev
+      - name: Build
+        working-directory: web
+        run: npm run build
+
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browser: /usr/bin/google-chrome
+          - os: windows-latest
+            browser: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
+      - name: Run browser E2E
+        env:
+          RENTAL_E2E_PORT: 18910
+          RENTAL_E2E_USER: e2e
+          RENTAL_E2E_PASS: E2E12345
+          RENTAL_E2E_OUTPUT_DIR: tmp/e2e-artifacts
+          BROWSER_BIN: ${{ matrix.browser }}
+        run: npm run test:e2e --prefix web

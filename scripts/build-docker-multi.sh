@@ -9,8 +9,33 @@ for arg in "$@"; do
   [ "$arg" = "--push" ] && PUSH=1
 done
 
+write_sha256sums() {
+  local directory=$1
+  (
+    cd "$directory"
+    : > SHA256SUMS.txt
+    for artifact in *.tar.gz *.zip *.fpk *.oci.tar docker-compose.yml docker-compose.latest.yml docker-compose.version.yml; do
+      [ -f "$artifact" ] || continue
+      if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$artifact"
+      else
+        shasum -a 256 "$artifact"
+      fi
+    done >> SHA256SUMS.txt
+  )
+}
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
+export GOCACHE="${GOCACHE:-${ROOT_DIR}/tmp/go-cache}"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-${ROOT_DIR}/tmp/zig-global-cache}"
+export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-${ROOT_DIR}/tmp/zig-local-cache}"
+mkdir -p "$GOCACHE" "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR"
+ZIG_BIN="${ZIG:-$(command -v zig 2>/dev/null || true)}"
+if [ -z "$ZIG_BIN" ] || [ ! -x "$ZIG_BIN" ]; then
+  echo "Error: 未找到 zig 编译器，无法静态构建 watchtower-backup。" >&2
+  exit 1
+fi
 
 APP_NAME="techfunway-rental"
 IMAGE_NAME="techfunways/rental"
@@ -62,7 +87,6 @@ CONTEXT_DIR="${ROOT_DIR}/build/docker-multi-context"
 rm -rf "${CONTEXT_DIR}"
 mkdir -p "${CONTEXT_DIR}"
 trap 'rm -rf "${CONTEXT_DIR}"; for d in "${DOCKER_TMP_DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done' EXIT
-
 # 用已编译好的双架构二进制 + FROM scratch 组镜像，避免 buildx 再拉基础镜像。
 #
 # scratch 里既没有 /bin/sh 也没有 /etc/ssl/certs，两件事必须自己带上：
@@ -107,12 +131,15 @@ LABEL org.opencontainers.image.source="https://github.com/TechFunWay/rental"
 WORKDIR /app
 COPY techfunway-rental-v${VERSION}-linux-${TARGETARCH}/rental /app/rental
 COPY techfunway-rental-v${VERSION}-linux-${TARGETARCH}/www /app/static/dist
+COPY --chmod=0555 techfunway-rental-v${VERSION}-linux-${TARGETARCH}/watchtower-backup /usr/local/bin/watchtower-backup
 COPY payload/etc/ssl/cert.pem /etc/ssl/cert.pem
 COPY payload/usr/share/zoneinfo /usr/share/zoneinfo
 COPY --chmod=1777 payload/tmp /tmp
 
 EXPOSE 8910
 VOLUME ["/app/data"]
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD ["/app/rental", "-healthcheck"]
 
 ENV PORT=8910
 ENV DATA_DIR=/app/data
@@ -127,6 +154,25 @@ EOF
 
 for arch in amd64 arm64; do
   cp -a "${RELEASE_DIR}/${APP_NAME}-v${VERSION}-linux-${arch}" "${CONTEXT_DIR}/"
+  # Watchtower lifecycle hook 在 scratch 镜像内运行：辅助程序必须静态编译，
+  # 不依赖基础镜像提供 sh/tar/动态链接器。helper 使用 go-sqlite3 读取本地
+  # API Key 并复核备份数据库，因此必须 CGO + musl 静态链接。
+  case "$arch" in
+    amd64) ZIG_TARGET="x86_64-linux-musl" ;;
+    arm64) ZIG_TARGET="aarch64-linux-musl" ;;
+  esac
+  (
+    cd server
+    CGO_ENABLED=1 GOOS=linux GOARCH="$arch" CC="$ZIG_BIN cc -target $ZIG_TARGET" \
+      go build -trimpath \
+      -ldflags "-s -w -linkmode external -extldflags \"-static\"" \
+      -o "${CONTEXT_DIR}/${APP_NAME}-v${VERSION}-linux-${arch}/watchtower-backup" \
+      ../scripts/watchtower-backup.go
+  )
+  file "${CONTEXT_DIR}/${APP_NAME}-v${VERSION}-linux-${arch}/watchtower-backup" | grep -q "statically linked" || {
+    echo "Error: linux/$arch watchtower-backup 不是静态二进制。" >&2
+    exit 1
+  }
 done
 
 docker buildx build \
@@ -140,6 +186,7 @@ docker buildx build \
 
 echo "Multi-platform OCI image archive completed: ${OCI_FILE}"
 echo "Load it on a target with: docker load -i ${OCI_FILE}"
+write_sha256sums "${RELEASE_DIR}"
 
 # PUSH=1：把同一份多平台合并 manifest 推到 Docker Hub（需已 docker login）
 if [ "${PUSH}" = "1" ]; then

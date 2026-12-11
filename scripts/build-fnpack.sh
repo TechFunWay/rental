@@ -16,6 +16,22 @@ fnpack_build() {
 
 set -e
 
+write_sha256sums() {
+  local directory=$1
+  (
+    cd "$directory"
+    : > SHA256SUMS.txt
+    for artifact in *.tar.gz *.zip *.fpk *.oci.tar docker-compose.yml docker-compose.latest.yml docker-compose.version.yml; do
+      [ -f "$artifact" ] || continue
+      if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$artifact"
+      else
+        shasum -a 256 "$artifact"
+      fi
+    done >> SHA256SUMS.txt
+  )
+}
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
@@ -25,22 +41,29 @@ VERSION=$(cat VERSION | tr -d '\n')
 VERSION="${VERSION#v}"
 BUILD_TIME=$(date +%Y-%m-%dT%H:%M:%S)
 GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+  GIT_COMMIT="${GIT_COMMIT}-dirty"
+fi
 LDFLAGS="-X smallgo/server/version.Version=${VERSION} -X smallgo/server/version.BuildTime=${BUILD_TIME} -X smallgo/server/version.GitCommit=${GIT_COMMIT} -X smallgo/server/version.AppName=${APP_NAME}"
 
-# Verify Docker is available (required for CGO cross-compilation)
-if ! command -v docker &>/dev/null; then
-  echo "Error: Docker is required for fnOS package builds (CGO cross-compilation)."
-  echo "Install Docker Desktop and try again."
-  exit 1
-fi
+# Go 交叉编译只使用本机工具链与 zig cc；Docker 仅用于镜像构建，不参与 fpk 编译。
 
 echo "Building frontend..."
+VITE_FNOS_APP=false VITE_BASE_PATH="/" npm --prefix web run build
+DIRECT_WEB_DIR="${ROOT_DIR}/release/.direct-web-rental"
+GATEWAY_WEB_DIR="${ROOT_DIR}/release/.gateway-web-rental"
+rm -rf "${DIRECT_WEB_DIR}" "${GATEWAY_WEB_DIR}"
+cp -r web/dist "${DIRECT_WEB_DIR}"
 VITE_FNOS_APP=true VITE_BASE_PATH="/app/${FNOS_PKG_NAME}/" npm --prefix web ci
 VITE_FNOS_APP=true VITE_BASE_PATH="/app/${FNOS_PKG_NAME}/" npm --prefix web run build
+cp -r web/dist "${GATEWAY_WEB_DIR}"
+# 飞牛网关构建会覆盖 web/dist；恢复直连版，避免本机 89xx 服务加载网关资源前缀而白屏。
+rm -rf web/dist
+cp -r "${DIRECT_WEB_DIR}" web/dist
 
 echo "Copying frontend..."
 rm -rf server/static/dist
-cp -r web/dist server/static/dist
+cp -r "${DIRECT_WEB_DIR}" server/static/dist
 
 BUILD_DIR="release/v${VERSION}"
 mkdir -p ${BUILD_DIR}
@@ -91,7 +114,7 @@ for ARCH in "amd64" "arm64"; do
   echo "  Compiling Go binary with zig cc (CGO_ENABLED=1, linux/${ARCH}, target ${ZIG_TARGET})..."
   cd "$ROOT_DIR/server"
   CGO_ENABLED=1 GOOS=linux GOARCH="$ARCH" CC="$ZIG cc -target $ZIG_TARGET" \
-    go build -ldflags "${LDFLAGS} -extldflags -static" -o "rental-linux-${ARCH}" .
+    go build -trimpath -ldflags "${LDFLAGS} -extldflags -static" -o "rental-linux-${ARCH}" .
   cd "$ROOT_DIR"
 
   # Prepare build directory
@@ -114,7 +137,9 @@ for ARCH in "amd64" "arm64"; do
   rm server/rental-linux-${ARCH}
 
   # Copy frontend to app/ui
-  cp -r server/static/dist/* "${BUILD_PACK}/app/ui/"
+  mkdir -p "${BUILD_PACK}/app/www"
+  cp -r "${DIRECT_WEB_DIR}/." "${BUILD_PACK}/app/www/"
+  cp -r "${GATEWAY_WEB_DIR}/." "${BUILD_PACK}/app/ui/"
 
   # Generate manifest with correct platform
   if [ "$ARCH" = "amd64" ]; then
@@ -133,7 +158,7 @@ for ARCH in "amd64" "arm64"; do
 
   # Build with fnpack
   cd "${BUILD_PACK}"
-  fnpack build
+  fnpack_build
   cd "$ROOT_DIR"
 
   # Move the built fpk to release directory（文件名带版本号，与 bill/reminders 一致）
@@ -153,5 +178,7 @@ done
 mv fnpack/manifest.bak fnpack/manifest
 
 find "${BUILD_DIR}" -name '.DS_Store' -delete
+bash scripts/collect-evidence.sh "${BUILD_DIR}/evidence"
+write_sha256sums "${BUILD_DIR}"
 
 echo "fnOS packages completed in ${BUILD_DIR}/"

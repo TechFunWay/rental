@@ -710,6 +710,21 @@ func TestLedgerDeleteGuards(t *testing.T) {
 		t.Fatalf("delete-with-data message = %s, want it to explain the data guard", w.Body.String())
 	}
 
+	// 文件清理待办也属于必须保留的台账数据，否则重启后重试任务会失去归属。
+	pendingCleanup := createSharedLedger(t, env, owner.token, "待清理台账")
+	if err := env.db.Create(&FileCleanupOutbox{Kind: "attachment", LedgerID: pendingCleanup, RelativePath: "ledger-" + itoa(pendingCleanup) + "/photo.png"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := doJSON(env.r, http.MethodDelete, "/api/rental/ledgers/"+itoa(pendingCleanup), owner.token, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("delete ledger with pending cleanup = %d, want 400", w.Code)
+	}
+	if err := env.db.Where("ledger_id = ?", pendingCleanup).Delete(&FileCleanupOutbox{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := doJSON(env.r, http.MethodDelete, "/api/rental/ledgers/"+itoa(pendingCleanup), owner.token, nil); w.Code != http.StatusOK {
+		t.Fatalf("delete ledger after cleanup = %d, want 200", w.Code)
+	}
+
 	// 非管理者删除 → 403。
 	memberID, memberTok := mkUser(t, env, "member2", UserStatusActive)
 	addActiveMember(t, env, withData, memberID, ModulePerms{ModuleRooms: PermView})
