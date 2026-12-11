@@ -8,20 +8,45 @@
           <h2 class="receipt-title text-xl font-bold text-foreground tracking-wide">
             {{ property.name || '租金收费单据' }}
           </h2>
-          <p class="text-xs text-muted-foreground mt-1">{{ periodLabel }} 租金及费用收缴凭证</p>
+          <p class="text-xs text-muted-foreground mt-1">{{ show('period') ? `${periodLabel} 租金及费用收缴凭证` : '租金及费用收缴凭证' }}</p>
           <p class="text-xs text-muted-foreground mt-0.5 tabular-nums">单据编号：{{ bill.receipt_no || '—' }}</p>
         </div>
 
         <!-- 基本信息 -->
         <div class="receipt-grid text-xs mb-4">
-          <div class="receipt-item"><span class="receipt-label">房号</span><span class="receipt-value font-semibold">{{ bill.room_no }}</span></div>
-          <div class="receipt-item"><span class="receipt-label">租户</span><span class="receipt-value font-semibold">{{ bill.tenant_name || '—' }}</span></div>
-          <div class="receipt-item"><span class="receipt-label">账期</span><span class="receipt-value tabular-nums">{{ bill.period }}</span></div>
-          <div class="receipt-item"><span class="receipt-label">缴费周期</span><span class="receipt-value">{{ cycleText }}</span></div>
-          <!-- 计租区间（Gitee issue IKW41H 需求 3）：只写「2026-11」时租户看不出这笔
-               钱覆盖哪几天，季付/年付尤其容易扯皮，所以把自然日起止写清楚。 -->
-          <div class="receipt-item col-span-2"><span class="receipt-label">计租区间</span><span class="receipt-value tabular-nums">{{ periodRange }}</span></div>
-          <div class="receipt-item col-span-2"><span class="receipt-label">开票日期</span><span class="receipt-value tabular-nums">{{ today }}</span></div>
+          <div class="receipt-left min-w-0">
+            <div class="receipt-item"><span class="receipt-label">房号</span><span class="receipt-value font-semibold">{{ roomLabel }}</span></div>
+            <div v-if="show('tenant')" class="receipt-item"><span class="receipt-label">租户</span><span class="receipt-value font-semibold">{{ bill.tenant_name || '—' }}</span></div>
+            <div v-if="show('cycle')" class="receipt-item"><span class="receipt-label">缴费周期</span><span class="receipt-value">{{ cycleText }}</span></div>
+            <div v-if="show('issuer') && bill.issuer_name" class="receipt-item"><span class="receipt-label">开单人</span><span class="receipt-value font-semibold">{{ bill.issuer_name }}</span></div>
+          </div>
+          <!-- 日期区域独立成网格：标签列与值列自动按最长内容撑宽，整组靠右并留出右边距。 -->
+          <div v-if="show('period') || show('coverage') || show('issue_date')" class="receipt-dates">
+            <template v-if="show('period')">
+              <span class="receipt-label">账期</span><span class="receipt-value receipt-date-value tabular-nums">{{ bill.period }}</span>
+            </template>
+            <!-- 计租区间（Gitee issue IKW41H 需求 3）：只写「2026-11」时租户看不出这笔
+                 钱覆盖哪几天，季付/年付尤其容易扯皮，所以把自然日起止写清楚。 -->
+            <template v-if="show('coverage')">
+              <span class="receipt-label">计租区间</span><span class="receipt-value receipt-date-value tabular-nums">{{ periodRange }}</span>
+            </template>
+            <template v-if="show('issue_date')">
+              <span class="receipt-label">开票日期</span><span class="receipt-value receipt-date-value tabular-nums">{{ today }}</span>
+            </template>
+          </div>
+          <div v-for="field in customFields" :key="field.key" class="receipt-item col-span-2">
+            <span class="receipt-label">{{ field.label }}</span><span class="receipt-value whitespace-pre-line break-words">{{ field.value }}</span>
+          </div>
+        </div>
+
+        <!-- 居住人联系信息：仅渲染账单已有的脱敏快照，老账单为空时不显示。 -->
+        <div v-if="show('tenant') && bill.tenant_contacts?.length" class="mb-4 rounded-xl border border-border p-2.5 text-xs">
+          <p class="font-semibold text-muted-foreground mb-1">居住人联系信息</p>
+          <div v-for="(contact, index) in bill.tenant_contacts" :key="`${contact.tenant_id}-${index}`" class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-0.5">
+            <span class="font-semibold text-foreground">{{ contact.name || '—' }}</span>
+            <span v-if="contact.phone" class="text-muted-foreground">电话：{{ contact.phone }}</span>
+            <span v-if="maskedID(contact.id_card_masked)" class="text-muted-foreground tabular-nums">证件号：{{ maskedID(contact.id_card_masked) }}</span>
+          </div>
         </div>
 
         <!-- 费用明细表：桌面端/打印用表格，窄屏（<640px）改卡片化明细，避免六列挤成一列字 -->
@@ -29,10 +54,10 @@
           <thead>
             <tr class="bg-muted/60 text-muted-foreground">
               <th class="receipt-th text-left">项目</th>
-              <th class="receipt-th text-right">上月读数</th>
-              <th class="receipt-th text-right">本月读数</th>
-              <th class="receipt-th text-right">用量</th>
-              <th class="receipt-th text-right">单价</th>
+              <th v-if="show('readings')" class="receipt-th text-right">上月读数</th>
+              <th v-if="show('readings')" class="receipt-th text-right">本月读数</th>
+              <th v-if="show('readings')" class="receipt-th text-right">用量</th>
+              <th v-if="show('unit_price')" class="receipt-th text-right">单价</th>
               <th class="receipt-th text-right">金额（元）</th>
             </tr>
           </thead>
@@ -50,47 +75,47 @@
             <tr v-for="row in receiptRows" :key="row.key">
               <td class="receipt-td">{{ row.name }}</td>
               <template v-if="row.isReading">
-                <td class="receipt-td text-right tabular-nums">{{ row.lastText }}</td>
-                <td class="receipt-td text-right tabular-nums">{{ row.nowText }}</td>
-                <td class="receipt-td text-right tabular-nums">{{ row.usageText }}</td>
-                <td class="receipt-td text-right tabular-nums">{{ row.priceText }}</td>
+                <td v-if="show('readings')" class="receipt-td text-right tabular-nums">{{ row.lastText }}</td>
+                <td v-if="show('readings')" class="receipt-td text-right tabular-nums">{{ row.nowText }}</td>
+                <td v-if="show('readings')" class="receipt-td text-right tabular-nums">{{ row.usageText }}</td>
+                <td v-if="show('unit_price')" class="receipt-td text-right tabular-nums">{{ row.priceText }}</td>
               </template>
               <template v-else>
-                <td class="receipt-td text-right">—</td>
-                <td class="receipt-td text-right">—</td>
-                <td class="receipt-td text-right">—</td>
-                <td class="receipt-td text-right">—</td>
+                <td v-if="show('readings')" class="receipt-td text-right">—</td>
+                <td v-if="show('readings')" class="receipt-td text-right">—</td>
+                <td v-if="show('readings')" class="receipt-td text-right">—</td>
+                <td v-if="show('unit_price')" class="receipt-td text-right">—</td>
               </template>
-              <td class="receipt-td text-right tabular-nums">{{ fmtMoney(row.amount) }}</td>
+              <td class="receipt-td text-right tabular-nums">{{ formatMoney(row.amount) }}</td>
             </tr>
           </tbody>
           <tfoot>
             <tr class="border-t-2 border-border font-bold text-foreground">
-              <td class="receipt-td" colspan="5">本期费用合计（含租金与其他费用）</td>
-              <td class="receipt-td text-right tabular-nums">￥{{ fmtMoney(bill.total_amount) }}</td>
+              <td class="receipt-td" :colspan="detailColspan">本期费用合计（含租金与其他费用）</td>
+              <td class="receipt-td text-right tabular-nums">￥{{ formatMoney(bill.total_amount) }}</td>
             </tr>
             <!-- 结转只在台账开启且确有上期差额时出现；没有这一行时单据与改造前一致，
                  避免给未使用结转的房东平白多出一行「上期结转 ￥0.00」。 -->
             <tr v-if="carryInOf(bill)" class="text-foreground">
-              <td class="receipt-td" colspan="5">
+              <td class="receipt-td" :colspan="detailColspan">
                 {{ carryInOf(bill) > 0 ? '加：上期少交结转' : '减：上期多交结转' }}
               </td>
               <td class="receipt-td text-right tabular-nums">
-                {{ carryInOf(bill) > 0 ? '+' : '-' }}￥{{ fmtMoney(Math.abs(carryInOf(bill))) }}
+                {{ carryInOf(bill) > 0 ? '+' : '-' }}￥{{ formatMoney(Math.abs(carryInOf(bill))) }}
               </td>
             </tr>
             <tr class="border-t border-border font-bold text-foreground">
-              <td class="receipt-td" colspan="5">本期应缴</td>
-              <td class="receipt-td text-right tabular-nums">￥{{ fmtMoney(payableOf(bill)) }}</td>
+              <td class="receipt-td" :colspan="detailColspan">本期应缴</td>
+              <td class="receipt-td text-right tabular-nums">￥{{ formatMoney(payableOf(bill)) }}</td>
             </tr>
-            <tr class="text-foreground">
-              <td class="receipt-td" colspan="5">已收金额{{ bill.paid_at ? `（${fmtDate(bill.paid_at)}）` : '' }}</td>
-              <td class="receipt-td text-right tabular-nums">￥{{ fmtMoney(bill.paid_amount) }}</td>
+            <tr v-if="show('paid')" class="text-foreground">
+              <td class="receipt-td" :colspan="detailColspan">已收金额{{ bill.paid_at ? `（${fmtDate(bill.paid_at)}）` : '' }}</td>
+              <td class="receipt-td text-right tabular-nums">￥{{ formatMoney(bill.paid_amount) }}</td>
             </tr>
-            <tr class="font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
-              <td class="receipt-td" colspan="5">{{ isArrears(bill) ? '欠缴金额' : '缴费状态' }}</td>
+            <tr v-if="show('outstanding')" class="font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
+              <td class="receipt-td" :colspan="detailColspan">{{ isArrears(bill) ? '欠缴金额' : '缴费状态' }}</td>
               <td class="receipt-td text-right tabular-nums">
-                {{ isArrears(bill) ? `￥${fmtMoney(arrearsOf(bill))}` : '已缴清' }}
+                {{ isArrears(bill) ? `￥${formatMoney(arrearsOf(bill))}` : '已缴清' }}
               </td>
             </tr>
           </tfoot>
@@ -105,29 +130,29 @@
                 <div class="text-sm font-medium text-foreground">{{ row.name }}</div>
                 <div v-if="mobileDetail(row)" class="text-[11px] text-muted-foreground tabular-nums mt-0.5">{{ mobileDetail(row) }}</div>
               </div>
-              <div class="text-sm font-semibold text-foreground tabular-nums shrink-0">{{ fmtMoney(row.amount) }}</div>
+              <div class="text-sm font-semibold text-foreground tabular-nums shrink-0">{{ formatMoney(row.amount) }}</div>
             </div>
           </div>
           <div class="border-t-2 border-border px-3 py-2 space-y-1 text-sm bg-muted/40">
             <div class="flex justify-between gap-3 font-bold text-foreground">
               <span>本期费用合计（含租金与其他费用）</span>
-              <span class="tabular-nums">￥{{ fmtMoney(bill.total_amount) }}</span>
+              <span class="tabular-nums">￥{{ formatMoney(bill.total_amount) }}</span>
             </div>
             <div v-if="carryInOf(bill)" class="flex justify-between gap-3 text-foreground">
               <span>{{ carryInOf(bill) > 0 ? '加：上期少交结转' : '减：上期多交结转' }}</span>
-              <span class="tabular-nums">{{ carryInOf(bill) > 0 ? '+' : '-' }}￥{{ fmtMoney(Math.abs(carryInOf(bill))) }}</span>
+              <span class="tabular-nums">{{ carryInOf(bill) > 0 ? '+' : '-' }}￥{{ formatMoney(Math.abs(carryInOf(bill))) }}</span>
             </div>
             <div class="flex justify-between gap-3 font-bold text-foreground border-t border-border pt-1">
               <span>本期应缴</span>
-              <span class="tabular-nums">￥{{ fmtMoney(payableOf(bill)) }}</span>
+              <span class="tabular-nums">￥{{ formatMoney(payableOf(bill)) }}</span>
             </div>
-            <div class="flex justify-between gap-3 text-foreground">
+            <div v-if="show('paid')" class="flex justify-between gap-3 text-foreground">
               <span>已收金额{{ bill.paid_at ? `（${fmtDate(bill.paid_at)}）` : '' }}</span>
-              <span class="tabular-nums">￥{{ fmtMoney(bill.paid_amount) }}</span>
+              <span class="tabular-nums">￥{{ formatMoney(bill.paid_amount) }}</span>
             </div>
-            <div class="flex justify-between gap-3 font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
+            <div v-if="show('outstanding')" class="flex justify-between gap-3 font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
               <span>{{ isArrears(bill) ? '欠缴金额' : '缴费状态' }}</span>
-              <span class="tabular-nums">{{ isArrears(bill) ? `￥${fmtMoney(arrearsOf(bill))}` : '已缴清' }}</span>
+              <span class="tabular-nums">{{ isArrears(bill) ? `￥${formatMoney(arrearsOf(bill))}` : '已缴清' }}</span>
             </div>
           </div>
         </div>
@@ -136,11 +161,12 @@
         <div class="text-xs text-muted-foreground space-y-1">
           <!-- 备注支持多行（2026-11-18 粉丝需求）：房东在编辑弹窗里换行写的内容，
                单据上原样分行显示；pre-line 折叠连续空格但保留换行。 -->
-          <p v-if="bill.remark" class="whitespace-pre-line break-words">备注：{{ bill.remark }}</p>
+          <p v-if="bill.remark && show('remark')" class="whitespace-pre-line break-words">备注：{{ bill.remark }}</p>
+          <p v-if="bill.statement" class="whitespace-pre-line break-words text-foreground">书面声明：{{ bill.statement }}</p>
           <p v-if="property.note">{{ property.note }}</p>
-          <div class="flex flex-col sm:flex-row sm:justify-between gap-1 pt-2">
-            <span>联系电话：{{ property.contact || '—' }}</span>
-            <span>收款确认（出租方签字）：＿＿＿＿＿＿</span>
+          <div v-if="show('contact') || show('signature')" class="flex flex-col sm:flex-row sm:justify-between gap-1 pt-2">
+            <span v-if="show('contact')">联系电话：{{ property.contact || '—' }}</span>
+            <span v-if="show('signature')">收款确认（出租方签字）：＿＿＿＿＿＿</span>
           </div>
         </div>
       </div>
@@ -150,13 +176,20 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { arrearsOf, carryInOf, fmtMoney, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
+import { arrearsOf, carryInOf, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
 import { coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel } from '../utils/cycle'
 import { appendPrintPage } from '../utils/print-root'
+import { defaultReceiptSettings, normalizeReceiptSettings, type ReceiptBillSnapshot, type ReceiptFieldKey, type ReceiptSettings } from '../stores/receipt'
+import { safeMaskedIDCard } from '../utils/receipt-text'
+import { formatMeterNumber, formatMoney, meterUnitSuffix, type MeterKind } from '../utils/meterDisplay'
+
+type ReceiptBill = Bill & ReceiptBillSnapshot
 
 const props = defineProps<{
-  bill: Bill
+  bill: ReceiptBill
   property: PropertyMeta
+  /** 不传时保持旧版默认；房东侧由 SettingsView 保存的用户偏好传入。 */
+  settings?: ReceiptSettings
   /** 后端费用明细（含自定义收费项目）；没有时回退由 bills 固定列生成 */
   items?: {
     key: string; name: string; kind: string; amount: number; detail: string
@@ -164,6 +197,15 @@ const props = defineProps<{
     receipt_hidden?: boolean
   }[]
 }>()
+
+// 显式设置优先；调用方未传时直接使用账单快照，避免历史重打被当前用户
+// 偏好覆盖。旧账单没有快照才回退旧版默认。
+const config = computed(() => props.settings || (props.bill.receipt_settings ? normalizeReceiptSettings(props.bill.receipt_settings) : defaultReceiptSettings()))
+const show = (key: ReceiptFieldKey) => config.value.fields[key]
+const roomLabel = computed(() => props.bill.room_label?.trim() || props.bill.room_no || '—')
+const detailColspan = computed(() => 1 + (show('readings') ? 3 : 0) + (show('unit_price') ? 1 : 0))
+const customFields = computed(() => config.value.custom_fields.filter((field) => field.enabled && field.label.trim() && field.value.trim()))
+const maskedID = safeMaskedIDCard
 
 // 打印暂存：挂载即把自身克隆进 body 直属的打印根（#print-root，屏幕上不可见），
 // 浏览器菜单 Ctrl+P 不经打印按钮也能只打出单据；卸载时撤下克隆。
@@ -219,26 +261,26 @@ interface ReceiptRow {
 function mobileDetail(row: ReceiptRow): string {
   if (!row.isReading) return row.detail
   const parts: string[] = []
-  if (row.lastText && row.lastText !== '—') parts.push(`上次 ${row.lastText}`)
-  if (row.nowText && row.nowText !== '—') parts.push(`本次 ${row.nowText}`)
-  if (row.usageText && row.usageText !== '—') parts.push(`用量 ${row.usageText}`)
-  if (row.priceText) parts.push(row.priceText.includes('/月') ? row.priceText : `单价 ${row.priceText}`)
+  if (show('readings') && row.lastText && row.lastText !== '—') parts.push(`上次 ${row.lastText}`)
+  if (show('readings') && row.nowText && row.nowText !== '—') parts.push(`本次 ${row.nowText}`)
+  if (show('readings') && row.usageText && row.usageText !== '—') parts.push(`用量 ${row.usageText}`)
+  if (show('unit_price') && row.priceText) parts.push(row.priceText.includes('/月') ? row.priceText : `单价 ${row.priceText}`)
   return parts.join(' · ')
 }
 
 const receiptRows = computed<ReceiptRow[]>(() => {
   const b = props.bill
-  const unit = (k: string) => (k === 'water' ? '吨' : k === 'elec' ? '度' : '方')
-  const reading = (key: string, name: string, last: number, now: number, price: number, amount: number, monthly: boolean): ReceiptRow => {
+  const unit = (k: MeterKind) => (k === 'water' ? '吨' : k === 'elec' ? '度' : '方')
+  const reading = (key: MeterKind, name: string, last: number, now: number, price: number, amount: number, monthly: boolean): ReceiptRow => {
     if (monthly) {
       // 包月水费不看抄表：读数与用量列留空，单价即每月金额
       return { key, name, detail: '', amount, isReading: true,
-        lastText: '—', nowText: '—', usageText: '—', priceText: `${fmtRead(price)} 元/月` }
+        lastText: '—', nowText: '—', usageText: '—', priceText: `${formatMoney(price)} 元/月` }
     }
     const u = unit(key)
     return { key, name, detail: '', amount, isReading: true,
-      lastText: `${fmtRead(last)} ${u}`, nowText: `${fmtRead(now)} ${u}`,
-      usageText: `${fmtRead(usage(last, now))} ${u}`, priceText: `${fmtRead(price)} 元/${u}` }
+      lastText: `${formatMeterNumber(last, key)}${meterUnitSuffix(u)}`, nowText: `${formatMeterNumber(now, key)}${meterUnitSuffix(u)}`,
+      usageText: `${formatMeterNumber(usage(last, now), key)}${meterUnitSuffix(u)}`, priceText: `${formatMoney(price)} 元/${u}` }
   }
 
   // 优先用后端 bill_items（含押金与自定义收费项目），保证与合计同源。
@@ -268,15 +310,15 @@ const receiptRows = computed<ReceiptRow[]>(() => {
             key: 'elec_peak', name: '电费（峰）', detail: '',
             amount: Math.round(peakUsage * b.elec_peak_price * 100) / 100,
             isReading: true,
-            lastText: `${fmtRead(b.elec_peak_last)} 度`, nowText: `${fmtRead(b.elec_peak_now)} 度`,
-            usageText: `${fmtRead(peakUsage)} 度`, priceText: `${fmtRead(b.elec_peak_price)} 元/度`,
+            lastText: `${formatMeterNumber(b.elec_peak_last, 'elec')}${meterUnitSuffix('度')}`, nowText: `${formatMeterNumber(b.elec_peak_now, 'elec')}${meterUnitSuffix('度')}`,
+            usageText: `${formatMeterNumber(peakUsage, 'elec')}${meterUnitSuffix('度')}`, priceText: `${formatMoney(b.elec_peak_price)} 元/度`,
           })
           rows.push({
             key: 'elec_valley', name: '电费（谷）', detail: '',
             amount: Math.round(valleyUsage * b.elec_valley_price * 100) / 100,
             isReading: true,
-            lastText: `${fmtRead(b.elec_valley_last)} 度`, nowText: `${fmtRead(b.elec_valley_now)} 度`,
-            usageText: `${fmtRead(valleyUsage)} 度`, priceText: `${fmtRead(b.elec_valley_price)} 元/度`,
+            lastText: `${formatMeterNumber(b.elec_valley_last, 'elec')}${meterUnitSuffix('度')}`, nowText: `${formatMeterNumber(b.elec_valley_now, 'elec')}${meterUnitSuffix('度')}`,
+            usageText: `${formatMeterNumber(valleyUsage, 'elec')}${meterUnitSuffix('度')}`, priceText: `${formatMoney(b.elec_valley_price)} 元/度`,
           })
           // 合计金额挂在谷行上会拆错——用 detail 合计行校准：把差额并进最后一行
           // 改为：峰谷两行已分列，若与 it.amount 有分差，把差额记在谷行上，
@@ -330,8 +372,8 @@ const receiptRows = computed<ReceiptRow[]>(() => {
       rows.push({
         key: 'elec_peak', name: '电费（峰）', detail: '', amount: peakAmount,
         isReading: true,
-        lastText: `${fmtRead(b.elec_peak_last)} 度`, nowText: `${fmtRead(b.elec_peak_now)} 度`,
-        usageText: `${fmtRead(peakUsage)} 度`, priceText: `${fmtRead(b.elec_peak_price)} 元/度`,
+        lastText: `${formatMeterNumber(b.elec_peak_last, 'elec')}${meterUnitSuffix('度')}`, nowText: `${formatMeterNumber(b.elec_peak_now, 'elec')}${meterUnitSuffix('度')}`,
+        usageText: `${formatMeterNumber(peakUsage, 'elec')}${meterUnitSuffix('度')}`, priceText: `${formatMoney(b.elec_peak_price)} 元/度`,
       })
     }
     const valleyAmount = Math.round((b.elec_fee - peakAmount) * 100) / 100
@@ -339,8 +381,8 @@ const receiptRows = computed<ReceiptRow[]>(() => {
       rows.push({
         key: 'elec_valley', name: '电费（谷）', detail: '', amount: valleyAmount,
         isReading: true,
-        lastText: `${fmtRead(b.elec_valley_last)} 度`, nowText: `${fmtRead(b.elec_valley_now)} 度`,
-        usageText: `${fmtRead(valleyUsage)} 度`, priceText: `${fmtRead(b.elec_valley_price)} 元/度`,
+        lastText: `${formatMeterNumber(b.elec_valley_last, 'elec')}${meterUnitSuffix('度')}`, nowText: `${formatMeterNumber(b.elec_valley_now, 'elec')}${meterUnitSuffix('度')}`,
+        usageText: `${formatMeterNumber(valleyUsage, 'elec')}${meterUnitSuffix('度')}`, priceText: `${formatMoney(b.elec_valley_price)} 元/度`,
       })
     }
   } else if (b.elec_fee > 0) {
@@ -364,9 +406,6 @@ const receiptRows = computed<ReceiptRow[]>(() => {
 function usage(last: number, now: number): number {
   return now > last ? Math.round((now - last) * 100) / 100 : 0
 }
-function fmtRead(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
 function fmtDate(s: string): string {
   return (s || '').slice(0, 10)
 }
@@ -375,7 +414,18 @@ function fmtDate(s: string): string {
 <style scoped>
 /* 单据内部排版类（此前只写 class 没有定义样式，导致基本信息与表格挤压换行） */
 .receipt-grid {
-  @apply grid grid-cols-2 gap-x-4 gap-y-1.5;
+  @apply grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5;
+}
+.receipt-left {
+  @apply min-w-0 space-y-1.5;
+}
+.receipt-dates {
+  @apply min-w-0 justify-self-end pr-1 sm:pr-3;
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: end;
+  column-gap: 1rem;
+  row-gap: 0.375rem;
 }
 .receipt-item {
   @apply flex items-baseline justify-between gap-2 min-w-0;
@@ -383,14 +433,29 @@ function fmtDate(s: string): string {
 .receipt-label {
   @apply text-muted-foreground shrink-0;
 }
+/* 值一律允许换行：房号/租户/开单人可能是很长的「小区+楼栋+商铺」或长名字，
+   此前 truncate 会直接显示省略号、打印出来也缺字（2026-12-10 用户反馈打印显示不全）。 */
 .receipt-value {
-  @apply text-right min-w-0 truncate;
+  /* flex-1：占满标签右侧的剩余宽度，窄纸（58mm）下按行宽换行，而不是被挤成一行一个字。 */
+  @apply text-right min-w-0 flex-1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* 日期/编号这类定长数字保持不换行，避免从中间断开。 */
+.receipt-date-value {
+  @apply whitespace-nowrap;
 }
 .receipt-th {
   @apply px-2 py-2 font-medium whitespace-nowrap;
 }
+/* 明细单元格默认允许换行（项目名可能很长），数字列带 tabular-nums 仍不换行。 */
 .receipt-td {
-  @apply px-2 py-2 whitespace-nowrap;
+  @apply px-2 py-2 align-top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.receipt-td.tabular-nums {
+  white-space: nowrap;
 }
 
 /* 打印：页面隔离由 print-root.ts（body 直属 #print-root + display 隔离）负责，
@@ -401,6 +466,14 @@ function fmtDate(s: string): string {
   /* 打印始终输出表格版明细，隐藏手机卡片版 */
   .receipt-table {
     display: table !important;
+  }
+  /* 小票纸（58mm/A5）窄：基本信息强制单列，值占整行宽度再换行，
+     否则两列各占一半会把长房号/长租户挤成一行一个字（2026-12-10 打印不全修复）。 */
+  .receipt-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .receipt-dates {
+    justify-self: start !important;
   }
   .receipt-mobile {
     display: none !important;

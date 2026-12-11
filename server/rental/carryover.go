@@ -76,7 +76,7 @@ func carryoverEnabled(db *gorm.DB, ledgerID uint) bool {
 // 首账（没有上一张）返回 ok=false。
 func prevBillOfRoom(db *gorm.DB, room *Room, period string) (Bill, bool) {
 	var prev Bill
-	q := db.Where("room_id = ? AND period < ?", room.ID, period)
+	q := db.Model(&Bill{}).Scopes(activeBillScope).Where("room_id = ? AND period < ?", room.ID, period)
 	if ledgerColumnReady(db, "bills") {
 		q = q.Where("org_id = ?", room.LedgerID)
 	}
@@ -140,11 +140,23 @@ func (b *Bill) syncPayable() {
 //     而本期结转正是下一期的 CarryIn，必须跟着更正；
 //   - 手动重算入口（handleCarryoverRecalc）：房东改过历史账单后主动更正后续。
 func recalcCarryoverFrom(db *gorm.DB, room *Room, fromPeriod string) (int, error) {
+	var updated int
+	err := withImmediateTx(db, func(tx *gorm.DB) error {
+		var err error
+		updated, err = recalcCarryoverFromTx(tx, room, fromPeriod)
+		return err
+	})
+	return updated, err
+}
+
+// recalcCarryoverFromTx 是立即事务内的结转重算实现。收款传播、自定义订单合并/删除
+// 都复用同一事务，任一步失败即可整体回滚。
+func recalcCarryoverFromTx(db *gorm.DB, room *Room, fromPeriod string) (int, error) {
 	if !carryoverEnabled(db, room.LedgerID) {
 		return 0, nil
 	}
 	bills := make([]Bill, 0)
-	q := db.Where("room_id = ? AND period >= ?", room.ID, fromPeriod)
+	q := db.Model(&Bill{}).Scopes(activeBillScope).Where("room_id = ? AND period >= ?", room.ID, fromPeriod)
 	if ledgerColumnReady(db, "bills") {
 		q = q.Where("org_id = ?", room.LedgerID)
 	}
@@ -157,10 +169,10 @@ func recalcCarryoverFrom(db *gorm.DB, room *Room, fromPeriod string) (int, error
 		b := &bills[i]
 		var carry float64
 		if i == 0 {
-			// 第一期：按它自己的上一张账单算（可能不在本次范围内）。
+			// 第一期：按它自己的上一张活跃账单算（可能不在本次范围内）。
 			carry = carryInFor(db, room, b.Period)
 		} else {
-			// 后续期：用上一期**重算后**的 Payable 递推。
+			// 后续期：用上一期重算后的 Payable 递推。
 			carry = round2(bills[i-1].Payable - bills[i-1].PaidAmount)
 		}
 		payable := round2(b.TotalAmount + carry)

@@ -45,20 +45,16 @@ func init() {
 func dispatchPaymentNotices(db *gorm.DB) {
 	now := time.Now()
 	var userIDs []uint
-	if err := db.Model(&notify.ChannelBinding{}).Where("active = ?", true).
+	if err := db.Model(&notify.ChannelBinding{}).Where("status = ?", "active").
 		Distinct().Pluck("user_id", &userIDs).Error; err != nil {
 		logger.Error("rental: scan notify users: %v", err)
 		return
 	}
 	sendDate := now.Format("2006-01-02")
 	for _, userID := range userIDs {
-		perms := mergedPerms(db, userID)
-		if permRank[perms[ModuleBills]] < permRank[PermView] &&
-			permRank[perms[ModulePayments]] < permRank[PermView] {
-			continue
-		}
-		// 只推这个人**实际参与**的台账里到期的账单，不推别人的台账。
-		ledgerIDs, err := activeLedgerIDs(db, userID)
+		// 只推这个人**实际参与**且对账单或收款记录有查看权的台账。权限必须
+		// 逐台账判断，不能拿跨台账并集放行后再把全部成员台账都算进去。
+		ledgerIDs, err := paymentNoticeLedgerIDs(db, userID)
 		if err != nil {
 			logger.Error("rental: scan user ledgers: %v", err)
 			continue
@@ -88,6 +84,24 @@ func dispatchPaymentNotices(db *gorm.DB) {
 			}
 		}
 	}
+}
+
+// paymentNoticeLedgerIDs 返回用户可接收缴费提醒的台账：必须是正式成员，且该
+// 台账内至少具有 bills 或 payments 的查看权。任一条件不满足都不进入汇总。
+func paymentNoticeLedgerIDs(db *gorm.DB, userID uint) ([]uint, error) {
+	ledgerIDs, err := activeLedgerIDs(db, userID)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make([]uint, 0, len(ledgerIDs))
+	for _, ledgerID := range ledgerIDs {
+		perms := ledgerPerms(db, userID, ledgerID)
+		if permRank[perms[ModuleBills]] >= permRank[PermView] ||
+			permRank[perms[ModulePayments]] >= permRank[PermView] {
+			allowed = append(allowed, ledgerID)
+		}
+	}
+	return allowed, nil
 }
 
 // paymentDigestMessage 汇总文案：一行一个房间，逾期在前（computePaymentDue

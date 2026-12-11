@@ -14,22 +14,22 @@
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
       <div class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-xs lg:text-sm text-muted-foreground">应收合计</div>
-        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-foreground tabular-nums">{{ fmt(summary.billed) }}</div>
+        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-foreground tabular-nums">{{ formatMoney(summary.billed) }}</div>
         <div class="mt-1 text-[11px] lg:text-xs text-muted-foreground">区间内账单合计（元）</div>
       </div>
       <div class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-xs lg:text-sm text-muted-foreground">实收合计</div>
-        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{{ fmt(summary.received) }}</div>
+        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatMoney(summary.received) }}</div>
         <div class="mt-1 text-[11px] lg:text-xs text-muted-foreground">按收款时间统计（元）</div>
       </div>
       <div class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-xs lg:text-sm text-muted-foreground">当前欠缴</div>
-        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-rose-500 tabular-nums">{{ fmt(summary.arrears) }}</div>
+        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-rose-500 tabular-nums">{{ formatMoney(summary.arrears) }}</div>
         <div class="mt-1 text-[11px] lg:text-xs text-muted-foreground">全部未缴清账单（元）</div>
       </div>
       <div class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-xs lg:text-sm text-muted-foreground">收缴率</div>
-        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-foreground tabular-nums">{{ fmt(summary.rate) }}%</div>
+        <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-foreground tabular-nums">{{ formatMoney(summary.rate) }}%</div>
         <div class="mt-1 text-[11px] lg:text-xs text-muted-foreground">实收 / 应收</div>
       </div>
     </div>
@@ -83,7 +83,7 @@
         <div v-for="it in items" :key="it.name" class="min-w-0">
           <div class="flex items-baseline justify-between gap-3 text-sm mb-1">
             <span class="text-foreground truncate">{{ it.name }}</span>
-            <span class="tabular-nums text-muted-foreground shrink-0">{{ fmt(it.amount) }} 元 · {{ pct(it.amount) }}%</span>
+            <span class="tabular-nums text-muted-foreground shrink-0">{{ formatMoney(it.amount) }} 元 · {{ pct(it.amount) }}%</span>
           </div>
           <div class="h-2 rounded-full bg-muted overflow-hidden">
             <div class="h-full rounded-full bg-brand-gradient transition-all duration-500" :style="{ width: pct(it.amount) + '%' }"></div>
@@ -130,7 +130,7 @@
         <div class="surface rounded-2xl p-3 lg:p-5 min-w-0">
           <div class="text-xs lg:text-sm text-muted-foreground">空置损失估算</div>
           <div class="mt-1.5 lg:mt-3 text-xl lg:text-2xl font-extrabold text-rose-500 tabular-nums">
-            {{ fmt(vacancy.summary.loss_estimate) }}
+            {{ formatMoney(vacancy.summary.loss_estimate) }}
           </div>
           <div class="mt-1 text-[11px] lg:text-xs text-muted-foreground">应得租金口径（元）</div>
         </div>
@@ -227,7 +227,7 @@
             </div>
             <div class="mt-1 flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
               <span class="truncate min-w-0">空置 {{ r.vacant_months }} 房月 · {{ r.last_tenant }}</span>
-              <span class="shrink-0 tabular-nums text-rose-500 font-semibold">{{ fmt(r.loss_estimate) }} 元</span>
+              <span class="shrink-0 tabular-nums text-rose-500 font-semibold">{{ formatMoney(r.loss_estimate) }} 元</span>
             </div>
             <div class="mt-1.5 h-1.5 rounded-full bg-muted overflow-hidden">
               <div class="h-full rounded-full bg-amber-500/80" :style="{ width: vacancyBarPct(r) + '%' }"></div>
@@ -261,7 +261,7 @@
                 <td class="py-2 pr-4 text-muted-foreground">{{ r.last_tenant }}</td>
                 <td class="py-2 pr-4 text-muted-foreground tabular-nums">{{ r.last_move_out || '—' }}</td>
                 <td class="py-2 pr-4 text-right tabular-nums text-foreground">{{ r.vacant_months }}</td>
-                <td class="py-2 text-right tabular-nums text-rose-500 font-semibold">{{ fmt(r.loss_estimate) }}</td>
+                <td class="py-2 text-right tabular-nums text-rose-500 font-semibold">{{ formatMoney(r.loss_estimate) }}</td>
               </tr>
             </tbody>
           </table>
@@ -287,6 +287,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import PageHeader from '../components/PageHeader.vue'
+import { formatMoney } from '../utils/meterDisplay'
 import {
   fmtMoney,
   getAnalytics,
@@ -328,10 +329,6 @@ const axisMaxLabel = computed(() => {
 function barH(v: number): number {
   if (v <= 0) return 0
   return Math.min(1, v / axisMax.value)
-}
-
-function fmt(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function pct(amount: number): number {

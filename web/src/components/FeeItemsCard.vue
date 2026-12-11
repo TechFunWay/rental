@@ -34,7 +34,7 @@
                 class="badge ml-1.5 !px-1.5 !py-0 text-[10px] bg-amber-500/10 text-amber-600 dark:text-amber-300"
               >{{ seasonText(it.season_from_month, it.season_to_month) }}</span>
             </td>
-            <td class="py-2.5 px-3 text-right tabular-nums">{{ it.kind === 'fixed' ? fmt(it.default_amount) : '—' }}</td>
+            <td class="py-2.5 px-3 text-right tabular-nums">{{ it.kind === 'fixed' ? formatMoney(it.default_amount) : '—' }}</td>
             <td class="py-2.5 px-3">
               <span v-if="it.enabled" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">启用</span>
               <span v-else class="badge bg-muted text-muted-foreground">已停用</span>
@@ -71,7 +71,7 @@
           <div class="text-sm font-semibold text-foreground">{{ it.name }}<span v-if="it.built_in" class="text-[10px] text-muted-foreground ml-1.5">内置</span></div>
           <div class="text-[11px] text-muted-foreground mt-0.5">
             {{ kindText(it) }} · {{ cycleText(it) }}
-            <template v-if="it.kind === 'fixed' && it.default_amount > 0"> · {{ fmt(it.default_amount) }} 元/期</template>
+            <template v-if="it.kind === 'fixed' && it.default_amount > 0"> · {{ formatMoney(it.default_amount) }} 元/期</template>
             <!-- 手机端同样标出生效月份，避免以为取暖费全年都收 -->
             <span v-if="it.season_from_month || it.season_to_month" class="text-amber-600 dark:text-amber-300">
               · 仅 {{ seasonText(it.season_from_month, it.season_to_month) }}
@@ -97,7 +97,7 @@
 
     <!-- 新增/编辑弹窗 -->
     <Modal v-model="showModal" :title="editing ? '编辑收费项目' : '新增收费项目'">
-      <form class="space-y-4" @submit.prevent="save">
+      <form class="space-y-4" novalidate @submit.prevent="save">
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">项目名称 *</label>
           <input v-model="form.name" class="input-field" placeholder="如 宽带费 / 停车费" required />
@@ -117,7 +117,7 @@
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">金额（元/期）</label>
-            <input v-model.number="form.default_amount" type="number" step="0.01" min="0" class="input-field" placeholder="如 30" />
+            <input v-model.number="form.default_amount" type="number" :step="amountInputStep()" min="0" class="input-field" placeholder="如 30" />
           </div>
         </div>
         <!-- 生效月份（issue #5 需求 6）：取暖费这类「只在供暖季收」的项目用它。
@@ -198,6 +198,7 @@ import Modal from './Modal.vue'
 import { toast } from '../utils/toast'
 import { createFeeItem, deleteFeeItem, getFeeItems, updateFeeItem, type FeeItem } from '../api/rental'
 import { cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
+import { amountInputStep, formatMoney } from '../utils/meterDisplay'
 
 // 自定义收费项目的周期下拉：2026-10-20 起放开全部四项（月付/季付/半年付/年付）。
 //
@@ -254,10 +255,6 @@ function seasonText(from: number, to: number): string {
   if (!to) return `${from}–12 月`
   if (from === to) return `${from} 月`
   return `${from}–${to} 月`
-}
-
-function fmt(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function openCreate() {

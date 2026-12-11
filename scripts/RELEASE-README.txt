@@ -26,7 +26,7 @@
 │ <应用>-v<版本>-linux-arm64.tar.gz     │ Linux 服务器（aarch64）                  │
 ├─────────────────────────────────────┼──────────────────────────────────────┤
 │ CHANGELOG.md                        │ 本版本更新日志                           │
-│ screenshots/  screenshots-<版本>.zip  │ 界面截图                                │
+│ screenshots/（仅本机，不上传发行版）  │ 界面截图                                │
 └─────────────────────────────────────┴──────────────────────────────────────┘
 
 
@@ -49,6 +49,6 @@
 
 - 有飞牛 NAS          → 下 .fpk（x86 或 arm64，看你的 NAS 处理器）
 - 有 Docker / 群晖     → 用 docker-compose.yml 或 docker pull 镜像
-- Windows 电脑         → 下 windows-amd64.zip，解压双击「启动.bat」（需 Windows 10/11 64 位；Win7/8 不支持，请用 Docker）
-- Mac 电脑             → 下 macos-arm64.tar.gz（M 芯片）或 macos-amd64（Intel）
-- Linux 服务器         → 下 linux-amd64.tar.gz（或 arm64）
+- Windows 电脑         → 下 windows-amd64.zip，解压双击「启动.bat」进入交互式 setup（需 Windows 10/11 64 位；Win7/8 不支持，请用 Docker）
+- Mac 电脑             → 下 macos-arm64.tar.gz（M 芯片）或 macos-amd64（Intel），运行 ./setup.sh
+- Linux 服务器         → 下 linux-amd64.tar.gz（或 arm64），运行 ./setup.sh

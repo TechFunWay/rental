@@ -27,6 +27,29 @@ body {
   /* 不用 background-attachment: fixed —— 手机 WebView 滚动时每帧重绘全屏渐变，掉帧大户 */
 }
 
+/* 原生下拉选项必须显式继承主题：否则暗色主题下 option 会使用系统白底，
+   只有 hover/checked 项可见。color-scheme 同时让 macOS/Windows 原生弹层
+   使用正确的明暗框架，品牌色用于 hover 与当前项。 */
+select {
+  color-scheme: light;
+}
+.dark select {
+  color-scheme: dark;
+}
+select option {
+  background-color: rgb(var(--color-surface));
+  color: rgb(var(--color-foreground));
+}
+select option:hover,
+select option:focus,
+select option:checked {
+  background-color: rgb(var(--color-brand-500));
+  color: #fff;
+}
+select option:disabled {
+  color: rgb(var(--color-muted-foreground));
+}
+
 /* 手机端关闭毛玻璃：backdrop-blur 在滚动时每帧对底层重新采样，是 WebView 掉帧主因。
    用近不透明表面替代（dark 下 70% → 94%），观感几乎无差。 */
 @media (max-width: 767px) {
@@ -68,6 +91,24 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   @apply bg-muted-foreground/50;
+}
+
+/* 列表操作列固定：仅在用户开启“固定操作列”时由表格单元格添加。 */
+.sticky-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.sticky-action-column {
+  position: sticky;
+  right: 0;
+  z-index: 5;
+  background-color: rgb(var(--color-surface));
+  border-left: 1px solid rgb(var(--color-border));
+  box-shadow: -14px 0 22px -16px rgb(0 0 0 / 0.75), inset 1px 0 0 rgb(var(--color-border));
+}
+
+th.sticky-action-column {
+  z-index: 6;
 }
 
 @layer components {

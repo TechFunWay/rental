@@ -22,6 +22,7 @@
 package rental
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strconv"
@@ -30,6 +31,7 @@ import (
 
 	"smallgo/server/audit"
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/sysconfig"
 	"smallgo/server/user"
@@ -453,11 +455,24 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorForbidden(c, "只有台账管理者能删除台账")
 			return
 		}
-		if ledgerHasBusinessData(db, ledgerID) {
-			response.ErrorBadRequest(c, "该台账里还有房源、租户或账单等数据，请先清空后再删除")
-			return
-		}
-		err := db.Transaction(func(tx *gorm.DB) error {
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current Ledger
+			if err := tx.First(&current, ledgerID).Error; err != nil {
+				return err
+			}
+			if current.Kind == LedgerKindPersonal {
+				return errLedgerCannotDelete
+			}
+			if !isLedgerOwner(tx, userID, ledgerID) {
+				return errLedgerDeleteForbidden
+			}
+			hasData, err := ledgerHasBusinessData(tx, ledgerID)
+			if err != nil {
+				return err
+			}
+			if hasData {
+				return errLedgerHasBusinessData
+			}
 			if err := tx.Where("org_id = ?", ledgerID).Delete(&LedgerMember{}).Error; err != nil {
 				return err
 			}
@@ -469,6 +484,19 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 			return tx.Delete(&Ledger{}, ledgerID).Error
 		})
 		if err != nil {
+			if errors.Is(err, errLedgerHasBusinessData) || errors.Is(err, errLedgerCannotDelete) {
+				response.ErrorBadRequest(c, "该台账里还有房源、租户、账单或待清理文件等数据，请先清空后再删除")
+				return
+			}
+			if errors.Is(err, errLedgerDeleteForbidden) {
+				response.ErrorForbidden(c, "只有台账管理者能删除台账")
+				return
+			}
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				response.ErrorNotFound(c, "台账不存在")
+				return
+			}
+			logger.Error("rental: 删除台账失败 ledger=%d user=%d: %v", ledgerID, userID, err)
 			response.ErrorInternal(c, "删除台账失败")
 			return
 		}
@@ -476,6 +504,12 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 		response.Success(c, map[string]interface{}{"id": ledgerID})
 	}
 }
+
+var (
+	errLedgerHasBusinessData = errors.New("ledger has business data")
+	errLedgerCannotDelete    = errors.New("personal ledger cannot be deleted")
+	errLedgerDeleteForbidden = errors.New("ledger delete forbidden")
+)
 
 // ---------------------------------------------------------------------------
 // 成员与邀请

@@ -114,6 +114,31 @@ func TestCustomFeeAnnualCycleOnlyFourValues(t *testing.T) {
 	}
 }
 
+func TestCustomFeeItemRejectsDepositLikeNames(t *testing.T) {
+	env := setupEnv(t)
+	for _, name := range []string{"押金", "租房押金", "房屋保证金", "Deposit"} {
+		w := env.do(http.MethodPost, "/api/rental/fee-items", map[string]interface{}{
+			"name": name, "cycle": "monthly", "default_amount": 300,
+		})
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("create deposit-like fee %q = %d, want 400: %s", name, w.Code, w.Body.String())
+		}
+	}
+	w := env.do(http.MethodPost, "/api/rental/fee-items", map[string]interface{}{
+		"name": "宽带费", "cycle": "monthly", "default_amount": 30,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create normal fee: %d %s", w.Code, w.Body.String())
+	}
+	id := uint(num(field(t, decodeBody(t, w), "data", "id")))
+	w = env.do(http.MethodPut, fmt.Sprintf("/api/rental/fee-items/%d", id), map[string]interface{}{
+		"name": "押金", "cycle": "monthly", "default_amount": 30,
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("rename normal fee to deposit = %d, want 400: %s", w.Code, w.Body.String())
+	}
+}
+
 // TestCustomFeesAndPayments 季付租户（包月水费）+ 自定义宽带费（月付）：
 // 锚点月账单含租金×3 + 包月水费 + 宽带费；按项目收款后欠缴按项目算清。
 func TestCustomFeesAndPayments(t *testing.T) {
@@ -222,11 +247,16 @@ func TestCustomFeesAndPayments(t *testing.T) {
 	}
 
 	// 超过项目欠缴的收款应被拒绝。
-	w = env.do(http.MethodPost, fmt.Sprintf("/api/rental/bills/%d/pay", env.createBill("901", "2026-11")), map[string]interface{}{
+	// 使用已生成的 10 月月账单：它没有租金项，却尝试收租金，必须被拒绝。
+	// 不再补建 11 月单——9 月季付单已缴清，按 paid-aware 覆盖防重本来就会挡住
+	// 11 月默认月账单，不能为了旧夹具放宽生产规则。
+	w = env.do(http.MethodPost, fmt.Sprintf("/api/rental/bills/%d/pay", uint(oct["id"].(float64))), map[string]interface{}{
 		"amount": 3000,
 		"items":  []map[string]interface{}{{"key": feeKeyRent, "name": "租金", "amount": 3000}},
 	})
-	_ = w
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("pay nonexistent rent item = %d, want 400: %s", w.Code, w.Body.String())
+	}
 
 	// 统计分析：有收款流水与账单，接口应返回正常序列。
 	w = env.do(http.MethodGet, "/api/rental/analytics?months=6", nil)
@@ -421,5 +451,64 @@ func TestSeasonWithYearlyCycleCombines(t *testing.T) {
 	}
 	if got := num(env.fetchBill("2027-07", "H3")["extra_amount"]); !almostEqual(got, 0) {
 		t.Errorf("2027-07 extra = %v, want 0（窗口外）", got)
+	}
+}
+
+// TestNormalizeBillExtraItemsRejectsReservedKeys 显式自定义费用不能占用系统保留键，
+// 否则会与押金拆行、历史占位、自定义订单来源、自定义表和收款尾差明细撞键。
+func TestNormalizeBillExtraItemsRejectsReservedKeys(t *testing.T) {
+	cases := []string{
+		feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement,
+		feeKeyDeposit, feeKeyUnallocated, legacyExtraFeeKey,
+		"deposit:1", " deposit:2 ",
+		"custom-order-source:12", "custom-order-source:",
+		"custom_meter_42", "__rounding__", "__future_internal__",
+	}
+	for i, key := range cases {
+		t.Run(fmt.Sprintf("%d_%s", i, key), func(t *testing.T) {
+			items, total, err := normalizeBillExtraItems([]billExtraItem{{
+				Key: key, Name: "伪装自定义费", Amount: 10,
+			}}, nil)
+			if err == nil {
+				t.Fatalf("reserved key %q 应被拒绝", key)
+			}
+			if len(items) != 0 || total != 0 {
+				t.Fatalf("reserved key %q 不应产生明细或金额：items=%+v total=%v", key, items, total)
+			}
+		})
+	}
+}
+
+// TestNormalizeBillExtraItemsAllowsBusinessKeys 保留规则只拦截内部命名空间，
+// 正常业务键（包括名称相近但并非保留前缀的键）仍可逐单添加。
+func TestNormalizeBillExtraItemsAllowsBusinessKeys(t *testing.T) {
+	for _, key := range []string{"parking", "broadband", "deposit_fee", "custom-order", "custom_meter", "extra_1"} {
+		t.Run(key, func(t *testing.T) {
+			items, total, err := normalizeBillExtraItems([]billExtraItem{{
+				Key: key, Name: "自定义费", Amount: 12.34,
+			}}, nil)
+			if err != nil {
+				t.Fatalf("business key %q 应允许：%v", key, err)
+			}
+			if len(items) != 1 || items[0].FeeKey != key || !almostEqual(total, 12.34) {
+				t.Fatalf("business key %q 归一结果异常：items=%+v total=%v", key, items, total)
+			}
+		})
+	}
+}
+
+func TestCustomBillItemsQueryFailureReturnsError(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("CFQ01", 800, 0)
+	env.seedTenant(roomID, "查询失败租户")
+	var room Room
+	if err := env.db.First(&room, roomID).Error; err != nil {
+		t.Fatalf("reload room: %v", err)
+	}
+	if err := env.db.Migrator().DropTable(&FeeItem{}); err != nil {
+		t.Fatalf("drop fee item table: %v", err)
+	}
+	if _, _, err := customBillItems(env.db, &room, "2026-10"); err == nil {
+		t.Fatal("ledger fee query failure must return error")
 	}
 }

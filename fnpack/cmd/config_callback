@@ -5,12 +5,14 @@
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "${SCRIPT_DIR}/port_config"
 
-configure_port "${wizard_service_port:-}"
+configure_port "${wizard_service_port:-}" || exit $?
 
 # fnOS does not guarantee a restart after every configuration callback.
 # Restart explicitly so the selected port becomes active immediately.
 if [ -f "${SCRIPT_DIR}/main" ]; then
     bash "${SCRIPT_DIR}/main" restart
+    exit $?
 fi
 
-exit 0
+printf '%s\n' "[配置回调] 未找到 main 生命周期脚本，无法重启服务。" >&2
+exit 1

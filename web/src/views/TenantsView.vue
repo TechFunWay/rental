@@ -11,12 +11,6 @@
           资料变更申请
           <span v-if="changePendingCount" class="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">{{ changePendingCount > 9 ? '9+' : changePendingCount }}</span>
         </button>
-        <!-- 导出：派出所场景按当前筛选条件导出租户 CSV（只读操作，查看档即可见） -->
-        <button v-if="ledgerStore.canView('tenants')" class="btn-ghost" @click="exportList">导出</button>
-        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showImport = true">导入</button>
-        <!-- 粘贴识别：外网不通、登记链接打不开时，租客把资料微信发过来，在这里粘贴识别入库 -->
-        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showPaste = true">粘贴识别</button>
-        <button v-if="ledgerStore.canEdit('tenants')" class="btn-brand" @click="openCreate">＋ 登记租户</button>
       </template>
     </PageHeader>
 
@@ -29,68 +23,154 @@
           <option value="1">在租</option>
           <option value="0">已退租</option>
         </select>
-        <select v-model="community" class="input-field !py-2 !w-auto max-w-[150px]" @change="onCommunityChange">
-          <option value="">全部小区</option>
-          <option v-for="c in communityOptions" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <select v-model="roomId" class="input-field !py-2 !w-auto max-w-[150px]" @change="load(1)">
-          <option :value="0">全部房源</option>
-          <option v-for="r in roomOptions" :key="r.id" :value="r.id">{{ r.room_no }}</option>
-        </select>
+        <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
         <select v-model="filterTag" class="input-field !py-2 !w-auto max-w-[130px]" @change="load(1)">
           <option value="">全部标签</option>
           <option v-for="t in tagOptions" :key="t" :value="t">{{ t }}</option>
         </select>
         <button class="btn-brand !py-2" @click="applyFilters">搜索</button>
+        <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
       </div>
     </FilterPanel>
 
-    <div class="surface rounded-2xl overflow-hidden">
+    <div class="surface rounded-2xl overflow-visible">
+      <!-- 功能按钮行：表格卡片顶部（与用户参照的中后台布局一致） -->
+      <ListActionBar>
+        <button v-if="ledgerStore.canEdit('tenants')" class="btn-brand" @click="openCreate">＋ 登记租户</button>
+        <!-- 导出：派出所场景按当前筛选条件导出租户（只读操作，查看档即可见）；
+             列表勾选了行时优先按勾选导出（2026-12-10 用户要求支持勾选条件）。 -->
+        <button v-if="ledgerStore.canView('tenants')" class="btn-ghost" @click="exportList">导出{{ selectedIds.length ? `（已选 ${selectedIds.length}）` : '' }}</button>
+        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showImport = true">导入</button>
+        <!-- 粘贴识别：外网不通、登记链接打不开时，租客把资料微信发过来，在这里粘贴识别入库 -->
+        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showPaste = true">粘贴识别</button>
+        <button v-if="ledgerStore.canEdit('bills')" class="btn-ghost" @click="openCustomOrder">合并欠账</button>
+        <span v-if="selectedIds.length" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          已选 {{ selectedIds.length }} 人
+          <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="selectedIds = []">清空</button>
+        </span>
+        <template #extra>
+          <TableColumnSettings
+            class="hidden md:inline-flex"
+            :columns="tenantColumns"
+            :visible="isVisible"
+            :toggle="toggleColumn"
+            :reset="resetColumns"
+            :reset-widths="resetWidths"
+            :sticky-action="stickyAction"
+            :toggle-sticky-action="toggleStickyAction"
+            show-sticky-toggle
+          />
+        </template>
+      </ListActionBar>
       <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="tenants.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         暂无租户，点击右上角「登记租户」或「导入」批量登记。
       </div>
       <template v-else>
       <!-- 桌面端：表格（列多，最小宽度防挤压竖排，窄桌面走容器横向滚动） -->
-      <div class="hidden md:block overflow-x-auto">
-        <table class="w-full text-sm min-w-[1080px]">
+      <TableScroll class="hidden md:block" label="租户列表横向滚动区域">
+        <table ref="tableRef" class="w-full text-sm min-w-[1080px] table-fixed" :class="{ 'sticky-table': stickyAction }" :style="tableStyle(visibleTenantColumnKeys, 44)">
+          <colgroup>
+            <col style="width: 44px" />
+            <col v-for="column in visibleTenantColumns" :key="column.key" :style="{ width: `${widths[column.key]}px` }" />
+          </colgroup>
           <thead>
             <tr class="text-left text-muted-foreground border-b border-border bg-muted/40">
-              <th class="py-3 px-4 font-medium whitespace-nowrap">姓名</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">电话</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">房源</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">计费与缴费</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">入住日期</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">到期时间</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">退租日期</th>
-              <th class="py-3 px-4 font-medium text-right whitespace-nowrap">押金（元）</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">状态</th>
-              <th class="py-3 px-4 font-medium whitespace-nowrap">备注</th>
-              <th class="py-3 px-4 font-medium text-right whitespace-nowrap">操作</th>
+              <th class="w-11 px-3 py-3 text-center font-medium">
+                <SelectionCheckbox label="选择本页全部租户" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+              </th>
+              <th v-if="isVisible('name')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('name')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('name')">姓名<span class="text-[10px]">{{ sortMark('name') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整姓名列宽" @pointerdown="startResize($event, 'name')" @keydown="resizeKeydown($event, 'name')" @dblclick.stop="resetColumn('name')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('phone')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('phone')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('phone')">电话<span class="text-[10px]">{{ sortMark('phone') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整电话列宽" @pointerdown="startResize($event, 'phone')" @keydown="resizeKeydown($event, 'phone')" @dblclick.stop="resetColumn('phone')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('room')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('room_no')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房源<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房源列宽" @pointerdown="startResize($event, 'room')" @keydown="resizeKeydown($event, 'room')" @dblclick.stop="resetColumn('room')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('building')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                楼栋
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整楼栋列宽" @pointerdown="startResize($event, 'building')" @keydown="resizeKeydown($event, 'building')" @dblclick.stop="resetColumn('building')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('unit')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                单元
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整单元列宽" @pointerdown="startResize($event, 'unit')" @keydown="resizeKeydown($event, 'unit')" @dblclick.stop="resetColumn('unit')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('floor')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                楼层
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整楼层列宽" @pointerdown="startResize($event, 'floor')" @keydown="resizeKeydown($event, 'floor')" @dblclick.stop="resetColumn('floor')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('billing')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                计费与缴费
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整计费与缴费列宽" @pointerdown="startResize($event, 'billing')" @keydown="resizeKeydown($event, 'billing')" @dblclick.stop="resetColumn('billing')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('move_in_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('move_in_date')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('move_in_date')">入住日期<span class="text-[10px]">{{ sortMark('move_in_date') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整入住日期列宽" @pointerdown="startResize($event, 'move_in_date')" @keydown="resizeKeydown($event, 'move_in_date')" @dblclick.stop="resetColumn('move_in_date')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('lease_end_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('lease_end_date')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('lease_end_date')">到期时间<span class="text-[10px]">{{ sortMark('lease_end_date') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整到期时间列宽" @pointerdown="startResize($event, 'lease_end_date')" @keydown="resizeKeydown($event, 'lease_end_date')" @dblclick.stop="resetColumn('lease_end_date')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('move_out_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('move_out_date')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('move_out_date')">退租日期<span class="text-[10px]">{{ sortMark('move_out_date') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整退租日期列宽" @pointerdown="startResize($event, 'move_out_date')" @keydown="resizeKeydown($event, 'move_out_date')" @dblclick.stop="resetColumn('move_out_date')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('deposit')" class="relative py-3 px-4 font-medium text-right whitespace-nowrap" :aria-sort="sortAria('deposit')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('deposit')">押金（元）<span class="text-[10px]">{{ sortMark('deposit') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整押金列宽" @pointerdown="startResize($event, 'deposit')" @keydown="resizeKeydown($event, 'deposit')" @dblclick.stop="resetColumn('deposit')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('active')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('active')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('active')">状态<span class="text-[10px]">{{ sortMark('active') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整状态列宽" @pointerdown="startResize($event, 'active')" @keydown="resizeKeydown($event, 'active')" @dblclick.stop="resetColumn('active')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('notes')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('notes')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('notes')">备注<span class="text-[10px]">{{ sortMark('notes') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'notes')" @keydown="resizeKeydown($event, 'notes')" @dblclick.stop="resetColumn('notes')" @click.stop></span>
+              </th>
+              <TableActionColumn
+                v-if="isVisible('operation')"
+                tag="th"
+                label="操作"
+                :sticky="stickyAction"
+                resizable
+                @resize="startResize($event, 'operation')"
+                @resize-keydown="resizeKeydown($event, 'operation')"
+                @reset-width="resetColumn('operation')"
+              />
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="t in tenants" :key="t.id" class="hover:bg-muted/30 transition-colors">
-              <td class="py-3 px-4">
+              <td class="px-3 py-3 text-center">
+                <SelectionCheckbox :label="`选择 ${t.name} 租户`" :checked="isSelected(t.id)" @change="toggleSelected(t.id)" />
+              </td>
+              <td v-if="isVisible('name')" class="py-3 px-4">
                 <div class="font-semibold text-foreground">{{ t.name }}</div>
                 <div v-if="t.tags?.length" class="flex flex-wrap gap-1 mt-1">
                   <span v-for="tag in t.tags" :key="tag" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ tag }}</span>
                 </div>
               </td>
-              <td class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.phone || '—' }}</td>
-              <td class="py-3 px-4 text-foreground" :title="t.room_label">{{ t.room_label || t.room_no || '—' }}</td>
-              <td class="py-3 px-4 text-muted-foreground text-xs">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></td>
-              <td class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_in_date || '—' }}</td>
-              <td class="py-3 px-4 tabular-nums">
+              <td v-if="isVisible('phone')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.phone || '—' }}</td>
+              <td v-if="isVisible('room')" class="py-3 px-4 text-foreground" :title="t.room_label">{{ t.room_label || t.room_no || '—' }}</td>
+              <td v-if="isVisible('building')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_building || '—' }}</td>
+              <td v-if="isVisible('unit')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_unit || '—' }}</td>
+              <td v-if="isVisible('floor')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_floor ? t.room_floor + '层' : '—' }}</td>
+              <td v-if="isVisible('billing')" class="py-3 px-4 text-muted-foreground text-xs">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></td>
+              <td v-if="isVisible('move_in_date')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_in_date || '—' }}</td>
+              <td v-if="isVisible('lease_end_date')" class="py-3 px-4 tabular-nums">
                 <template v-if="t.lease_end_date">
                   <div class="text-muted-foreground">{{ t.lease_end_date }}</div>
                   <div v-if="leaseStatus(t)" class="text-xs font-medium" :class="leaseStatus(t)!.cls">{{ leaseStatus(t)!.text }}</div>
                 </template>
                 <span v-else class="text-muted-foreground">—</span>
               </td>
-              <td class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_out_date || '—' }}</td>
-              <td class="py-3 px-4 text-right tabular-nums" :class="t.deposit ? 'text-foreground' : 'text-muted-foreground'">
-                <div>{{ t.deposit ? fmtDeposit(t.deposit) : '—' }}</div>
+              <td v-if="isVisible('move_out_date')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_out_date || '—' }}</td>
+              <td v-if="isVisible('deposit')" class="py-3 px-4 text-right tabular-nums" :class="t.deposit ? 'text-foreground' : 'text-muted-foreground'">
+                <div>{{ t.deposit ? formatMoney(t.deposit) : '—' }}</div>
                 <!-- 押金单照片：押金是实物凭证，单独入口查看/补拍（2026-10-17 粉丝反馈） -->
                 <button
                   v-if="t.deposit || t.deposit_photos_count"
@@ -98,41 +178,53 @@
                   @click="openDepositPhotos(t)"
                 >押金单{{ t.deposit_photos_count ? ` ${t.deposit_photos_count}` : ' +' }}</button>
               </td>
-              <td class="py-3 px-4">
+              <td v-if="isVisible('active')" class="py-3 px-4">
                 <span v-if="t.active" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">在租</span>
                 <span v-else class="badge bg-muted text-muted-foreground">已退租</span>
               </td>
-              <td class="py-3 px-4 text-muted-foreground max-w-[180px] truncate" :title="t.notes">{{ t.notes || '—' }}</td>
-              <td class="py-3 px-4 text-right whitespace-nowrap">
-                <button class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openContracts(t)">
-                  合同<span v-if="t.contracts_count" class="ml-0.5 tabular-nums">{{ t.contracts_count }}</span>
-                </button>
-                <button class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openAttachments(t)">
-                  附件<span v-if="t.attachments_count" class="ml-0.5 tabular-nums">{{ t.attachments_count }}</span>
-                </button>
-                <!-- 住户成员：只登记身份、不参与计费；0 人时也留入口（随时补录） -->
-                <button class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openMembers(t)">
-                  {{ t.members_count ? `成员 ${t.members_count}` : '＋成员' }}
-                </button>
-                <!-- 续租：老租户续半年/一年是最常见的动作，入口放在退租前面（2026-10-20 粉丝需求） -->
-                <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openRenew(t)">续租</button>
-                <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300 hover:underline mr-3" @click="checkout(t)">退租</button>
-                <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openAccount(t)">
-                  账号<span v-if="t.account_user_id" class="ml-0.5 text-emerald-600 dark:text-emerald-400" title="已关联登录账号">✓</span>
-                </button>
-                <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openEdit(t)">编辑</button>
-                <button v-if="ledgerStore.canFull('tenants')" class="text-destructive hover:underline" @click="remove(t)">删除</button>
-              </td>
+              <td v-if="isVisible('notes')" class="py-3 px-4 text-muted-foreground max-w-[180px] truncate" :title="t.notes">{{ t.notes || '—' }}</td>
+              <TableActionColumn v-if="isVisible('operation')" tag="td" :sticky="stickyAction" padding="py-3 px-4">
+                <!-- 操作按钮太多（最多 11 个），只留高频的合同/附件/编辑/删除，其余收进「更多」。
+                     2026-12-10 用户要求：不用 hover 展开（手机没有悬停），改为点击展开。 -->
+                <RowActionMenu>
+                  <button class="text-brand-600 dark:text-brand-300 hover:underline" @click="openContracts(t)">
+                    合同<span v-if="t.contracts_count" class="ml-0.5 tabular-nums">{{ t.contracts_count }}</span>
+                  </button>
+                  <button class="text-brand-600 dark:text-brand-300 hover:underline" @click="openAttachments(t)">
+                    附件<span v-if="t.attachments_count" class="ml-0.5 tabular-nums">{{ t.attachments_count }}</span>
+                  </button>
+                  <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300 hover:underline" @click="openEdit(t)">编辑</button>
+                  <button v-if="ledgerStore.canFull('tenants')" class="text-destructive hover:underline" @click="remove(t)">删除</button>
+                  <template #more>
+                    <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openCheckinReceipts(t)">入住单据</button>
+                    <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openFirstBill(t)">首期账单</button>
+                    <!-- 住户成员：只登记身份、不参与计费；0 人时也留入口（随时补录） -->
+                    <button class="text-brand-600 dark:text-brand-300" @click="openMembers(t)">
+                      {{ t.members_count ? `成员 ${t.members_count}` : '＋成员' }}
+                    </button>
+                    <!-- 续租：老租户续半年/一年是最常见的动作 -->
+                    <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300" @click="openRenew(t)">续租</button>
+                    <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkoutOnly(t)">退租</button>
+                    <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkout(t)">退租结算</button>
+                    <button v-else-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills') && t.checkout_settlement_id" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">结算单</button>
+                    <button v-else-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills')" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">补结算</button>
+                    <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openAccount(t)">
+                      账号<span v-if="t.account_user_id" class="ml-0.5 text-emerald-600 dark:text-emerald-400" title="已关联登录账号">✓</span>
+                    </button>
+                  </template>
+                </RowActionMenu>
+              </TableActionColumn>
             </tr>
           </tbody>
         </table>
-      </div>
+      </TableScroll>
 
       <!-- 手机端：卡片列表（紧凑版） -->
       <div class="md:hidden p-2 space-y-1.5">
         <div v-for="t in tenants" :key="t.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
           <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0">
+            <SelectionCheckbox class="mt-0.5" :label="`选择 ${t.name} 租户`" :checked="isSelected(t.id)" @change="toggleSelected(t.id)" />
+            <div class="min-w-0 flex-1">
               <span class="text-sm font-semibold text-foreground">{{ t.name }}</span>
               <span class="text-[11px] text-muted-foreground ml-1.5 tabular-nums">{{ t.phone || '' }}</span>
               <div v-if="t.tags?.length" class="flex flex-wrap gap-1 mt-1">
@@ -145,7 +237,7 @@
 
           <div class="text-[11px] leading-5 text-muted-foreground">
             <div>
-              房源 <span class="text-foreground">{{ t.room_label || t.room_no || '—' }}</span><template v-if="t.deposit"> · 押金 <span class="text-foreground tabular-nums">{{ fmtDeposit(t.deposit) }} 元</span></template>
+              房源 <span class="text-foreground">{{ t.room_label || t.room_no || '—' }}</span><template v-if="t.deposit"> · 押金 <span class="text-foreground tabular-nums">{{ formatMoney(t.deposit) }} 元</span></template>
               <button
                 v-if="t.deposit || t.deposit_photos_count"
                 class="ml-1 text-brand-600 dark:text-brand-300"
@@ -160,22 +252,32 @@
           </div>
 
           <div class="flex items-center gap-3 pt-0.5 border-t border-border/60 text-xs">
-            <button class="text-brand-600 dark:text-brand-300" @click="openContracts(t)">
-              合同<span v-if="t.contracts_count" class="ml-0.5 tabular-nums">{{ t.contracts_count }}</span>
-            </button>
-            <button class="text-brand-600 dark:text-brand-300" @click="openAttachments(t)">
-              附件<span v-if="t.attachments_count" class="ml-0.5 tabular-nums">{{ t.attachments_count }}</span>
-            </button>
-            <button class="text-brand-600 dark:text-brand-300" @click="openMembers(t)">
-              {{ t.members_count ? `成员 ${t.members_count}` : '成员' }}
-            </button>
-            <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300" @click="openRenew(t)">续租</button>
-            <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkout(t)">退租</button>
-            <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openAccount(t)">
-              账号<span v-if="t.account_user_id" class="ml-0.5 text-emerald-600 dark:text-emerald-400">✓</span>
-            </button>
-            <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openEdit(t)">编辑</button>
-            <button v-if="ledgerStore.canFull('tenants')" class="text-destructive ml-auto" @click="remove(t)">删除</button>
+            <!-- 手机端同样收起：只留高频操作，其余进「更多」，避免按钮换行占掉卡片高度 -->
+            <RowActionMenu>
+              <button class="text-brand-600 dark:text-brand-300" @click="openContracts(t)">
+                合同<span v-if="t.contracts_count" class="ml-0.5 tabular-nums">{{ t.contracts_count }}</span>
+              </button>
+              <button class="text-brand-600 dark:text-brand-300" @click="openAttachments(t)">
+                附件<span v-if="t.attachments_count" class="ml-0.5 tabular-nums">{{ t.attachments_count }}</span>
+              </button>
+              <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openEdit(t)">编辑</button>
+              <button v-if="ledgerStore.canFull('tenants')" class="text-destructive" @click="remove(t)">删除</button>
+              <template #more>
+                <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openCheckinReceipts(t)">入住单据</button>
+                <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openFirstBill(t)">首期账单</button>
+                <button class="text-brand-600 dark:text-brand-300" @click="openMembers(t)">
+                  {{ t.members_count ? `成员 ${t.members_count}` : '成员' }}
+                </button>
+                <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300" @click="openRenew(t)">续租</button>
+                <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkoutOnly(t)">退租</button>
+                <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkout(t)">退租结算</button>
+                <button v-else-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills') && t.checkout_settlement_id" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">结算单</button>
+                <button v-else-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills')" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">补结算</button>
+                <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openAccount(t)">
+                  账号<span v-if="t.account_user_id" class="ml-0.5 text-emerald-600 dark:text-emerald-400">✓</span>
+                </button>
+              </template>
+            </RowActionMenu>
           </div>
         </div>
       </div>
@@ -185,7 +287,7 @@
 
     <!-- 新增/编辑弹窗 -->
     <Modal v-model="showModal" :title="editing ? '编辑租户' : '登记租户'">
-      <form class="space-y-4" @submit.prevent="save">
+      <form class="space-y-4" novalidate @submit.prevent="save">
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">姓名 *</label>
@@ -224,11 +326,16 @@
           <p class="text-[11px] text-muted-foreground mt-1">自由打标，方便按标签分组和筛选租户。</p>
         </div>
         <div>
-          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">所属房源 *</label>
-          <select v-model.number="form.room_id" class="input-field" required>
-            <option v-for="r in allRooms" :key="r.id" :value="r.id">{{ roomLabelOf(r) }}</option>
-          </select>
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <label class="text-xs font-semibold text-muted-foreground">所属房源 *</label>
+            <label class="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+              <input v-model="showOccupiedRooms" type="checkbox" class="h-3.5 w-3.5 accent-brand-500" />
+              显示已租房间
+            </label>
+          </div>
+          <RoomSelect v-model.number="form.room_id" :rooms="tenantRoomOptions" placeholder="请选择房源" required />
           <p v-if="allRooms.length === 0" class="text-xs text-destructive mt-1">请先在「房源管理」中添加房源</p>
+          <p v-else-if="tenantRoomOptions.length === 0" class="text-xs text-destructive mt-1">暂无空闲房源，可勾选「显示已租房间」后选择。</p>
         </div>
         <!-- 计费与缴费：每个租户可以不一样，未设置时跟随偏好设置里的全局默认 -->
         <div class="rounded-xl border border-border p-3.5 space-y-3">
@@ -269,17 +376,17 @@
               <!-- 跟随全局时只展示全局默认值（灰色只读）；显式选择后可改，清空或 0 = 跟随全局 -->
               <input
                 v-if="formWaterFollows"
-                :value="formWaterGlobalAmount.toFixed(2)"
+                :value="formatMoney(formWaterGlobalAmount)"
                 type="number" class="input-field !py-2 bg-muted/60 text-muted-foreground" disabled
               />
               <input
                 v-else-if="formWaterMode === 'monthly'"
-                v-model.number="form.water_monthly_fee" type="number" step="0.01" min="0"
+                v-model.number="form.water_monthly_fee" type="number" :step="amountInputStep()" min="0"
                 class="input-field !py-2" placeholder="如 40，0 = 跟随全局"
               />
               <input
                 v-else
-                v-model.number="form.water_price" type="number" step="0.01" min="0"
+                v-model.number="form.water_price" type="number" :step="amountInputStep()" min="0"
                 class="input-field !py-2" placeholder="如 5，0 = 跟随全局"
               />
             </div>
@@ -346,7 +453,7 @@
             </label>
           </div>
           <p class="text-[11px] text-muted-foreground">
-            当前全局：{{ waterModeLabel(billingDefaults.waterMode) }} {{ formWaterGlobalAmount.toFixed(2) }} 元 · {{ cycleLabel(billingDefaults.payCycle) }} · {{ payDayText(billingDefaults.payDay) }} · 提前 {{ billingDefaults.remindDays }} 天提醒。
+            当前全局：{{ waterModeLabel(billingDefaults.waterMode) }} {{ formatMoney(formWaterGlobalAmount) }} 元 · {{ cycleLabel(billingDefaults.payCycle) }} · {{ payDayText(billingDefaults.payDay) }} · 提前 {{ billingDefaults.remindDays }} 天提醒。
             {{ formWaterFollows
               ? ''
               : (formWaterMode === 'monthly'
@@ -355,6 +462,10 @@
             缴费周期决定固定费（租金/卫生费/管理费）多久收一次；默认水/电/燃气仍按月抄表出账，勾上下面「整单按缴费周期出账」后水电也按周期一次收。缴费日留空或 0 表示不提醒，1-28 号按日提醒。
           </p>
         </div>
+        <TenantBillingOverridesCard v-model="form" :room="formRoom" :billing-defaults="billingDefaults" />
+        <TenantFeeItemsEditor v-if="editing" :tenant-id="editing.id" :can-edit="ledgerStore.canEdit('tenants')" />
+        <TenantReceiptSettingsCard v-if="editing" :tenant-id="editing.id" />
+        <p v-else class="text-[11px] text-muted-foreground">保存租户后，可继续配置本租户特殊费用和收据显示偏好。</p>
         <!-- 手机端两列换行排布，桌面端一行三列 -->
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div>
@@ -376,7 +487,7 @@
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">押金合计（元）</label>
             <input
-              v-model.number="form.deposit" type="number" step="0.01" min="0" class="input-field" placeholder="0"
+              v-model.number="form.deposit" type="number" :step="amountInputStep()" min="0" class="input-field" placeholder="0"
               :disabled="depositItemsList.length > 0"
             />
             <p v-if="depositItemsList.length" class="text-[11px] text-muted-foreground mt-1">
@@ -397,11 +508,11 @@
           <div v-if="!depositItemsList.length" class="text-[11px] text-muted-foreground">还没有明细，押金按上面的合计收。</div>
           <div v-for="(it, i) in depositItemsList" :key="`dep-${i}`" class="flex items-center gap-2">
             <input v-model="it.name" class="input-field !py-1.5 flex-1" placeholder="名称，如 钥匙押金" maxlength="20" />
-            <input v-model.number="it.amount" type="number" step="0.01" min="0" class="input-field !py-1.5 w-28" placeholder="金额" />
+            <input v-model.number="it.amount" type="number" :step="amountInputStep()" min="0" class="input-field !py-1.5 w-28" placeholder="金额" />
             <button type="button" class="btn-ghost !py-1.5 !px-2 text-xs shrink-0" @click="removeDepositItem(i)">删</button>
           </div>
           <p v-if="depositItemsList.length" class="text-[11px] text-muted-foreground tabular-nums">
-            明细合计 {{ fmtDeposit(depositItemsSum) }} 元
+            明细合计 {{ formatMoney(depositItemsSum) }} 元
           </p>
         </div>
         <!-- 入住表底数（Gitee issue IKW41H 需求 7）：「入住登记的时候，顺便记录水电
@@ -412,15 +523,15 @@
           <div class="grid grid-cols-3 gap-2 mt-2">
             <div>
               <label class="text-[11px] text-muted-foreground block mb-1">水表</label>
-              <input v-model.number="form.init_water" type="number" step="0.01" min="0" class="input-field !py-2" placeholder="0" />
+              <input v-model.number="form.init_water" type="number" :step="meterInputStep('water')" min="0" class="input-field !py-2" placeholder="0" />
             </div>
             <div>
               <label class="text-[11px] text-muted-foreground block mb-1">电表</label>
-              <input v-model.number="form.init_elec" type="number" step="0.01" min="0" class="input-field !py-2" placeholder="0" />
+              <input v-model.number="form.init_elec" type="number" :step="meterInputStep('elec')" min="0" class="input-field !py-2" placeholder="0" />
             </div>
             <div>
               <label class="text-[11px] text-muted-foreground block mb-1">燃气表</label>
-              <input v-model.number="form.init_gas" type="number" step="0.01" min="0" class="input-field !py-2" placeholder="0" />
+              <input v-model.number="form.init_gas" type="number" :step="meterInputStep('gas')" min="0" class="input-field !py-2" placeholder="0" />
             </div>
           </div>
           <p class="text-[11px] text-muted-foreground mt-1.5">只在首期账单生效；留 0 表示没抄，按房源底数或上一张账单衔接。</p>
@@ -636,7 +747,7 @@
         <div class="rounded-xl bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground leading-relaxed">
           <span class="font-semibold text-foreground">{{ depositTenant.name }}</span>
           · {{ depositTenant.room_label || depositTenant.room_no || '—' }}
-          · 押金 <span class="font-semibold text-foreground tabular-nums">{{ fmtDeposit(depositTenant.deposit) }} 元</span>
+          · 押金 <span class="font-semibold text-foreground tabular-nums">{{ formatMoney(depositTenant.deposit) }} 元</span>
           <p class="mt-1">拍下押金单实物留档，退租结算、换房东、对账时都有据可查；照片按租户保存，换租客不会丢。</p>
         </div>
         <TenantDepositPhotos
@@ -779,6 +890,30 @@
       @renewed="onRenewed"
     />
 
+    <!-- 自定义订单：复制多张历史未结单生成一张合并欠账订单 -->
+    <CustomOrderModal v-model="showCustomOrder" :rooms="allRooms" @created="onCustomOrderCreated" />
+
+    <!-- 退租结算：预览末表/未结账单/押金线索，确认后一次办理退租 -->
+    <CheckoutSettlementModal
+      v-model="showCheckoutSettlement"
+      :tenant="checkoutSettlementTenant"
+      @confirmed="onCheckoutSettlementConfirmed"
+    />
+
+    <!-- 入住押金单 / 入住收据：保存租户后自动打开，也可从列表补打 -->
+    <CheckinReceiptsModal
+      v-model="showCheckinReceipts"
+      :tenant="checkinReceiptTenant"
+    />
+
+    <!-- 首期账单：已存在可查看；缺失/冲突可按周期或自定义时间段补生成 -->
+    <FirstBillGenerateModal
+      v-model="showFirstBillGenerate"
+      :tenant="firstBillTenant"
+      :can-generate="ledgerStore.canEdit('bills')"
+      @generated="onFirstBillGenerated"
+    />
+
     <!-- 合同打印：模板合同（租赁合同/续租协议）+ 已上传件按原文件打印 -->
     <ContractPrintModal
       v-model="showContractPrint"
@@ -806,9 +941,24 @@ import FilePick from '../components/FilePick.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import Modal from '../components/Modal.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ListActionBar from '../components/ListActionBar.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import TableActionColumn from '../components/TableActionColumn.vue'
+import RowActionMenu from '../components/RowActionMenu.vue'
+import { useTableSelection } from '../composables/useTableSelection'
 import Pagination from '../components/Pagination.vue'
+import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
+import RoomSelect from '../components/RoomSelect.vue'
+import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
+import { amountInputStep, formatMoney, meterInputStep } from '../utils/meterDisplay'
+import TableScroll from '../components/TableScroll.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
 import TagInput from '../components/TagInput.vue'
+import CustomOrderModal from '../components/CustomOrderModal.vue'
 import TenantAccountModal from '../components/TenantAccountModal.vue'
+import TenantBillingOverridesCard from '../components/TenantBillingOverridesCard.vue'
+import TenantFeeItemsEditor from '../components/TenantFeeItemsEditor.vue'
+import TenantReceiptSettingsCard from '../components/TenantReceiptSettingsCard.vue'
 import TenantChangeReviewModal from '../components/TenantChangeReviewModal.vue'
 import TenantDepositPhotos from '../components/TenantDepositPhotos.vue'
 import TenantMembersModal from '../components/TenantMembersModal.vue'
@@ -816,15 +966,21 @@ import TenantPasteModal from '../components/TenantPasteModal.vue'
 import LeaseTermChips from '../components/LeaseTermChips.vue'
 import ContractPrintModal from '../components/ContractPrintModal.vue'
 import RenewModal from '../components/RenewModal.vue'
+import CheckoutSettlementModal from '../components/CheckoutSettlementModal.vue'
+import CheckinReceiptsModal from '../components/CheckinReceiptsModal.vue'
+import FirstBillGenerateModal from '../components/FirstBillGenerateModal.vue'
 import { getChangeRequestPendingCount } from '../api/tenant'
 import { toast } from '../utils/toast'
+import { useResizableColumns } from '../composables/useResizableColumns'
 import {
   checkoutTenant, createTenant, deleteAttachment, deleteContract, deleteTenant, downloadAttachment,
   downloadContract, downloadTenantTemplate, exportTenants, fetchAttachmentBlob, fetchContractBlob, getAttachments,
   getContracts, getFeeItems, getAllRooms, getAllTenants, getTenants, getTenantApplications, getTenantMembers, fetchApplicationPhoto,
+  getFirstBillStatus,
   rejectTenantApplication, importTenants, updateTenant, uploadAttachments, uploadContracts,
   type Contract, type FeeItem, type ImportResult, type RoomView, type Tenant, type TenantApplication,
-  type TenantAttachment, type TenantMember, type TenantMemberPayload,
+  type TenantAttachment, type TenantMember, type TenantMemberPayload, type SortOrder,
+  type FirstBillStatus,
 } from '../api/rental'
 import {
   defaultBilling, fetchBillingDefaults, globalBillingText, payDayText,
@@ -835,47 +991,110 @@ import { leaseEndDateStr } from '../utils/lease'
 
 const ledgerStore = useLedgerStore()
 
-const tenants = ref<Tenant[]>([])
+type TenantRow = Tenant & { checkout_settlement_id?: number }
+const tenants = ref<TenantRow[]>([])
+// 列表行勾选（跨页保留）：勾选后导出只导勾选的租户。统一走 useTableSelection（2026-12-10）。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle: toggleSelected, toggleAllPage, clear: clearSelection } = useTableSelection(tenants)
 const allRooms = ref<RoomView[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+const sortKey = ref('')
+const sortOrder = ref<SortOrder>('asc')
+const tenantColumns = [
+  { key: 'name', label: '姓名', defaultWidth: 120, minWidth: 90 },
+  { key: 'phone', label: '电话', defaultWidth: 130, minWidth: 100 },
+  { key: 'room', label: '房源', defaultWidth: 150, minWidth: 110 },
+  { key: 'building', label: '楼栋', defaultWidth: 90, minWidth: 70 },
+  { key: 'unit', label: '单元', defaultWidth: 90, minWidth: 70 },
+  { key: 'floor', label: '楼层', defaultWidth: 80, minWidth: 64 },
+  { key: 'billing', label: '计费与缴费', defaultWidth: 220, minWidth: 150 },
+  { key: 'move_in_date', label: '入住日期', defaultWidth: 120, minWidth: 105 },
+  { key: 'lease_end_date', label: '到期时间', defaultWidth: 120, minWidth: 105 },
+  { key: 'move_out_date', label: '退租日期', defaultWidth: 120, minWidth: 105 },
+  { key: 'deposit', label: '押金', defaultWidth: 110, minWidth: 90 },
+  { key: 'active', label: '状态', defaultWidth: 90, minWidth: 70 },
+  { key: 'notes', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'operation', label: '操作', defaultWidth: 260, minWidth: 180, hideable: false },
+]
+const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('tenants', tenantColumns, { defaultStickyAction: true, actionColumnKey: 'operation' })
+const visibleTenantColumns = computed(() => tenantColumns.filter((column) => isVisible(column.key)))
+const visibleTenantColumnKeys = computed(() => visibleTenantColumns.value.map((column) => column.key))
 const keyword = ref('')
 const active = ref('')
-const roomId = ref(0)
-const community = ref('')
+const cascade = ref<RoomCascadeValue>(emptyRoomCascade())
+const roomId = computed(() => cascade.value.roomId)
+const community = computed(() => cascade.value.community)
 const filterTag = ref('')
+watch(cascade, () => load(1), { deep: true })
 
 // 手机端筛选摘要行与非默认条件数（徽标）
 const tenantsFilterSummary = computed(() =>
   [
     keyword.value ? `“${keyword.value}”` : '未搜索',
     active.value === '1' ? '在租' : active.value === '0' ? '已退租' : '全部状态',
-    community.value || '全部小区',
+    community.value || '全部区域',
+    cascade.value.building || '全部楼栋',
+    cascade.value.unit || '全部单元',
+    cascade.value.floor || '全部楼层',
     roomId.value ? (allRooms.value.find((r) => r.id === roomId.value)?.room_no || '指定房源') : '全部房源',
     filterTag.value ? `#${filterTag.value}` : '全部标签',
   ].join(' · '),
 )
-const tenantsFilterCount = computed(() => (keyword.value ? 1 : 0) + (active.value ? 1 : 0) + (community.value ? 1 : 0) + (roomId.value ? 1 : 0) + (filterTag.value ? 1 : 0))
+const tenantsFilterCount = computed(() => (keyword.value ? 1 : 0) + (active.value ? 1 : 0) + roomCascadeFilterCount(cascade.value) + (filterTag.value ? 1 : 0))
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 
 function applyFilters() {
+  selectedIds.value = []
   load(1)
   filterRef.value?.collapse()
 }
 
-// 导出租户 CSV（派出所场景）：筛选参数与 load() 用的**逐个相同**，做到
+function resetFilters() {
+  selectedIds.value = []
+  const cascadeChanged = roomCascadeFilterCount(cascade.value) > 0
+  keyword.value = ''
+  active.value = ''
+  filterTag.value = ''
+  cascade.value = emptyRoomCascade()
+  if (!cascadeChanged) load(1)
+  filterRef.value?.collapse()
+}
+
+function toggleSort(key: string) {
+  if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  else {
+    sortKey.value = key
+    sortOrder.value = 'asc'
+  }
+  void load(1)
+}
+
+function sortAria(key: string) {
+  if (sortKey.value !== key) return 'none'
+  return sortOrder.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function sortMark(key: string) {
+  if (sortKey.value !== key) return '↕'
+  return sortOrder.value === 'asc' ? '↑' : '↓'
+}
+
+// 导出租户（派出所场景）：筛选参数与 load() 用的**逐个相同**，做到
 // 「列表看到什么，导出就是什么」；导出的是全部匹配行（不受分页限制）。
-// 后端列 = 租客模板 15 列 + 末尾只读 4 列（房号/在租状态/出生日期/性别）。
+// 2026-12-10 用户要求：导出列跟随列表勾选的显示列（含楼栋/单元/楼层），
+// 输出 xlsx 便于打印归档；操作列不导出。
 function exportList() {
   exportTenants({
     keyword: keyword.value,
     active: active.value,
-    room_id: roomId.value || undefined,
-    community: community.value || undefined,
+    ...roomCascadeParams(cascade.value),
     tag: filterTag.value || undefined,
+    ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+    columns: visibleTenantColumnKeys.value.filter((key) => key !== 'operation'),
+    format: 'xlsx',
   })
 }
 
@@ -885,12 +1104,14 @@ const billingDefaults = ref<BillingDefaults>({ ...defaultBilling })
 const showModal = ref(false)
 const editing = ref<Tenant | null>(null)
 const saving = ref(false)
+const showOccupiedRooms = ref(false)
 // 首期账单勾选（2026-11-18 粉丝需求「登记入住之后没有生成待缴费订单」）：
 // 只在新登记时出现；勾上后服务端把「租户 + 首期账单」放进同一事务，
 // 押金沿用该房首张账单口径。每次开弹窗都回落到默认勾上（房东的主诉求就是别漏单）。
 const createFirstBill = ref(true)
 const formError = ref('')
 const form = ref<Partial<Tenant>>({})
+const formRoom = computed(() => allRooms.value.find((room) => room.id === form.value.room_id) ?? null)
 // 新租户表单里暂存的押金单照片：保存成功拿到租户 ID 后再上传（编辑态组件自己即时上传）
 const depositFiles = ref<File[]>([])
 
@@ -1066,8 +1287,9 @@ function openCreate() {
   convertingId.value = 0
   depositFiles.value = []
   createFirstBill.value = true
+  showOccupiedRooms.value = false
   form.value = {
-    name: '', phone: '', id_card: '', room_id: allRooms.value[0]?.id,
+    name: '', phone: '', id_card: '', room_id: allRooms.value.find((room) => !isRoomOccupied(room))?.id,
     address: '', emergency_contact: '', emergency_phone: '',
     move_in_date: '', lease_end_date: '', deposit: 0,
     // 押金明细（issue #9）：填了就按明细合计，deposit 由 computed 同步
@@ -1078,6 +1300,9 @@ function openCreate() {
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
     pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1, billing_anchor_day: undefined,
+    rent_override: null, sanitation_fee_override: null, management_fee_override: null,
+    elec_price_override: null, gas_price_override: null, elec_peak_price_override: null, elec_valley_price_override: null,
+    receipt_settings: null,
     tags: [],
     notes: '',
   }
@@ -1140,6 +1365,25 @@ function roomLabelOf(r: RoomView): string {
   const parts = [r.community, r.building, r.unit, r.floor ? r.floor + '层' : '', r.room_no]
   return parts.filter(Boolean).join(' ')
 }
+
+function isRoomOccupied(room: RoomView): boolean {
+  return (room.current_tenants?.length ?? 0) > 0
+}
+
+function roomOptionLabel(room: RoomView): string {
+  return `${roomLabelOf(room)}${isRoomOccupied(room) ? '（已租）' : ''}`
+}
+
+// 登记租户默认只看空闲房源；编辑/转入登记时保留当前已选房源，避免下拉空白。
+const tenantRoomOptions = computed(() => {
+  const rooms = showOccupiedRooms.value ? allRooms.value : allRooms.value.filter((room) => !isRoomOccupied(room))
+  const selectedId = Number(form.value.room_id || 0)
+  if (selectedId && !rooms.some((room) => room.id === selectedId)) {
+    const selected = allRooms.value.find((room) => room.id === selectedId)
+    if (selected) return [selected, ...rooms]
+  }
+  return rooms
+})
 
 // ------- 入住申请审核（租客自助登记） -------
 
@@ -1261,12 +1505,15 @@ function convertToTenant(a: TenantApplication) {
     name: a.name, phone: a.phone, id_card: a.id_card,
     // 身份证住址原先只存在申请里、转入登记后就丢了（v0.6.10 补上正式档案字段）。
     address: a.address || '', emergency_contact: '', emergency_phone: '',
-    room_id: a.room_id || allRooms.value[0]?.id,
+    room_id: a.room_id || allRooms.value.find((room) => !isRoomOccupied(room))?.id,
     move_in_date: '', lease_end_date: '', deposit: 0,
     deposit_items: [] as Array<{ name: string; amount: number }>,
     water_mode: '', water_price: billingDefaults.value.waterMeterPrice,
     water_monthly_fee: billingDefaults.value.waterMonthlyFee,
     pay_cycle: '', cycle_billing: false, pay_day: -1, remind_days: -1, billing_anchor_day: undefined,
+    rent_override: null, sanitation_fee_override: null, management_fee_override: null,
+    elec_price_override: null, gas_price_override: null, elec_peak_price_override: null, elec_valley_price_override: null,
+    receipt_settings: null,
     tags: [], notes: '',
   }
   formLeaseTerm.value = 0
@@ -1285,11 +1532,6 @@ function rejectApplication(a: TenantApplication) {
       toast(res.data?.message || '操作失败', 'error')
     }
   })
-}
-
-// 押金显示：带千分位，0 不显示（在列表里以 — 呈现）
-function fmtDeposit(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 // 押金明细（issue #9）：逐笔登记，合计自动同步到 deposit（后端也按明细合计兜底）。
@@ -1340,11 +1582,8 @@ async function loadRooms() {
   allRooms.value = await getAllRooms()
 }
 
-// 小区/村组下拉候选；房源下拉按所选小区联动收窄
+// 小区/村组下拉候选（租户粘贴导入也复用）。
 const communityOptions = computed(() => [...new Set(allRooms.value.map((r) => r.community).filter(Boolean))])
-const roomOptions = computed(() =>
-  community.value ? allRooms.value.filter((r) => r.community === community.value) : allRooms.value,
-)
 
 // 标签筛选候选 + 表单打标建议：跨页拉全所有租户的已用标签（此前只取前 100 个，
 // 租户多了以后新标签在筛选下拉里看不到）。
@@ -1354,20 +1593,16 @@ async function loadTagOptions() {
   tagOptions.value = [...new Set<string>(rows.flatMap((t: Tenant) => t.tags ?? []))].sort()
 }
 
-function onCommunityChange() {
-  // 已选房源不在新小区里时清掉，避免「小区 + 别的小区的房」矛盾组合
-  if (roomId.value && !roomOptions.value.some((r) => r.id === roomId.value)) roomId.value = 0
-  load(1)
-}
-
 async function load(p = page.value) {
   loading.value = true
   try {
     const res = await getTenants({
       page: p, pageSize, keyword: keyword.value,
-      active: active.value, room_id: roomId.value || undefined,
-      community: community.value || undefined,
+      active: active.value,
+      ...roomCascadeParams(cascade.value),
       tag: filterTag.value || undefined,
+      sort: sortKey.value || undefined,
+      order: sortKey.value ? sortOrder.value : undefined,
     })
     if (res.data?.code === 0) {
       tenants.value = res.data.data.items || []
@@ -1441,6 +1676,8 @@ async function save() {
       depositFiles.value = []
       showModal.value = false
       await load(1)
+      // 登记/换房会立即改变房间占用状态，刷新候选避免连续登记时选到刚占用的房。
+      await loadRooms()
       // 标签候选取自租户列表，打完新标签要重取，筛选下拉才能立刻选到
       loadTagOptions()
       if (!editing.value && createdId > 0 && pendingDeposit.length > 0) {
@@ -1455,6 +1692,48 @@ async function save() {
         } catch {
           toast('租户已登记，但押金单照片上传失败，可在租户列表点「押金单」补传', 'error')
         }
+      }
+      // 保存成功后先查首期账单：missing/conflict 优先引导补生成，generated 不打扰，
+      // 继续保留原来的自动打开入住单据行为。两个弹窗不要同时出现。
+      const saved = (res.data as { data?: Partial<Tenant> })?.data
+      const savedRoomId = Number(saved?.room_id || form.value.room_id || 0)
+      const room = allRooms.value.find((item) => item.id === savedRoomId)
+      const savedTenant = saved?.id ? {
+        ...(editing.value || form.value),
+        ...saved,
+        id: saved.id,
+        room_id: savedRoomId,
+        room_no: saved.room_no || room?.room_no || '',
+        room_label: saved.room_label || (room ? roomLabelOf(room) : ''),
+      } as Tenant : null
+      let firstBillOpened = false
+      if (savedTenant && ledgerStore.canView('tenants') && ledgerStore.canView('bills')) {
+        try {
+          const statusRes = await getFirstBillStatus(savedTenant.id)
+          const statusEnvelope = statusRes.data as { code: number; message: string; data?: FirstBillStatus }
+          const state = statusEnvelope.data
+          if (statusEnvelope.code === 0 && state) {
+            if (state.status === 'missing' || state.status === 'conflict') {
+              if (state.status === 'missing') {
+                toast('租户已保存，但首期账单尚未生成。已打开生成弹窗，请预览后生成。', 'error')
+              } else {
+                toast(`租户已保存，但首期账单冲突：${state.message || '同房同月已有账单'}。可改账期或自定义区间后重试。`, 'error')
+              }
+              firstBillTenant.value = savedTenant
+              showFirstBillGenerate.value = true
+              firstBillOpened = true
+            }
+          } else {
+            toast('租户已保存，但首期账单状态检查失败，可在列表点「首期账单」重试', 'error')
+          }
+        } catch {
+          toast('租户已保存，但首期账单状态检查失败，可在列表点「首期账单」重试', 'error')
+        }
+      }
+      // generated（或状态检查失败）不打开首期账单弹窗；入住单据仍按原行为自动打开。
+      if (!firstBillOpened && savedTenant && ledgerStore.canView('tenants') && ledgerStore.canView('bills')) {
+        checkinReceiptTenant.value = savedTenant
+        showCheckinReceipts.value = true
       }
       // 转入登记完成：刷新申请队列（徽标数同步减少）
       if (convertingId.value) {
@@ -1482,15 +1761,73 @@ async function onConfirm() {
 }
 
 function checkout(t: Tenant) {
-  askConfirm('办理退租', `确认为租户「${t.name}」办理退租？历史账单不受影响。`, async () => {
-    const res = await checkoutTenant(t.id)
-    if (res.data?.code !== 0) {
-      toast(res.data?.message || '退租失败', 'error')
-      return
+  checkoutSettlementTenant.value = t
+  showCheckoutSettlement.value = true
+}
+
+// 明确退租：只办理租户状态变更，随后打开结算预览；结算金额必须由用户另行确认。
+function checkoutOnly(t: Tenant) {
+  askConfirm('办理退租', `确认为租户「${t.name}」办理退租？历史账单不受影响。退租后将自动打开结算预览，请核对并确认结算金额。`, async () => {
+    try {
+      const res = await checkoutTenant(t.id)
+      if (res.data?.code !== 0) {
+        toast(res.data?.message || '退租失败', 'error')
+        return
+      }
+      const checkedOut = (res.data.data || {}) as Partial<Tenant>
+      checkoutSettlementTenant.value = {
+        ...t,
+        ...checkedOut,
+        active: false,
+        move_out_date: checkedOut.move_out_date || t.move_out_date,
+      }
+      toast('已办理退租，请核对结算预览')
+      if (ledgerStore.canView('bills')) showCheckoutSettlement.value = true
+      else toast('当前账号无账单查看权限，暂时无法打开结算预览', 'error')
+      void load(page.value)
+      void loadRooms()
+    } catch {
+      toast('退租失败，请重试', 'error')
     }
-    toast('已办理退租')
-    await load(page.value)
   })
+}
+
+const showCheckoutSettlement = ref(false)
+const checkoutSettlementTenant = ref<Tenant | null>(null)
+
+function openCheckinReceipts(t: Tenant) {
+  checkinReceiptTenant.value = t
+  showCheckinReceipts.value = true
+}
+
+const showCheckinReceipts = ref(false)
+const checkinReceiptTenant = ref<Tenant | null>(null)
+
+const showFirstBillGenerate = ref(false)
+const firstBillTenant = ref<Tenant | null>(null)
+
+function openFirstBill(t: Tenant) {
+  firstBillTenant.value = t
+  showFirstBillGenerate.value = true
+}
+
+async function onFirstBillGenerated() {
+  await load(page.value)
+}
+
+async function onCheckoutSettlementConfirmed() {
+  await load(page.value)
+  await loadRooms()
+}
+
+const showCustomOrder = ref(false)
+
+function openCustomOrder() {
+  showCustomOrder.value = true
+}
+
+async function onCustomOrderCreated() {
+  await load(page.value)
 }
 
 function remove(t: Tenant) {
@@ -1502,6 +1839,7 @@ function remove(t: Tenant) {
     }
     toast('已删除')
     await load(page.value)
+    await loadRooms()
   })
 }
 
@@ -1633,13 +1971,13 @@ const showMembers = ref(false)
 const membersTenant = ref<Tenant | null>(null)
 
 // ---------- 续租（2026-10-20 粉丝需求） ----------
-// 行数据里已有 room_id，补上房源默认月租给弹窗做「涨/降租金」对比：
-// 租户表不存租金，账单一直是「房源默认月租 × 月数」（bills.go），所以续租调租金
-// 调的就是这个字段。
+// 续租调租金只写本租户覆盖，不再修改房源默认，避免影响同房其他租户和空置估算。
 const showRenew = ref(false)
 const renewTenantRow = ref<Tenant | null>(null)
 const renewRoomRent = computed(() => {
-  const rid = renewTenantRow.value?.room_id
+  const tenant = renewTenantRow.value
+  if (tenant?.rent_override !== null && tenant?.rent_override !== undefined) return Number(tenant.rent_override)
+  const rid = tenant?.room_id
   return allRooms.value.find((r) => r.id === rid)?.default_rent ?? 0
 })
 
@@ -1651,7 +1989,7 @@ function openRenew(t: Tenant) {
 /** 续租成功：重拉列表（到期日/续租次数/租金都可能变）。 */
 async function onRenewed() {
   await load(page.value)
-  // 房源默认月租可能被改（续租时调租金），顺带刷新房源缓存。
+  // 续租只改租户覆盖；仍刷新房源缓存，保持编辑弹窗的默认值显示一致。
   await loadRooms()
 }
 

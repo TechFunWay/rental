@@ -224,3 +224,28 @@ func TestDepositEditableAndClearable(t *testing.T) {
 		t.Errorf("清零后合计应为 1000，实得 %v", got)
 	}
 }
+
+// TestCreateBillIgnoresStaleDepositOnNonFirstBill 防止抄表弹窗的陈旧预览或并发请求
+// 把已经收过的内置押金再次写进次月账单。
+func TestCreateBillIgnoresStaleDepositOnNonFirstBill(t *testing.T) {
+	env := setupEnv(t)
+	room := seedBillRequestRoom(t, env, "DEP-STALE", 300, 10, 0)
+	if err := env.db.Model(&Tenant{}).Where("room_id = ? AND org_id = ?", room.ID, room.LedgerID).
+		Update("deposit", 300).Error; err != nil {
+		t.Fatalf("seed tenant deposit: %v", err)
+	}
+	first := createBillFor(t, env, room.ID, "2026-01")
+	if num(first["total_amount"]) != 610 {
+		t.Fatalf("first total = %v, want 610", first["total_amount"])
+	}
+	w := env.do(http.MethodPost, "/api/rental/bills", map[string]interface{}{
+		"room_id": room.ID, "period": "2026-02", "deposit_fee": 300,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create second bill: %d %s", w.Code, w.Body.String())
+	}
+	second := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	if num(second["deposit_fee"]) != 0 || num(second["total_amount"]) != 310 {
+		t.Fatalf("second deposit/total = %v/%v, want 0/310", second["deposit_fee"], second["total_amount"])
+	}
+}

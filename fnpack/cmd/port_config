@@ -35,7 +35,7 @@ stored_port() {
     if is_valid_port "${TRIM_SERVICE_PORT:-}"; then
         printf "%s" "${TRIM_SERVICE_PORT}"
     else
-        printf "%s" "8900"
+        printf "%s" "8910"
     fi
 }
 

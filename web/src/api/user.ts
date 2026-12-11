@@ -1,5 +1,19 @@
 import request from './request'
 
+export interface UserProfile {
+  id: number
+  username: string
+  display_name: string
+}
+
+export function getProfile() {
+  return request.get('/api/user/profile')
+}
+
+export function updateProfile(displayName: string) {
+  return request.put('/api/user/profile', { display_name: displayName })
+}
+
 export function getUsers(page: number, pageSize: number, search?: string) {
   return request.get('/api/users', { params: { page, pageSize, search } })
 }

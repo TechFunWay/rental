@@ -362,7 +362,7 @@ func handleRoomItemUpdate(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// handleRoomItemDelete 删除一件物品：它的照片记录与盘上文件一并清掉。
+// handleRoomItemDelete 删除一件物品：照片记录与文件清理待办随物品同事务提交。
 //
 // 清理动作放在 RoomItem.BeforeDelete 钩子里，所以不论从哪条路径删（本接口、
 // 房间删除级联、将来的批量操作）都不会留下孤儿照片。
@@ -375,10 +375,20 @@ func handleRoomItemDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, item.LedgerID, ModuleRooms, PermEdit) {
 			return
 		}
-		if err := db.Delete(item).Error; err != nil {
-			response.ErrorInternal(c, "删除物品失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current RoomItem
+			if err := tx.First(&current, item.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != item.LedgerID {
+				return errDeleteTargetChanged
+			}
+			return tx.Delete(&current).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "物品不存在", "删除物品失败", err)
 			return
 		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": item.ID})
 	}
 }
@@ -507,7 +517,7 @@ func handleRoomItemPhotoFile(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// handleRoomItemPhotoDelete 删除一张物品照片：先删库再删盘（与房源照片同口径）。
+// handleRoomItemPhotoDelete 删除一张物品照片：库行与文件清理待办同事务提交。
 func handleRoomItemPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		item, ok := findUserRoomItemPhoto(db, c)
@@ -517,13 +527,23 @@ func handleRoomItemPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, item.LedgerID, ModuleRooms, PermEdit) {
 			return
 		}
-		if err := db.Delete(&RoomItemPhoto{}, item.ID).Error; err != nil {
-			response.ErrorInternal(c, "删除照片失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current RoomItemPhoto
+			if err := tx.First(&current, item.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != item.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, current.LedgerID, []string{current.FilePath})); err != nil {
+				return err
+			}
+			return tx.Delete(&RoomItemPhoto{}, current.ID).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "照片不存在", "删除照片失败", err)
 			return
 		}
-		if abs, ok := attachmentResolve(item.LedgerID, item.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": item.ID})
 	}
 }
@@ -566,8 +586,8 @@ func findUserRoomItemPhoto(db *gorm.DB, c *gin.Context) (*RoomItemPhoto, bool) {
 	return &item, true
 }
 
-// BeforeDelete 是 RoomItem 的 GORM 删前钩子：删一件物品时把它的照片记录与盘上
-// 文件一并清掉。放在模型钩子里而不是只写在 handler 里，是为了让任何删除路径
+// BeforeDelete 是 RoomItem 的 GORM 删前钩子：删一件物品时把它的照片记录与文件
+// 清理待办一并清掉。放在模型钩子里而不是只写在 handler 里，是为了让任何删除路径
 // （本模块接口、房间删除时的级联清理、将来的批量操作）都不会留下孤儿照片。
 func (i *RoomItem) BeforeDelete(tx *gorm.DB) error {
 	if i.ID == 0 {
@@ -576,8 +596,7 @@ func (i *RoomItem) BeforeDelete(tx *gorm.DB) error {
 		// deleteRoomItemPhotosByItemIDs 完成。
 		return nil
 	}
-	deleteRoomItemPhotosByItemIDs(tx, []uint{i.ID})
-	return nil
+	return deleteRoomItemPhotosByItemIDs(tx, []uint{i.ID}, i.LedgerID)
 }
 
 // AfterDelete 是 Room 的 GORM 删后钩子：房源删除时把它名下的物品台账（行 +
@@ -596,8 +615,7 @@ func (r *Room) AfterDelete(tx *gorm.DB) error {
 		logger.Warn("删除了房源但钩子拿不到房源 ID（零值删除形态），房间物品台账未随之清理；请改用已加载的 Room 删除")
 		return nil
 	}
-	deleteRoomItems(tx, r.ID, r.LedgerID)
-	return nil
+	return deleteRoomItems(tx, r.ID, r.LedgerID)
 }
 
 // freshQuery 给模型钩子里的嵌套读写用：返回一份 Statement 干净、但**共用外层
@@ -611,55 +629,51 @@ func freshQuery(db *gorm.DB, model interface{}) *gorm.DB {
 	return db.Session(&gorm.Session{NewDB: true}).Model(model)
 }
 
-// deleteRoomItems 清理某房间名下的全部物品（行 + 盘上照片），只清本台账的行。
+// deleteRoomItems 清理某房间名下的全部物品（行 + 文件待办），只清本台账的行。
 // 供 Room.AfterDelete 调用；roomID 为 0 时直接返回（无从得知要清哪一间）。
-func deleteRoomItems(tx *gorm.DB, roomID, ledgerID uint) {
+func deleteRoomItems(tx *gorm.DB, roomID, ledgerID uint) error {
 	if roomID == 0 || !tableExists(freshQuery(tx, &RoomItem{}), "room_items") {
-		return
+		return nil
 	}
 	var items []RoomItem
 	if err := freshQuery(tx, &RoomItem{}).
 		Where("room_id = ? AND org_id = ?", roomID, ledgerID).Find(&items).Error; err != nil {
-		// 清理失败不能反过来让删房源失败（房源已经删掉了），记日志即可。
-		logger.Error("清理房间物品失败（读取物品列表出错）room=%d: %v", roomID, err)
-		return
+		return err
 	}
 	if len(items) == 0 {
-		return
+		return nil
 	}
 	ids := make([]uint, 0, len(items))
 	for _, it := range items {
 		ids = append(ids, it.ID)
 	}
-	deleteRoomItemPhotosByItemIDs(tx, ids)
+	if err := deleteRoomItemPhotosByItemIDs(tx, ids, ledgerID); err != nil {
+		return err
+	}
 	// 照片已在上一步显式清掉；这里删物品行本身。批量删除时 BeforeDelete 钩子拿到
 	// 的是零值物品（i.ID == 0），钩子直接返回，不会重复清理。
-	if err := freshQuery(tx, &RoomItem{}).
-		Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&RoomItem{}).Error; err != nil {
-		logger.Error("清理房间物品失败（删除物品行出错）room=%d: %v", roomID, err)
-	}
+	return freshQuery(tx, &RoomItem{}).
+		Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&RoomItem{}).Error
 }
 
-// deleteRoomItemPhotosByItemIDs 删除若干物品的全部照片：先删盘上文件再删库行。
-// 先删文件可以保证不会出现「库行没了、文件还留在盘上」的孤儿；即使库行删除失败，
-// 前端也只会看到「照片文件不存在」，而不是一份删不掉的隐藏文件。
-func deleteRoomItemPhotosByItemIDs(tx *gorm.DB, itemIDs []uint) {
+// deleteRoomItemPhotosByItemIDs 删除若干物品的全部照片行，并把文件加入同一事务的
+// 清理待办。只处理本台账照片，避免异常跨台账数据被级联误删。
+func deleteRoomItemPhotosByItemIDs(tx *gorm.DB, itemIDs []uint, ledgerID uint) error {
 	if len(itemIDs) == 0 || !tableExists(freshQuery(tx, &RoomItemPhoto{}), "room_item_photos") {
-		return
+		return nil
 	}
 	var photos []RoomItemPhoto
 	if err := freshQuery(tx, &RoomItemPhoto{}).
-		Where("room_item_id IN ?", itemIDs).Find(&photos).Error; err != nil {
-		logger.Error("清理物品照片失败（读取照片列表出错）: %v", err)
-		return
+		Where("room_item_id IN ? AND org_id = ?", itemIDs, ledgerID).Find(&photos).Error; err != nil {
+		return err
 	}
+	paths := make([]string, 0, len(photos))
 	for _, p := range photos {
-		if abs, ok := attachmentResolve(p.LedgerID, p.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+		paths = append(paths, p.FilePath)
 	}
-	if err := freshQuery(tx, &RoomItemPhoto{}).
-		Where("room_item_id IN ?", itemIDs).Delete(&RoomItemPhoto{}).Error; err != nil {
-		logger.Error("清理物品照片失败（删除照片行出错）: %v", err)
+	if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, ledgerID, paths)); err != nil {
+		return err
 	}
+	return freshQuery(tx, &RoomItemPhoto{}).
+		Where("room_item_id IN ? AND org_id = ?", itemIDs, ledgerID).Delete(&RoomItemPhoto{}).Error
 }

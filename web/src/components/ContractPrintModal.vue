@@ -81,13 +81,13 @@
               <tbody>
                 <tr>
                   <th>月租金</th>
-                  <td>{{ money(rentNow) }} 元</td>
+                  <td>{{ formatMoney(rentNow) }} 元</td>
                   <th>缴费周期</th>
                   <td>{{ cycleLabel(tenant?.pay_cycle) }}</td>
                 </tr>
                 <tr>
                   <th>押金</th>
-                  <td>{{ tenant?.deposit ? money(tenant.deposit) + ' 元' : '　' }}</td>
+                  <td>{{ tenant?.deposit ? formatMoney(tenant.deposit) + ' 元' : '　' }}</td>
                   <th>租期</th>
                   <td>{{ leasePeriodText }}</td>
                 </tr>
@@ -167,6 +167,7 @@ import { getTenantRenewals, type LeaseRenewal } from '../api/renew'
 import { cycleLabel } from '../utils/cycle'
 import { appendPrintPage } from '../utils/print-root'
 import { applyA4Portrait, printA4, printImageBlobs, printPdfBlob, removeA4Portrait } from '../utils/print-kit'
+import { formatMoney } from '../utils/meterDisplay'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -235,22 +236,22 @@ const renewalSummary = computed(() => {
   const r = lastRenewal.value
   if (!r) return '（无续租记录，按上方租期执行）'
   const rentPart = r.rent_before !== r.rent_after
-    ? `续租后月租金 ${money(r.rent_after)} 元（原 ${money(r.rent_before)} 元）`
-    : `月租金不变 ${money(r.rent_after)} 元`
+    ? `续租后月租金 ${formatMoney(r.rent_after)} 元（原 ${formatMoney(r.rent_before)} 元）`
+    : `月租金不变 ${formatMoney(r.rent_after)} 元`
   return `${r.from_end_date || '未约定'} 起续租 ${r.months} 个月，至 ${r.to_end_date}；${rentPart}`
 })
 
 /** 条款：合同给完整条款，续租协议只强调续租相关义务。 */
 const clauses = computed(() => {
-  const rent = money(rentNow.value)
+  const rent = formatMoney(rentNow.value)
   const area = areaText.value.trim()
   if (template.value === 'renewal') {
     const r = lastRenewal.value
     return [
       `甲乙双方就上述房屋原租赁合同的续租事宜达成如下协议，原合同其余条款继续有效。`,
       `本次续租期限为 ${r?.months ?? '　'} 个月，续租后租期届满日为 ${r?.to_end_date || '　'}。`,
-      `续租期间月租金为 ${money(r?.rent_after ?? rentNow.value)} 元，${cycleLabel(props.tenant?.pay_cycle)}结算，乙方应按期足额支付。`,
-      `押金按原合同执行${props.tenant?.deposit ? `（${money(props.tenant.deposit)} 元）` : ''}，续租期间不作调整；租期届满且无违约、无欠费时全额退还。`,
+      `续租期间月租金为 ${formatMoney(r?.rent_after ?? rentNow.value)} 元，${cycleLabel(props.tenant?.pay_cycle)}结算，乙方应按期足额支付。`,
+      `押金按原合同执行${props.tenant?.deposit ? `（${formatMoney(props.tenant.deposit)} 元）` : ''}，续租期间不作调整；租期届满且无违约、无欠费时全额退还。`,
       `续租期间水、电、燃气、物业等费用由乙方按实际发生额承担；房屋及原有设施由乙方妥善使用，非自然损耗的损坏由乙方修复或赔偿。`,
       `任何一方不再续租的，应提前一个月书面通知对方；乙方需在租期届满前腾空并结清费用。`,
       `本协议作为原租赁合同的补充，与原合同具有同等法律效力；未尽事宜由双方协商解决。`,
@@ -260,7 +261,7 @@ const clauses = computed(() => {
     `甲方将上述房屋出租给乙方作居住使用，乙方不得擅自改变房屋用途或转租、分租给他人。`,
     `租赁期限：${leasePeriodText.value === '　' ? '自　年　月　日起至　年　月　日止' : leasePeriodText.value}。租期届满，乙方需续租的应提前一个月与甲方协商。`,
     `月租金为 ${rent} 元，按${cycleLabel(props.tenant?.pay_cycle)}支付，乙方应于每个缴费周期首月${props.tenant?.pay_day ? `${props.tenant.pay_day} 日前` : '约定日期前'}付清；逾期超过十五日的，甲方有权解除合同并从押金中扣除相应损失。`,
-    `乙方于签订本合同时向甲方交付押金${props.tenant?.deposit ? ` ${money(props.tenant.deposit)} 元` : '（见双方约定）'}，租期届满、乙方结清费用并将房屋恢复原状后，甲方应全额退还押金。`,
+    `乙方于签订本合同时向甲方交付押金${props.tenant?.deposit ? ` ${formatMoney(props.tenant.deposit)} 元` : '（见双方约定）'}，租期届满、乙方结清费用并将房屋恢复原状后，甲方应全额退还押金。`,
     `租赁期间的水、电、燃气、卫生、物业等费用由乙方承担，按房屋现有计量表具或管理部门通知金额结算。`,
     `房屋及附属设施、家具家电（详见《物品清单》）由甲方交付乙方使用，乙方应妥善保管、合理使用；因乙方使用不当造成损坏的，由乙方负责修复或赔偿。`,
     `乙方不得擅自装修或改变房屋结构；确需装饰装修的，应事先取得甲方书面同意。`,
@@ -269,10 +270,6 @@ const clauses = computed(() => {
     area ? `双方确认房屋建筑面积约 ${area}，以实际交付状态为准。` : '',
   ].filter(Boolean)
 })
-
-function money(v: number | undefined | null) {
-  return Number(v || 0).toFixed(2).replace(/\.00$/, '')
-}
 
 function fileSizeText(bytes: number) {
   if (!bytes) return '—'

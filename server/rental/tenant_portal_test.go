@@ -275,6 +275,64 @@ func TestUnboundTenantCanOnlyReadPortalStatus(t *testing.T) {
 	}
 }
 
+func TestPortalStatusIncludesOnlySafeMeterDisplayConfig(t *testing.T) {
+	env := setupEnv(t)
+	if err := seedBusinessConfigs(env.db); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Model(&BusinessConfig{}).Where("`key` = ?", meterDisplayBusinessConfigKey).
+		Update("value", `{"show_unit":false,"water_decimals":0,"electric_decimals":1,"gas_decimals":2,"amount_decimals":1}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, token := registerTenant(t, env, "portal-format")
+	w := portalGet(env, token, "/api/rental/portal/status")
+	if w.Code != http.StatusOK {
+		t.Fatalf("portal status: %d %s", w.Code, w.Body.String())
+	}
+	data := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	format, ok := data["meter_display"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("portal status missing meter_display: %#v", data)
+	}
+	if len(format) != 5 || format["show_unit"] != false || format["water_decimals"] != float64(0) || format["electric_decimals"] != float64(1) || format["gas_decimals"] != float64(2) || format["amount_decimals"] != float64(1) {
+		t.Fatalf("unexpected portal meter_display: %#v", format)
+	}
+	for _, forbidden := range []string{"options", "options_raw", "value_raw", "name", "key", "type"} {
+		if _, exposed := format[forbidden]; exposed {
+			t.Fatalf("portal meter_display exposed %s: %#v", forbidden, format)
+		}
+	}
+	if w := portalGet(env, token, "/api/rental/business-configs"); w.Code != http.StatusForbidden {
+		t.Fatalf("tenant full business configs = %d, want 403", w.Code)
+	}
+}
+
+func TestPortalBillingSummaryUsesConfiguredAmountDecimals(t *testing.T) {
+	f := newPortalFixture(t, "903", "张三", "2026-01-01", "")
+	if err := seedBusinessConfigs(f.env.db); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.db.Model(&BusinessConfig{}).Where("`key` = ?", meterDisplayBusinessConfigKey).
+		Update("value", `{"show_unit":true,"water_decimals":2,"electric_decimals":2,"gas_decimals":2,"amount_decimals":1}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/rental/portal/status", "/api/rental/portal/profile"} {
+		w := portalGet(f.env, f.tenant, path)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		var summary string
+		if path == "/api/rental/portal/status" {
+			summary = field(t, decodeBody(t, w), "data", "billing_summary").(string)
+		} else {
+			summary = field(t, decodeBody(t, w), "data", "profile", "billing_summary").(string)
+		}
+		if !strings.Contains(summary, "按吨 5.0") || strings.Contains(summary, "5.00") {
+			t.Fatalf("%s billing summary = %q, want configured one decimal", path, summary)
+		}
+	}
+}
+
 // TestTenantBlockedFromAllBusinessAPIs：租户对全部业务接口 403（「不能改任何数据」
 // 的默认拒绝兜底）。逐个模块各取一个代表接口，含写与读。
 func TestTenantBlockedFromAllBusinessAPIs(t *testing.T) {
@@ -1189,6 +1247,51 @@ func TestPortalBillReceiptMatchesBill(t *testing.T) {
 	}
 	if _, ok := body["data"].(map[string]interface{})["property"]; !ok {
 		t.Fatal("单据应带 property 抬头信息")
+	}
+}
+
+func TestPortalBillReceiptHiddenUsesSnapshotThenLedgerFallback(t *testing.T) {
+	f := newPortalFixture(t, "914", "李四", "2026-03-01", "")
+	billID := createBillWithTenant(t, f.env, f.roomID, f.env.personalLedger, "2026-05", "李四")
+	if err := f.env.db.Create(&[]FeeItem{
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, Key: "portal_snapshot_false", Name: "快照显示", Kind: feeKindFixed, Enabled: true, ReceiptHidden: true},
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, Key: "portal_snapshot_true", Name: "快照隐藏", Kind: feeKindFixed, Enabled: true, ReceiptHidden: false},
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, Key: "portal_legacy", Name: "历史回退", Kind: feeKindFixed, Enabled: true, ReceiptHidden: true},
+	}).Error; err != nil {
+		t.Fatalf("seed fee items: %v", err)
+	}
+	hiddenFalse, hiddenTrue := false, true
+	for _, item := range []BillItem{
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, BillID: billID, FeeKey: "portal_snapshot_false", Name: "快照显示", Kind: feeKindFixed, Amount: 10, ReceiptHidden: &hiddenFalse},
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, BillID: billID, FeeKey: "portal_snapshot_true", Name: "快照隐藏", Kind: feeKindFixed, Amount: 20, ReceiptHidden: &hiddenTrue},
+		{UserID: f.env.adminID, LedgerID: f.env.personalLedger, BillID: billID, FeeKey: "portal_legacy", Name: "历史回退", Kind: feeKindFixed, Amount: 30},
+	} {
+		if err := f.env.db.Create(&item).Error; err != nil {
+			t.Fatalf("seed bill item %s: %v", item.FeeKey, err)
+		}
+	}
+
+	w := portalGet(f.env, f.tenant, fmt.Sprintf("/api/rental/portal/bills/%d/receipt", billID))
+	if w.Code != http.StatusOK {
+		t.Fatalf("read portal receipt: %d %s", w.Code, w.Body.String())
+	}
+	got := map[string]bool{}
+	for _, raw := range field(t, decodeBody(t, w), "data", "items").([]interface{}) {
+		row := raw.(map[string]interface{})
+		got[row["key"].(string)] = row["receipt_hidden"].(bool)
+	}
+	want := map[string]bool{
+		"portal_snapshot_false": false,
+		"portal_snapshot_true":  true,
+		"portal_legacy":         true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("portal receipt items = %+v, want %+v", got, want)
+	}
+	for key, expected := range want {
+		if actual, ok := got[key]; !ok || actual != expected {
+			t.Fatalf("receipt_hidden[%s] = %v (present=%v), want %v; all=%+v", key, actual, ok, expected, got)
+		}
 	}
 }
 

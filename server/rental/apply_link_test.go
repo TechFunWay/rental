@@ -110,7 +110,7 @@ func TestApplyLinkOnGatewayUsesDirectAddress(t *testing.T) {
 	data := applyLinkData(t, w)
 
 	token := data["token"].(string)
-	want := "http://192.0.2.151:8910" + testGatewayPrefix + "/apply/" + token
+	want := "http://192.0.2.151:8910/apply/" + token
 	if got := data["link"].(string); got != want {
 		t.Fatalf("网关域上的登记链接 = %q，期望直连地址 %q", got, want)
 	}
@@ -126,8 +126,29 @@ func TestApplyLinkOnGatewayUsesDirectAddress(t *testing.T) {
 	}
 }
 
+// TestLedgerRoomApplyLinkOnGatewayUsesDirectRoot：台账级房源登记链接同样必须走
+// 直连端口根路径，不能叠加飞牛网关前缀。
+func TestLedgerRoomApplyLinkOnGatewayUsesDirectRoot(t *testing.T) {
+	env := setupEnv(t)
+	withFnOSConfig(t, 8910)
+	r := newGatewayTestRouter(t, env.db)
+
+	w := doGatewayJSON(r, http.MethodPost,
+		testGatewayPrefix+"/api/rental/room-apply-link?ledger_id="+itoa(env.personalLedger),
+		env.token, "192.0.2.151:5643", nil)
+	data := applyLinkData(t, w)
+	token := data["token"].(string)
+	want := "http://192.0.2.151:8910/room-apply/" + token
+	if got := data["link"].(string); got != want {
+		t.Fatalf("网关域上的房源登记链接 = %q，期望直连根路径 %q", got, want)
+	}
+	if strings.Contains(data["link"].(string), testGatewayPrefix) {
+		t.Fatalf("房源登记链接不能包含网关前缀：%q", data["link"])
+	}
+}
+
 // TestApplyLinkHonorsConfiguredBase：管理员配置了基址就照用；只填域名端口时
-// 自动补上网关前缀（飞牛模式下应用路由都在前缀下）。
+// 保持根路径，不叠加飞牛网关前缀。
 func TestApplyLinkHonorsConfiguredBase(t *testing.T) {
 	env := setupEnv(t)
 	withFnOSConfig(t, 8910)
@@ -147,7 +168,7 @@ func TestApplyLinkHonorsConfiguredBase(t *testing.T) {
 	// 只填域名+端口（末尾还有斜杠）：补前缀、去尾斜杠。
 	data := set("https://zufang.example.com:8443/")
 	token := data["token"].(string)
-	want := "https://zufang.example.com:8443" + testGatewayPrefix + "/apply/" + token
+	want := "https://zufang.example.com:8443/apply/" + token
 	if got := data["link"].(string); got != want {
 		t.Fatalf("配置基址后的链接 = %q，期望 %q", got, want)
 	}
@@ -176,7 +197,7 @@ func TestApplyLinkOnDirectPortKeepsOrigin(t *testing.T) {
 	data := applyLinkData(t, w)
 
 	// httptest 默认 Host 是 example.com。
-	want := "http://example.com" + testGatewayPrefix + "/apply/" + data["token"].(string)
+	want := "http://example.com/apply/" + data["token"].(string)
 	if got := data["link"].(string); got != want {
 		t.Fatalf("直连端口上的登记链接 = %q，期望 %q", got, want)
 	}
@@ -264,7 +285,7 @@ func TestApplyLinkOnGatewayKeepsDomain(t *testing.T) {
 		env.token, "nas.example.com:5643", nil)
 	data := applyLinkData(t, w)
 
-	want := "http://nas.example.com:8910" + testGatewayPrefix + "/apply/" + data["token"].(string)
+	want := "http://nas.example.com:8910/apply/" + data["token"].(string)
 	if got := data["link"].(string); got != want {
 		t.Fatalf("网关域（域名）上的登记链接 = %q，期望 %q", got, want)
 	}

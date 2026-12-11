@@ -33,7 +33,7 @@
             </template>
             <template v-else>房间 {{ m.room_no || '—' }}</template>
             <span v-if="m.price > 0"> · {{ m.price }} 元/{{ m.unit }}</span>
-            <span v-if="m.last_read"> · 上期 {{ fmt(m.last_read) }}</span>
+            <span v-if="m.last_read"> · 上期 {{ formatMoney(m.last_read) }}</span>
           </p>
         </div>
         <div v-if="canEdit" class="flex items-center gap-1 shrink-0">
@@ -46,7 +46,7 @@
 
     <!-- 新增/编辑表 -->
     <Modal v-model="showForm" :title="form.id ? '编辑自定义表' : '新增自定义表'">
-      <form class="space-y-3" @submit.prevent="save">
+      <form class="space-y-3" novalidate @submit.prevent="save">
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">表名称</label>
           <input v-model="form.name" class="input-field" maxlength="20" placeholder="如 热水器电表 / 公共水表" required />
@@ -58,7 +58,7 @@
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">单价（元/单位）</label>
-            <input v-model.number="form.price" type="number" step="0.01" min="0" class="input-field" placeholder="0 = 只按金额" />
+            <input v-model.number="form.price" type="number" :step="amountInputStep()" min="0" class="input-field" placeholder="0 = 只按金额" />
           </div>
         </div>
         <div>
@@ -87,10 +87,7 @@
             </label>
           </template>
           <template v-else>
-            <select v-model.number="form.room_id" class="input-field !py-2">
-              <option :value="0">请选择房间</option>
-              <option v-for="r in rooms" :key="r.id" :value="r.id">{{ roomLabel(r) }}</option>
-            </select>
+            <RoomSelect v-model.number="form.room_id" :rooms="rooms" placeholder="请选择房间" required />
           </template>
         </div>
         <label class="flex items-center gap-2 text-xs text-muted-foreground">
@@ -107,7 +104,7 @@
 
     <!-- 录读数 -->
     <Modal v-model="showReading" :title="`录入读数 · ${readingMeter?.name || ''}`">
-      <form class="space-y-3" @submit.prevent="saveReading">
+      <form class="space-y-3" novalidate @submit.prevent="saveReading">
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">账期</label>
           <input v-model="reading.period" type="month" class="input-field" required @change="loadExistingReading" />
@@ -115,11 +112,11 @@
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本期读数（{{ readingMeter?.unit }}）</label>
-            <input v-model.number="reading.now" type="number" step="0.01" min="0" class="input-field" placeholder="0" />
+            <input v-model.number="reading.now" type="number" step="any" min="0" class="input-field" placeholder="0" />
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本期金额（元）</label>
-            <input v-model.number="reading.amount" type="number" step="0.01" min="0" class="input-field" placeholder="留空按单价算" />
+            <input v-model.number="reading.amount" type="number" :step="amountInputStep()" min="0" class="input-field" placeholder="留空按单价算" />
           </div>
         </div>
         <p class="text-[11px] text-muted-foreground">
@@ -152,14 +149,16 @@ import { onMounted, reactive, ref } from "vue"
 
 import ConfirmDialog from "./ConfirmDialog.vue"
 import Modal from "./Modal.vue"
+import RoomSelect from "./RoomSelect.vue"
+import { amountInputStep, formatMoney } from "../utils/meterDisplay"
 import {
   deleteCustomMeter, getCustomMeterReadings, getCustomMeters, saveCustomMeter, upsertCustomMeterReading,
-  type CustomMeter,
+  type CustomMeter, type RoomView,
 } from "../api/rental"
 import { toast } from "../utils/toast"
 
 const props = defineProps<{
-  rooms: Array<{ id: number; community?: string; building?: string; unit?: string; floor?: string; room_no: string }>
+  rooms: RoomView[]
   canEdit: boolean
 }>()
 const emit = defineEmits<{ (e: "changed"): void }>()
@@ -187,11 +186,7 @@ function isShared(m: CustomMeter) {
   return (m.room_ids || []).length > 0
 }
 
-function fmt(v: number) {
-  return Number(v || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-function roomLabel(r: { community?: string; building?: string; unit?: string; floor?: string; room_no: string }) {
+function roomLabel(r: RoomView) {
   return [r.community, r.building, r.unit, r.floor ? r.floor + "层" : "", r.room_no].filter(Boolean).join(" ")
 }
 

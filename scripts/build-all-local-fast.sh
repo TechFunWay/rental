@@ -124,13 +124,24 @@ for ENTRY in "${PLATFORMS[@]}"; do
     rm server/${BINARY_NAME}
     # Windows 用户不熟悉命令行：包内带上可直接双击的启动脚本与中文说明
     # （2026-12-02 实测反馈：用户对着 rental.exe 一直双击，以为程序坏了）。
-    # 两个文件都以 GBK + CRLF 保存，中文 Windows 的命令行才不会乱码。
+    # Windows 脚本与说明以 GBK 保存；bat 打包时转 CRLF，中文命令行才不会乱码。
     if [ -d scripts/windows ]; then
-      cp scripts/windows/启动.bat scripts/windows/使用说明.txt "${BUILD_DIR}/${OUTPUT_NAME}/"
+      cp scripts/windows/启动.bat scripts/windows/setup.bat scripts/windows/停止.bat scripts/windows/使用说明.txt "${BUILD_DIR}/${OUTPUT_NAME}/"
+      python3 - "${BUILD_DIR}/${OUTPUT_NAME}" <<'PY'
+from pathlib import Path
+import sys
+for name in ['启动.bat', 'setup.bat', '停止.bat']:
+    p = Path(sys.argv[1]) / name
+    data = p.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+    p.write_bytes(data)
+PY
     fi
   else
     cp server/${BINARY_NAME} ${BUILD_DIR}/${OUTPUT_NAME}/rental
     rm server/${BINARY_NAME}
+    if [ -d scripts/unix ]; then
+      cp scripts/unix/*.sh "${BUILD_DIR}/${OUTPUT_NAME}/"
+    fi
   fi
 
   cp -r server/static/dist ${BUILD_DIR}/${OUTPUT_NAME}/www

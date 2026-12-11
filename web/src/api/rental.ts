@@ -1,9 +1,12 @@
+import { ref } from 'vue'
 import request from './request'
 import { toast } from '../utils/toast'
+import { downloadWithSavePicker } from '../utils/download'
 import { currentLedgerQuery } from '../stores/ledger'
 // 缴费周期词表集中在 utils/cycle.ts（月付/季付/半年付/年付）；这里引用其类型，
 // 避免各处重复写字面量联合，新增周期时只改一处。
 import type { PayCycle } from '../utils/cycle'
+import type { ReceiptSettings } from '../stores/receipt'
 
 // ---------- 台账范围（0.5.2 数据隔离） ----------
 //
@@ -35,7 +38,7 @@ function withLedger<T extends Record<string, unknown> | undefined>(params: T): T
 }
 
 /** 给已拼好 query 的路径补上 ledger_id（导出/模板下载等直接走 URL 的接口）。 */
-function withLedgerUrl(url: string): string {
+export function withLedgerUrl(url: string): string {
   const ledgerId = currentLedgerQuery()
   if (ledgerId === null) return url
   const sep = url.includes('?') ? '&' : '?'
@@ -49,8 +52,19 @@ export function activeLedgerId(): number | null {
 
 // ---------- 类型 ----------
 
+export type HouseType = 'estate' | 'rural'
+
+export type RoomLocationFilters = {
+  community?: string
+  building?: string
+  unit?: string
+  floor?: string
+  room_id?: number
+}
+
 export interface Room {
   id: number
+  house_type: HouseType
   community: string
   room_no: string
   building: string
@@ -195,10 +209,23 @@ export interface Tenant {
   remind_days: number
   /** 不参与计费的收费项目 key 列表（空 = 全部参与；勾选 UI 的反向存储） */
   excluded_fees: string[]
+  rent_override?: number | null
+  sanitation_fee_override?: number | null
+  management_fee_override?: number | null
+  elec_price_override?: number | null
+  gas_price_override?: number | null
+  elec_peak_price_override?: number | null
+  elec_valley_price_override?: number | null
+  receipt_settings?: ReceiptSettings | null
   active: boolean
   notes: string
   room_no?: string
   room_label?: string
+  /** 房源位置四字段（列表接口补充）：租户列表楼栋/单元/楼层列与按列导出用 */
+  room_community?: string
+  room_building?: string
+  room_unit?: string
+  room_floor?: string
   /** 该租户名下的合同文件数（列表接口补充，非表字段） */
   contracts_count?: number
   /** 该租户名下的资料附件数（列表接口补充，非表字段） */
@@ -207,6 +234,58 @@ export interface Tenant {
   members_count?: number
   /** 该租户名下「押金单」照片张数（列表接口补充，非表字段） */
   deposit_photos_count?: number
+}
+
+/** 首期账单状态：generated 已存在；missing 未生成；conflict 同房同月已有其他租户账单。 */
+export type FirstBillStatusKind = 'generated' | 'missing' | 'conflict'
+
+export interface FirstBillSuggestion {
+  period: string
+  coverage_start: string
+  coverage_end: string
+  calculation_mode: CalculationMode
+  pay_cycle: PayCycle
+  billing_anchor_day: number
+  cycle_billing: boolean
+}
+
+export interface FirstBillStatus {
+  tenant_id: number
+  room_id: number
+  period: string
+  status: FirstBillStatusKind
+  bill: Bill | null
+  message: string
+  suggested: FirstBillSuggestion
+}
+
+/** 入住单据使用的租户快照；证件号始终只返回脱敏文本。 */
+export interface CheckinReceiptTenant {
+  id: number
+  name: string
+  phone: string
+  id_card_masked: string
+  move_in_date: string
+  lease_end_date: string
+  deposit: number
+  deposit_items: DepositItem[]
+}
+
+export interface CheckinReceiptRoom {
+  id: number
+  room_no: string
+  room_label: string
+  default_rent: number
+  address: string
+}
+
+export interface CheckinReceiptPayload {
+  tenant: CheckinReceiptTenant
+  room: CheckinReceiptRoom
+  property: PropertyMeta
+  ledger: { id: number; name: string }
+  first_bill: Bill | null
+  items: BillItemDetail[]
 }
 
 /** 住户成员：挂在租户（计费主体）名下的同住人，只登记身份、不参与计费。 */
@@ -280,6 +359,8 @@ export interface MeterRecord {
   updated_at: string
   /** 以下由列表接口补充 */
   room_no: string
+  /** 该房在租租户的租约到期日（抄表记录「到期优先」开启时显示与排序用） */
+  lease_end_date?: string
   prev_water: number
   prev_elec: number
   prev_gas: number
@@ -294,11 +375,47 @@ export interface MeterRecord {
   bill_extra: number
 }
 
+/** 集中抄表上下文只保留本期/上期记录，不携带列表页的用量、照片与账单字段。 */
+export type MeterContextRecord = Pick<MeterRecord,
+  | 'id' | 'room_id' | 'period' | 'read_at' | 'water' | 'elec' | 'gas' | 'note'
+>
+
+export interface MeterBatchContext {
+  current: MeterContextRecord[]
+  previous: MeterContextRecord[]
+}
+
+export type CalculationMode = "auto" | "daily_actual" | "daily_30" | "manual"
+
+/** 账单居住人联系快照；身份证号始终是脱敏文本。 */
+export interface BillTenantContact {
+  tenant_id: number
+  name: string
+  phone: string
+  id_card_masked: string
+}
+
+/** 本单显式自定义费用；key 传了会替换同 key 的默认自定义项目。 */
+export interface BillExtraItemInput {
+  key?: string
+  name: string
+  amount: number
+  detail?: string
+  cycle?: PayCycle
+}
+
 export interface Bill {
   id: number
   room_id: number
   period: string
   room_no: string
+  community?: string
+  /** 开票时快照的完整房源位置；老账单为空时回退 room_no */
+  room_label?: string
+  tenant_id?: number
+  receipt_settings?: ReceiptSettings | null
+  /** 开票时快照的开单人显示名；老账单为空 */
+  issuer_name?: string
   tenant_name: string
   rent: number
   water_last: number
@@ -310,6 +427,10 @@ export interface Bill {
   /** 开票时快照的缴费周期（覆盖月数见 utils/cycle.ts 的 cycleMonths） */
   coverage_start?: string
   coverage_end?: string
+  /** 逐单计费方式；老账单空值按 auto */
+  calculation_mode?: CalculationMode | ""
+  /** 开票时快照的出账日锚点 */
+  billing_anchor_day?: number
   pay_cycle: PayCycle
   /**
    * 开票快照：这张单是否「整单按缴费周期」出的（2026-12-01 粉丝反馈）。
@@ -348,8 +469,11 @@ export interface Bill {
   management_fee: number
   /** 押金（元）：只在租户首张账单上收一次，与租金一起结清（退租时结算退还） */
   deposit_fee: number
+  deposit_items?: DepositItem[]
   /** 自定义收费项目（宽带费等）金额合计 */
   extra_amount: number
+  /** 请求专用：传了即替换默认自定义明细；账单响应不依赖此字段 */
+  extra_items?: BillExtraItemInput[]
   /** 本期费用合计（不含结转）——注意不是「应缴」，应缴看 payable */
   total_amount: number
   /**
@@ -363,7 +487,44 @@ export interface Bill {
   status: 'paid' | 'partial' | 'unpaid'
   receipt_no: string
   remark: string
+  /** 账单级书面声明；空值不渲染 */
+  statement?: string
+  /** 居住人联系快照；列表接口会清空 */
+  tenant_contacts?: BillTenantContact[]
   paid_at: string | null
+  /** 已复制到自定义订单的来源单：仅保留历史，停止编辑、收款与删除 */
+  copied_to_custom_order?: boolean
+  /** 来源单当前转移到的自定义订单 ID */
+  custom_order_bill_id?: number
+  /** 是否为由多张历史未结单合并而成的自定义订单 */
+  is_custom_order?: boolean
+}
+
+/** 自定义订单/合并欠账：复制多张历史未结单后生成一张新账单。 */
+export interface CustomOrderInput {
+  room_id: number
+  period: string
+  coverage_start: string
+  coverage_end: string
+  title: string
+  source_bill_ids: number[]
+  /** 已结算金额：从复制欠账合计中扣除，并作为新账单已收金额 */
+  settled_amount: number
+  note: string
+}
+
+/** 合并欠账弹窗的来源单选项；eligible 由服务端按转移状态与结清状态计算。 */
+export interface CustomOrderSourceBill extends Bill {
+  eligible: boolean
+  copied_to_custom_order: boolean
+  custom_order_bill_id?: number
+  is_custom_order: boolean
+}
+
+/** 自定义订单仅允许修改标题与备注。 */
+export interface CustomOrderUpdateInput {
+  title: string
+  note: string
 }
 
 export interface PropertyMeta {
@@ -436,6 +597,8 @@ export interface Page<T> {
   pageSize: number
 }
 
+export type SortOrder = 'asc' | 'desc'
+
 export interface ImportResult {
   created: number
   updated: number
@@ -445,9 +608,19 @@ export interface ImportResult {
 
 // ---------- 工具 ----------
 
+const moneyDecimals = ref(2)
+
+/** 同步业务配置中的金额小数位；使用 ref 让模板中的 fmtMoney 自动重渲染。 */
+export function setMoneyDecimals(value: unknown): void {
+  const decimals = Number(value)
+  moneyDecimals.value = Number.isFinite(decimals) ? Math.max(0, Math.min(2, Math.trunc(decimals))) : 2
+}
+
 export function fmtMoney(v: number | undefined | null): string {
-  const n = Number(v || 0)
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const numeric = Number(v || 0)
+  const n = Number.isFinite(numeric) ? numeric : 0
+  const decimals = moneyDecimals.value
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
 }
 
 /**
@@ -485,8 +658,23 @@ export function currentPeriod(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
-function download(url: string) {
-  // 下载类接口需要带 token，走 axios blob 再触发浏览器保存。
+export function exportFilename(name: string, ext = 'csv') {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  return `${name}_${stamp}.${ext}`
+}
+
+export function download(url: string, suggestedName = exportFilename('download'), usePicker = false) {
+  if (usePicker) {
+    const mimeType = suggestedName.toLowerCase().endsWith('.xlsx')
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv'
+    void downloadWithSavePicker(url, { suggestedName, mimeType }).catch(() => toast('下载失败，请重试', 'error'))
+    return
+  }
+
+  // 非账单导出保持原有下载行为，避免改变老用户习惯。
   request
     .get(url, { responseType: 'blob' })
     .then((res) => {
@@ -510,7 +698,7 @@ function download(url: string) {
 
 // ---------- 房源 ----------
 
-export function getRooms(params: { page?: number; pageSize?: number; keyword?: string; status?: string; community?: string; building?: string; tag?: string }) {
+export function getRooms(params: { page?: number; pageSize?: number; keyword?: string; status?: string; house_type?: HouseType; tag?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
   return request.get('/api/rental/rooms', { params: withLedger(params) })
 }
 
@@ -574,7 +762,7 @@ export async function fetchRoomPhotoBlob(id: number): Promise<Blob> {
 
 // ---------- 租户 ----------
 
-export function getTenants(params: { page?: number; pageSize?: number; keyword?: string; active?: string; room_id?: number; community?: string; tag?: string }) {
+export function getTenants(params: { page?: number; pageSize?: number; keyword?: string; active?: string; tag?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
   return request.get('/api/rental/tenants', { params: withLedger(params) })
 }
 
@@ -600,6 +788,17 @@ export function checkoutTenant(id: number, moveOutDate?: string) {
 
 export function deleteTenant(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/tenants/${id}`))
+}
+
+/** 入住押金单/入住收据：租户、房源、台账抬头与首期账单聚合数据。 */
+export function getCheckinReceipt(id: number) {
+  return request.get(withLedgerUrl(`/api/rental/tenants/${id}/checkin-receipt`))
+}
+
+/** 租户首期账单状态与建议周期；period 省略时按租户入住月。 */
+export function getFirstBillStatus(id: number, period?: string) {
+  const query = period ? `?period=${encodeURIComponent(period)}` : ''
+  return request.get(withLedgerUrl(`/api/rental/tenants/${id}/first-bill-status${query}`))
 }
 
 // ---------- 房东入驻申请（平台化） ----------
@@ -805,15 +1004,19 @@ export async function fetchAllPages<T>(
   return all
 }
 
-export function getAllRooms(params: { keyword?: string; status?: string } = {}) {
+export function getAllRooms(params: { keyword?: string; status?: string } & RoomLocationFilters = {}) {
   return fetchAllPages<RoomView>((page, pageSize) => getRooms({ ...params, page, pageSize }))
 }
 
-export function getAllTenants(params: { keyword?: string; active?: string; room_id?: number; community?: string; tag?: string } = {}) {
+export function getAllTenants(params: { keyword?: string; active?: string; tag?: string } & RoomLocationFilters = {}) {
   return fetchAllPages<Tenant>((page, pageSize) => getTenants({ ...params, page, pageSize }))
 }
 
-export function getAllBills(params: { period?: string; status?: string; keyword?: string } = {}) {
+export function getAllBills(params: {
+  period?: string; period_from?: string; period_to?: string
+  bill_type?: PayCycle; status?: string; keyword?: string
+  sort?: string; order?: SortOrder
+} & RoomLocationFilters = {}) {
   return fetchAllPages<Bill>((page, pageSize) => getBills({ ...params, page, pageSize }))
 }
 
@@ -872,8 +1075,16 @@ export async function downloadAttachment(id: number, fileName: string) {
 
 // ---------- 抄表台账 ----------
 
-export function getMeterRecords(params: { page?: number; pageSize?: number; period?: string; period_from?: string; period_to?: string; room_id?: number; community?: string }) {
+export function getMeterRecords(params: { page?: number; pageSize?: number; period?: string; period_from?: string; period_to?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
   return request.get('/api/rental/meter-records', { params: withLedger(params) })
+}
+
+/** 集中抄表：一次取本期记录与每房上期记录，避免全量拉取台账历史。 */
+export function getMeterBatchContext(period: string) {
+  return request.get<{ code: number; message: string; data: MeterBatchContext }>(
+    '/api/rental/meter-records/batch-context',
+    { params: withLedger({ period }) },
+  )
 }
 
 export function upsertMeterRecord(data: {
@@ -881,9 +1092,10 @@ export function upsertMeterRecord(data: {
   period: string
   /** 抄表时间（YYYY-MM-DD，选填）：不传 = 保留原值，传空串 = 清空 */
   read_at?: string
-  water: number
-  elec: number
-  gas: number
+  /** 未传 = 保留原值；首次录入未传的表种按 0 起底 */
+  water?: number
+  elec?: number
+  gas?: number
   note?: string
   /** 按账单金额计费（issue #8）：>0 时该表种直接按金额收，读数只作备注 */
   bill_water_amount?: number
@@ -947,13 +1159,18 @@ export function getBills(params: {
   period_from?: string; period_to?: string
   bill_type?: PayCycle
   status?: string; keyword?: string
-  room_id?: number; community?: string
+  room_id?: number; community?: string; building?: string; unit?: string; floor?: string
+  sort?: string; order?: SortOrder
 }) {
   return request.get('/api/rental/bills', { params: withLedger(params) })
 }
 
 export function getBillPeriods() {
   return request.get('/api/rental/bills/periods', { params: withLedger({}) })
+}
+
+export function getUnsettledBillCount() {
+  return request.get('/api/rental/bills/unsettled-count', { params: withLedger({}) })
 }
 
 export function getBillDetail(id: number) {
@@ -972,7 +1189,15 @@ export interface BillPreview {
   items: BillItemDetail[]
 }
 
-export function previewBill(roomId: number, period: string) {
+export type BillPreviewOptions = Pick<Partial<Bill>,
+  | "coverage_start" | "coverage_end" | "calculation_mode" | "total_amount"
+  | "rent" | "sanitation_fee" | "management_fee" | "deposit_fee" | "statement"
+> & { extra_items?: BillExtraItemInput[] }
+
+export function previewBill(roomId: number, period: string, options?: BillPreviewOptions) {
+  if (options) {
+    return request.post(withLedgerUrl("/api/rental/bills/preview"), { room_id: roomId, period, ...options })
+  }
   return request.get('/api/rental/bills/preview', {
     params: withLedger({ room_id: roomId, period }),
   })
@@ -989,6 +1214,16 @@ export function createBill(roomId: number, period: string, readings?: {
   elec_peak_price?: number; elec_valley_price?: number
   /** 租金金额（元/期）：抄表开票时可改，未传则按房间默认租金与缴费周期预填 */
   rent?: number
+  coverage_start?: string
+  coverage_end?: string
+  calculation_mode?: CalculationMode
+  sanitation_fee?: number
+  management_fee?: number
+  deposit_fee?: number
+  extra_items?: BillExtraItemInput[]
+  /** 仅 manual 模式生效；未传按显式费用项求和 */
+  total_amount?: number
+  statement?: string
   /** 备注：抄表开票时可写（如"租金对应租期 2026-09~2027-08"） */
   remark?: string
 }) {
@@ -997,6 +1232,26 @@ export function createBill(roomId: number, period: string, readings?: {
 
 export function generateBills(period: string) {
   return request.post(withLedgerUrl('/api/rental/bills/generate'), { period })
+}
+
+/**
+ * 按房间批量开票（2026-12-10 粉丝需求：集中抄表后全选核对、一次开票）。
+ * 只对传入房间建账，已存在账单的房间跳过，返回逐间结果。
+ */
+export interface MeterPendingRoom {
+  room_id: number
+  room_no: string
+  lease_end_date: string
+  tenant_name: string
+}
+
+// 待抄房间（issue #16）：某账期还没录读数的在租房间，按租约到期日排序。
+export function getPendingMeterRooms(period: string) {
+  return request.get('/api/rental/meter-records/pending', { params: withLedger({ period }) })
+}
+
+export function generateBillsForRooms(period: string, roomIds: number[]) {
+  return request.post(withLedgerUrl('/api/rental/bills/generate-rooms'), { period, room_ids: roomIds })
 }
 
 export function updateBill(id: number, data: Partial<Bill>) {
@@ -1016,27 +1271,150 @@ export function deleteBill(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/bills/${id}`))
 }
 
+/** 自定义订单/合并欠账：来源账单保持原样，新账单承载复制欠账与已结算金额。 */
+export function createCustomOrder(data: CustomOrderInput) {
+  return request.post(withLedgerUrl('/api/rental/custom-orders'), data)
+}
+
+/** 房源来源清单：返回历史账单与是否可复制状态。 */
+export function getCustomOrderSources(roomId: number) {
+  return request.get('/api/rental/custom-orders/sources', { params: withLedger({ room_id: roomId }) })
+}
+
+/** 自定义订单专用编辑：只更新标题与备注。 */
+export function updateCustomOrder(id: number, data: CustomOrderUpdateInput) {
+  return request.put(withLedgerUrl(`/api/rental/custom-orders/${id}`), data)
+}
+
+/** 自定义订单专用删除：仅无收款记录时可删，来源单随即恢复活跃。 */
+export function deleteCustomOrder(id: number) {
+  return request.delete(withLedgerUrl(`/api/rental/custom-orders/${id}`))
+}
+
+/**
+ * 自定义订单/合并欠账专用收款（2026-12-10 修复）：普通 /bills/:id/pay 会拒绝自定义单
+ * （后端要求走合并欠账专用入口），此前前端没接这个接口，点「收款」必然报「登记失败」。
+ */
+export function payCustomOrder(
+  id: number,
+  amount: number,
+  note = '',
+  items?: { key: string; name: string; amount: number }[],
+) {
+  return request.post(withLedgerUrl(`/api/rental/custom-orders/${id}/pay`), { amount, note, items })
+}
+
+// ---------- 下月抄表 CSV 导入 ----------
+
+export interface MeterImportPreviewRow {
+  line: number
+  room_id: number
+  room_label: string
+  tenant_name: string
+  period: string
+  readings: { water_last: number; water_now: number; elec_last: number; elec_now: number; gas_last: number; gas_now: number }
+  amounts: { water: number; elec: number; gas: number }
+  total: number
+  payable: number
+  errors: string[]
+}
+
+export interface MeterImportPreview {
+  summary: { total: number; valid: number; invalid: number; estimated_total: number }
+  rows: MeterImportPreviewRow[]
+}
+
+export interface MeterImportCommitResult {
+  created: number
+  total: number
+  bill_ids: number[]
+}
+
+export function downloadMeterImportTemplate(period: string) {
+  const qs = new URLSearchParams({ period })
+  download(withLedgerUrl(`/api/rental/meter-import/template?${qs.toString()}`), exportFilename('rental_meter_import_template'), true)
+}
+
+export function previewMeterImport(file: File, period: string) {
+  const form = new FormData()
+  form.append('file', file)
+  const qs = new URLSearchParams({ period })
+  return request.post<{ code: number; message: string; data: MeterImportPreview }>(
+    withLedgerUrl(`/api/rental/meter-import/preview?${qs.toString()}`), form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+}
+
+export function commitMeterImport(file: File, period: string) {
+  const form = new FormData()
+  form.append('file', file)
+  const qs = new URLSearchParams({ period })
+  return request.post<{ code: number; message: string; data: MeterImportCommitResult }>(
+    withLedgerUrl(`/api/rental/meter-import/commit?${qs.toString()}`), form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+}
+
 // ---------- 导入导出 ----------
 
 export function downloadTemplate() {
-  download(withLedgerUrl('/api/rental/template'))
+  download(withLedgerUrl('/api/rental/template?format=xlsx'), exportFilename('rental_import_template', 'xlsx'))
 }
 
-export function exportBills(period?: string, periodFrom?: string, periodTo?: string) {
+export function exportBills(
+  period?: string,
+  periodFrom?: string,
+  periodTo?: string,
+  filters: {
+    bill_type?: PayCycle
+    status?: string
+    keyword?: string
+    community?: string
+    building?: string
+    unit?: string
+    floor?: string
+    room_id?: number
+    /** 勾选导出：只导这些账单（2026-12-10 用户要求所有列表支持勾选） */
+    ids?: string
+  } = {},
+) {
   // 账期筛选三选一：单月（period）优先；否则用区间 period_from / period_to
   // （两端闭区间，可只给一端）；都不给则导出全部月份。
   const qs = new URLSearchParams()
+  qs.set('format', 'xlsx')
   if (period) qs.set('period', period)
   else {
     if (periodFrom) qs.set('period_from', periodFrom)
     if (periodTo) qs.set('period_to', periodTo)
   }
+  if (filters.ids) qs.set('ids', filters.ids)
+  if (filters.bill_type) qs.set('bill_type', filters.bill_type)
+  if (filters.status) qs.set('status', filters.status)
+  if (filters.keyword) qs.set('keyword', filters.keyword)
+  if (filters.community) qs.set('community', filters.community)
+  if (filters.building) qs.set('building', filters.building)
+  if (filters.unit) qs.set('unit', filters.unit)
+  if (filters.floor) qs.set('floor', filters.floor)
+  if (filters.room_id) qs.set('room_id', String(filters.room_id))
   const q = qs.toString()
-  download(withLedgerUrl(`/api/rental/export${q ? `?${q}` : ''}`))
+  download(withLedgerUrl(`/api/rental/export${q ? `?${q}` : ''}`), exportFilename('rental_bills', 'xlsx'), true)
 }
 
-export function exportRooms() {
-  download(withLedgerUrl('/api/rental/rooms/export'))
+export function exportRooms(params: { keyword?: string; status?: string; house_type?: HouseType; tag?: string; ids?: string } & RoomLocationFilters = {}) {
+  const qs = new URLSearchParams()
+  // 勾选导出：只导列表里勾选的房源（2026-12-10 用户要求所有列表支持勾选）。
+  if (params.ids) qs.set('ids', params.ids)
+  if (params.keyword) qs.set('keyword', params.keyword)
+  if (params.status) qs.set('status', params.status)
+  if (params.house_type) qs.set('house_type', params.house_type)
+  if (params.tag) qs.set('tag', params.tag)
+  if (params.community) qs.set('community', params.community)
+  if (params.building) qs.set('building', params.building)
+  if (params.unit) qs.set('unit', params.unit)
+  if (params.floor) qs.set('floor', params.floor)
+  if (params.room_id) qs.set('room_id', String(params.room_id))
+  const q = qs.toString()
+  download(withLedgerUrl(`/api/rental/rooms/export${q ? `?${q}` : ''}`))
 }
 
 export function downloadRoomTemplate() {
@@ -1056,21 +1434,88 @@ export function downloadTenantTemplate() {
 }
 
 /**
- * 导出租户 CSV（派出所场景）：筛选参数与 getTenants 完全一致，
- * 「列表看到什么就导出什么」。后端列 = 租客模板 15 列 + 末尾只读列
- * （房号 / 在租状态 / 出生日期 / 性别），前 15 列可直接回导。
+ * 导出租户（派出所场景）：筛选参数与 getTenants 完全一致，
+ * 「列表看到什么就导出什么」。传 columns（列表当前勾选的显示列，按列表顺序）
+ * 时导出与列表一致的列（含楼栋/单元/楼层，format=xlsx 输出 Excel）；
+ * 不传 columns 时仍是租客模板 15 列 + 只读 4 列的回导兼容 CSV。
  */
 export function exportTenants(params: {
-  keyword?: string; active?: string; room_id?: number; community?: string; tag?: string
-} = {}) {
+  keyword?: string; active?: string; tag?: string
+  columns?: string[]; format?: 'csv' | 'xlsx'; ids?: string
+} & RoomLocationFilters = {}) {
   const q = new URLSearchParams()
+  if (params.ids) q.set('ids', params.ids)
   if (params.keyword) q.set('keyword', params.keyword)
   if (params.active) q.set('active', params.active)
   if (params.room_id) q.set('room_id', String(params.room_id))
   if (params.community) q.set('community', params.community)
+  if (params.building) q.set('building', params.building)
+  if (params.unit) q.set('unit', params.unit)
+  if (params.floor) q.set('floor', params.floor)
   if (params.tag) q.set('tag', params.tag)
+  if (params.columns?.length) q.set('columns', params.columns.join(','))
+  if (params.format) q.set('format', params.format)
   const qs = q.toString()
   download(withLedgerUrl(`/api/rental/tenants/export${qs ? `?${qs}` : ''}`))
+}
+
+// ---------- 租户级特殊费用与收据偏好 ----------
+
+export interface TenantFeeItem {
+  id: number
+  tenant_id: number
+  fee_key: string
+  name: string
+  amount: number
+  cycle: PayCycle
+  enabled: boolean
+  receipt_hidden: boolean
+  start_period?: string
+  end_period?: string
+  sort: number
+  ledger_id?: number
+  created_at?: string
+  updated_at?: string
+}
+
+export type TenantFeeItemInput = Omit<TenantFeeItem, 'id' | 'tenant_id' | 'ledger_id' | 'created_at' | 'updated_at'>
+
+export function getTenantFeeItems(tenantId: number) {
+  return request.get<{ code: number; message: string; data: { items: TenantFeeItem[] } }>(
+    withLedgerUrl(`/api/rental/tenants/${tenantId}/fee-items`),
+  )
+}
+
+export function createTenantFeeItem(tenantId: number, data: TenantFeeItemInput) {
+  return request.post<{ code: number; message: string; data: TenantFeeItem }>(
+    withLedgerUrl(`/api/rental/tenants/${tenantId}/fee-items`), data,
+  )
+}
+
+export function updateTenantFeeItem(tenantId: number, itemId: number, data: TenantFeeItemInput) {
+  return request.put<{ code: number; message: string; data: TenantFeeItem }>(
+    withLedgerUrl(`/api/rental/tenants/${tenantId}/fee-items/${itemId}`), data,
+  )
+}
+
+export function deleteTenantFeeItem(tenantId: number, itemId: number) {
+  return request.delete(withLedgerUrl(`/api/rental/tenants/${tenantId}/fee-items/${itemId}`))
+}
+
+export function getTenantReceiptSettings(tenantId: number) {
+  return request.get<{ code: number; message: string; data: { settings: ReceiptSettings | null; effective: ReceiptSettings } }>(
+    withLedgerUrl(`/api/rental/tenants/${tenantId}/receipt-settings`),
+  )
+}
+
+export function saveTenantReceiptSettings(tenantId: number, settings: ReceiptSettings) {
+  return request.put<{ code: number; message: string; data: { settings: ReceiptSettings } }>(
+    withLedgerUrl(`/api/rental/tenants/${tenantId}/receipt-settings`), settings,
+  )
+}
+
+export function clearTenantReceiptSettings(tenantId: number) {
+  return request.delete(withLedgerUrl(`/api/rental/tenants/${tenantId}/receipt-settings`))
 }
 
 // ---------- 租户资料粘贴识别（外网不通时的录入路径） ----------
@@ -1138,10 +1583,11 @@ export interface ReceiptBundle {
   bills: ReceiptEntry[]
 }
 
-export function getBillReceipts(from: string, to: string) {
+export function getBillReceipts(from = '', to = '', ids: number[] = []) {
   const params = new URLSearchParams()
   if (from) params.set('from', from)
   if (to) params.set('to', to)
+  if (ids.length) params.set('ids', ids.join(','))
   return request.get(withLedgerUrl(`/api/rental/bills/receipts?${params.toString()}`))
 }
 
@@ -1303,7 +1749,7 @@ export interface PaymentRecord {
   period: string
 }
 
-export function getPayments(params: { page?: number; pageSize?: number; period_from?: string; period_to?: string; keyword?: string; room_id?: number; community?: string }) {
+export function getPayments(params: { page?: number; pageSize?: number; period_from?: string; period_to?: string; keyword?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
   return request.get('/api/rental/payments', { params: withLedger(params) })
 }
 
@@ -1505,6 +1951,7 @@ export interface BillingDefaultsPayload {
   remind_days: number
   /** 表种启停（2026-10-30 粉丝反馈）：false 表示该台账不用这块表，
    *  前端据此隐藏抄表/账单/房源里的对应输入与列（缺省按启用，与后端默认一致） */
+  water_enabled?: boolean
   elec_enabled?: boolean
   gas_enabled?: boolean
   payment_rounding?: 'off' | 'down' | 'nearest' | 'up'

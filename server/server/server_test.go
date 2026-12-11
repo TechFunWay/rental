@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -181,6 +182,76 @@ func TestHealthAndVersion(t *testing.T) {
 		}
 		if decode(t, w)["code"].(float64) != 0 {
 			t.Fatalf("%s: non-zero code", path)
+		}
+		if path == "/api/health" {
+			data := decode(t, w)["data"].(map[string]interface{})
+			if data["database"] != "ok" || data["schema"] != "ready" {
+				t.Fatalf("health readiness = %#v", data)
+			}
+		}
+	}
+}
+
+func TestHealthRejectsClosedDatabase(t *testing.T) {
+	r, db, _ := setupTestRouter(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := doJSON(r, http.MethodGet, "/api/health", "", nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("closed db health = %d, body=%s", w.Code, w.Body.String())
+	}
+	data := decode(t, w)["data"].(map[string]interface{})
+	if data["database"] != "error" {
+		t.Fatalf("closed db health data = %#v", data)
+	}
+}
+
+func TestHealthRejectsIncompleteSchema(t *testing.T) {
+	r, db, _ := setupTestRouter(t)
+	if err := db.Exec("DROP TABLE bills").Error; err != nil {
+		t.Fatal(err)
+	}
+	w := doJSON(r, http.MethodGet, "/api/health", "", nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("incomplete schema health = %d, body=%s", w.Code, w.Body.String())
+	}
+	data := decode(t, w)["data"].(map[string]interface{})
+	if data["database"] != "ok" || data["schema"] != "not_ready" {
+		t.Fatalf("incomplete schema health data = %#v", data)
+	}
+}
+
+func TestHealthUsesLightweightSchemaProbe(t *testing.T) {
+	r, db, _ := setupTestRouter(t)
+	var statements []string
+	callbackName := "test:capture_health_sql"
+	capture := func(tx *gorm.DB) {
+		statements = append(statements, tx.Statement.SQL.String())
+	}
+	if err := db.Callback().Query().Before("gorm:query").Register(callbackName+"_query", capture); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Row().Before("gorm:row").Register(callbackName+"_row", capture); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Callback().Query().Remove(callbackName + "_query")
+	defer db.Callback().Row().Remove(callbackName + "_row")
+
+	w := doJSON(r, http.MethodGet, "/api/health", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("health status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if len(statements) == 0 {
+		t.Fatal("health probe did not execute a schema query")
+	}
+	for _, statement := range statements {
+		if strings.Contains(strings.ToUpper(statement), "COUNT(*)") {
+			t.Fatalf("health readiness executed a full-table count: %s", statement)
 		}
 	}
 }
@@ -446,15 +517,74 @@ func TestFnOSListensOnPortAndGatewaySocket(t *testing.T) {
 	if len(listeners) != 2 || listeners[0].Listener.Addr().Network() != "tcp" || !listeners[1].IsFnOSGateway || listeners[1].Listener.Addr().Network() != "unix" {
 		t.Fatalf("unexpected fnos listeners: %#v", listeners)
 	}
+	tcpAddr, ok := listeners[0].Listener.Addr().(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.IsUnspecified() {
+		t.Fatalf("fnos direct port must remain LAN-reachable, got %v", listeners[0].Listener.Addr())
+	}
 }
 
-func TestFnOSDirectPortRedirectsToGatewayPrefix(t *testing.T) {
-	r, _ := setupFnOSTestRouter(t)
-	handler := newDirectHandler(r, config.Config{FnOSApp: true, GatewayPrefix: "/app/techfunway-rental"})
+func TestFnOSDirectAndGatewayRouteIsolation(t *testing.T) {
+	_, db := setupFnOSTestRouter(t)
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>__FNOS_GATEWAY__</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{FnOSApp: true, GatewayPrefix: "/app/techfunway-rental", WebDir: webDir, CORSOrigin: "*"}
+	directCfg := cfg
+	directCfg.FnOSApp = false
+	directCfg.GatewayPrefix = ""
+	r := NewRouter(directCfg, db, "test-secret")
+	direct := newDirectHandler(r, directCfg)
+	gateway := newGatewayHandler(NewRouter(cfg, db, "test-secret"), cfg)
+
+	for _, tc := range []struct {
+		name     string
+		handler  http.Handler
+		path     string
+		want     int
+		contains string
+	}{
+		{name: "direct root", handler: direct, path: "/", want: http.StatusOK, contains: "<html>"},
+		{name: "direct admin", handler: direct, path: "/admin", want: http.StatusOK, contains: "<html>"},
+		{name: "direct prefixed admin blocked", handler: direct, path: "/app/techfunway-rental/admin", want: http.StatusNotFound},
+		{name: "direct api", handler: direct, path: "/api/health", want: http.StatusOK, contains: "\"schema\":\"ready\""},
+		{name: "direct prefixed api blocked", handler: direct, path: "/app/techfunway-rental/api/health", want: http.StatusNotFound},
+		{name: "direct unknown api no spa", handler: direct, path: "/api/not-a-route", want: http.StatusNotFound},
+		{name: "direct fnos entry absent", handler: direct, path: "/fnos-entry.html", want: http.StatusNotFound},
+		{name: "direct apply page", handler: direct, path: "/apply/token", want: http.StatusOK, contains: "__FNOS_GATEWAY__"},
+		{name: "direct prefixed apply page blocked", handler: direct, path: "/app/techfunway-rental/apply/token", want: http.StatusNotFound},
+		{name: "gateway root blocked", handler: gateway, path: "/api/health", want: http.StatusNotFound},
+		{name: "gateway api", handler: gateway, path: "/app/techfunway-rental/api/health", want: http.StatusOK, contains: "\"schema\":\"ready\""},
+		{name: "gateway admin spa", handler: gateway, path: "/app/techfunway-rental/admin", want: http.StatusOK, contains: "<html>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			tc.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if w.Code != tc.want || (tc.contains != "" && !strings.Contains(w.Body.String(), tc.contains)) {
+				t.Fatalf("status=%d body=%s, want status=%d containing %q", w.Code, w.Body.String(), tc.want, tc.contains)
+			}
+		})
+	}
+}
+
+func TestFnOSDirectHandlerStripsGatewayIdentityHeaders(t *testing.T) {
+	var seen bool
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = true
+		if r.Header.Get("X-Trim-Userid") != "" || r.Header.Get("X-Trim-Username") != "" || r.Header.Get("X-Trim-Isadmin") != "" {
+			t.Fatalf("direct request retained gateway identity headers: %#v", r.Header)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := newDirectHandler(next, config.Config{FnOSApp: true, GatewayPrefix: "/app/techfunway-rental"})
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set("X-Trim-Userid", "1000")
+	req.Header.Set("X-Trim-Username", "forged")
+	req.Header.Set("X-Trim-Isadmin", "true")
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/app/techfunway-rental/" {
-		t.Fatalf("direct fnos entry = status %d location %q", w.Code, w.Header().Get("Location"))
+	handler.ServeHTTP(w, req)
+	if !seen || w.Code != http.StatusNoContent {
+		t.Fatalf("direct handler did not reach API: seen=%v status=%d", seen, w.Code)
 	}
 }
 

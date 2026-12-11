@@ -8,11 +8,13 @@ package rental
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"smallgo/server/audit"
 	"smallgo/server/database"
 	"smallgo/server/logger"
 	"smallgo/server/response"
@@ -29,16 +31,28 @@ import (
 // 电表/燃气表留在界面上就是噪音：抄表要多填两格、账单多两列、房源表单多两行。
 // 关掉后该表种在**抄表记录、抄表开票、账单列表与编辑、房源表单与详情、收费单据**
 // 里都不再出现，且新生成的账单也不再收这一项（历史账单是快照，金额与单据不变）。
-// 水表不设开关：它是最基础的计量项，且水费本来就能切「包月」。
+// 2026-12-10 起水表也提供开关（远程水表需锂电池与维护，个人房东成本高），三表口径一致。
 const (
-	meterElecEnabledKey = "rental_elec_enabled"
-	meterGasEnabledKey  = "rental_gas_enabled"
+	// 水表开关（2026-12-10 粉丝需求）：远程水表要锂电池、要定期维护换电池，
+	// 个人/小群体房东成本高；而水箱对本楼消防有兜底作用，是否启用水表应由房东自己定。
+	// 与电/燃气一致：关掉后抄表/开票/账单/房源表单都不再出现水表，新账单也不再收水费，
+	// 历史账单按快照不变。默认开启，存量行为零变化。
+	meterWaterEnabledKey = "rental_water_enabled"
+	meterElecEnabledKey  = "rental_elec_enabled"
+	meterGasEnabledKey   = "rental_gas_enabled"
+
+	// 导出与批量删除都要限制单次规模，避免一条请求把内存和 SQLite 变量占满。
+	meterExportMaxRows     = 10000
+	meterExportMaxIDs      = 1000
+	meterBatchDeleteMaxIDs = 500
+	meterBatchDeleteMaxRaw = 5000
 )
 
 // registerMeterConfigs 注册表种开关（系统级默认全开，台账可各自覆盖）。
 // 默认 "true" 是刻意的：存量用户升级后行为与升级前一模一样，要用的人自己去关。
 func registerMeterConfigs() {
 	for _, def := range []struct{ key, label string }{
+		{meterWaterEnabledKey, "启用水表"},
 		{meterElecEnabledKey, "启用电表"},
 		{meterGasEnabledKey, "启用燃气表"},
 	} {
@@ -59,16 +73,18 @@ func meterEnabled(db *gorm.DB, key string, ledgerID uint) bool {
 
 // meterSwitches 某台账生效的表种开关（前端据此隐藏用不到的表）。
 type meterSwitches struct {
-	LedgerID    uint `json:"ledger_id"`
-	ElecEnabled bool `json:"elec_enabled"`
-	GasEnabled  bool `json:"gas_enabled"`
+	LedgerID     uint `json:"ledger_id"`
+	WaterEnabled bool `json:"water_enabled"`
+	ElecEnabled  bool `json:"elec_enabled"`
+	GasEnabled   bool `json:"gas_enabled"`
 }
 
 func meterSwitchesFor(db *gorm.DB, ledgerID uint) meterSwitches {
 	return meterSwitches{
-		LedgerID:    ledgerID,
-		ElecEnabled: meterEnabled(db, meterElecEnabledKey, ledgerID),
-		GasEnabled:  meterEnabled(db, meterGasEnabledKey, ledgerID),
+		LedgerID:     ledgerID,
+		WaterEnabled: meterEnabled(db, meterWaterEnabledKey, ledgerID),
+		ElecEnabled:  meterEnabled(db, meterElecEnabledKey, ledgerID),
+		GasEnabled:   meterEnabled(db, meterGasEnabledKey, ledgerID),
 	}
 }
 
@@ -125,9 +141,12 @@ type meterRow struct {
 	// 本期账单：该房该账期已开票时给出金额，列表页直接显示「账单 ￥x」，
 	// 并单列其中的自定义收费合计，避免新增的收费项目在抄表记录里看不出效果
 	//（2026-10-17 粉丝反馈）。未开票时三者都是零值。
-	BillID    uint    `gorm:"-" json:"bill_id"`
-	BillTotal float64 `gorm:"-" json:"bill_total"`
-	BillExtra float64 `gorm:"-" json:"bill_extra"`
+	BillID uint `gorm:"-" json:"bill_id"`
+	// LeaseEndDate 该房在租租户的租约到期日；抄表记录「到期优先」开启时列表据此
+	// 显示到期时间并排序（2026-12-11 业务配置）。
+	LeaseEndDate string  `gorm:"-" json:"lease_end_date"`
+	BillTotal    float64 `gorm:"-" json:"bill_total"`
+	BillExtra    float64 `gorm:"-" json:"bill_extra"`
 }
 
 func init() {
@@ -142,42 +161,29 @@ func setupMeterRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	edit := requireLedgerModule(db, ModuleMeters, PermEdit)
 	full := requireLedgerModule(db, ModuleMeters, PermFull)
 	api.GET("/rental/meter-records", view, handleMeterList(db))
+	api.GET("/rental/meter-records/export", view, handleMeterExport(db))
+	api.GET("/rental/meter-records/batch-context", view, handleMeterBatchContext(db))
+	// 待抄房间（issue #16「置顶未抄」）：某账期还没录入读数的在租房间，按租约到期日排序。
+	api.GET("/rental/meter-records/pending", view, handleMeterPending(db))
 	api.POST("/rental/meter-records", edit, handleMeterUpsert(db))
+	// 下月抄表 CSV：模板是账单读操作；预览/提交会建账，必须同时具备账单 full
+	// 与抄表 view，且由 handler 按每行房源所属台账再次复核。
+	api.GET("/rental/meter-import/template", requireModule(db, ModuleBills, PermView), handleMeterImportTemplate(db))
+	meterImportBillsFull := requireLedgerModule(db, ModuleBills, PermFull)
+	meterImportMetersEdit := requireLedgerModule(db, ModuleMeters, PermEdit)
+	api.POST("/rental/meter-import/preview", meterImportBillsFull, meterImportMetersEdit, handleMeterImportPreview(db))
+	api.POST("/rental/meter-import/commit", meterImportBillsFull, meterImportMetersEdit, handleMeterImportCommit(db))
+	api.POST("/rental/meter-records/batch-delete", full, handleMeterBatchDelete(db))
 	api.DELETE("/rental/meter-records/:id", full, handleMeterDelete(db))
 }
 
 func handleMeterList(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := utils.NormalizePage(utils.Atoi(c.Query("page"), 1), utils.Atoi(c.Query("pageSize"), 20))
-		period := strings.TrimSpace(c.Query("period"))
-		periodFrom := strings.TrimSpace(c.Query("period_from"))
-		periodTo := strings.TrimSpace(c.Query("period_to"))
-		roomID := utils.Atoi(c.Query("room_id"), 0)
-		community := strings.TrimSpace(c.Query("community"))
-
-		// v0.6.0：只列本次请求可见台账内的抄表记录。
-		query, empty := scopeLedger(db.Model(&MeterRecord{}), c)
+		query, empty := meterListQuery(db, c, nil)
 		if empty {
 			response.SuccessPage(c, []meterRow{}, 0, page, pageSize)
 			return
-		}
-		if period != "" {
-			query = query.Where("period = ?", period)
-		}
-		// 账期区间（YYYY-MM，闭区间）：from/to 都可只给一端。
-		if periodFrom != "" {
-			query = query.Where("period >= ?", periodFrom)
-		}
-		if periodTo != "" {
-			query = query.Where("period <= ?", periodTo)
-		}
-		if roomID > 0 {
-			query = query.Where("room_id = ?", roomID)
-		}
-		if community != "" {
-			// 按小区/村组筛抄表记录：房源限定在可见台账内，避免跨台账同名小区串数据
-			query = query.Where("room_id IN (SELECT id FROM rooms WHERE community = ? AND org_id IN ?)",
-				community, visibleLedgerIDs(c))
 		}
 
 		var total int64
@@ -186,7 +192,7 @@ func handleMeterList(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		rows := make([]meterRow, 0)
-		if err := query.Order("period DESC, room_id ASC, id ASC").
+		if err := query.Order(meterListOrder(c, db)).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).
 			Find(&rows).Error; err != nil {
 			response.ErrorInternal(c, "查询抄表记录失败")
@@ -195,6 +201,201 @@ func handleMeterList(db *gorm.DB) gin.HandlerFunc {
 
 		fillMeterRows(db, c, rows)
 		response.SuccessPage(c, rows, total, page, pageSize)
+	}
+}
+
+// meterListQuery 是抄表列表与导出的唯一筛选入口，避免「列表看到什么、导出却多/少」
+// 逐渐分叉。ids 非空时作为额外约束（勾选导出），空数组表示按当前筛选导出全部。
+func meterListQuery(db *gorm.DB, c *gin.Context, ids []uint) (*gorm.DB, bool) {
+	query, empty := scopeLedger(db.Model(&MeterRecord{}), c)
+	if empty {
+		return query, true
+	}
+	if len(ids) > 0 {
+		query = query.Where("id IN ?", ids)
+	}
+	if period := strings.TrimSpace(c.Query("period")); period != "" {
+		query = query.Where("period = ?", period)
+	}
+	// 账期区间（YYYY-MM，闭区间）：from/to 都可只给一端。
+	if periodFrom := strings.TrimSpace(c.Query("period_from")); periodFrom != "" {
+		query = query.Where("period >= ?", periodFrom)
+	}
+	if periodTo := strings.TrimSpace(c.Query("period_to")); periodTo != "" {
+		query = query.Where("period <= ?", periodTo)
+	}
+	if roomID := utils.Atoi(c.Query("room_id"), 0); roomID > 0 {
+		query = query.Where("room_id = ?", roomID)
+	}
+	query = applyRoomDimensionFilters(db, c, query, "room_id")
+	return query, false
+}
+
+// meterListOrder 只允许白名单字段参与排序；房号与账单金额用标量子查询，
+// 既不必 JOIN 主查询改变行数，也能保证排序在分页前发生。
+func meterListOrder(c *gin.Context, db *gorm.DB) string {
+	// 「到期优先」业务配置开启且用户未点列排序时：按租约到期日从近到远，未填的排最后。
+	if strings.TrimSpace(c.Query("sort")) == "" && meterDueFirstEnabled(db) {
+		tenantDue := "(SELECT NULLIF(t.lease_end_date, '') FROM tenants t WHERE t.room_id = meter_records.room_id AND t.org_id = meter_records.org_id AND t.active = 1 AND t.lease_end_date <> '' ORDER BY t.lease_end_date ASC LIMIT 1)"
+		return "CASE WHEN " + tenantDue + " IS NULL THEN 1 ELSE 0 END ASC, " + tenantDue + " ASC, meter_records.period DESC, meter_records.room_id ASC, meter_records.id ASC"
+	}
+	return buildListOrder(map[string]string{
+		"period":     "meter_records.period",
+		"read_at":    "meter_records.read_at",
+		"room_no":    "(SELECT r.room_no FROM rooms r WHERE r.id = meter_records.room_id AND r.org_id = meter_records.org_id)",
+		"water":      "meter_records.water",
+		"elec":       "meter_records.elec",
+		"gas":        "meter_records.gas",
+		"bill_total": "COALESCE((SELECT b.total_amount FROM bills b WHERE b.room_id = meter_records.room_id AND b.period = meter_records.period AND b.org_id = meter_records.org_id ORDER BY b.id DESC LIMIT 1), 0)",
+	}, "period DESC, room_id ASC, id ASC", "room_id ASC, id ASC", c.Query("sort"), c.Query("order"))
+}
+
+var meterExportColumns = [...]string{
+	"账期", "抄表时间", "房号",
+	"水表读数", "上期水表", "用水量（吨）",
+	"电表读数", "上期电表", "用电量（度）",
+	"燃气读数", "上期燃气", "用气量（方）",
+	"账单ID", "账单金额（元）", "其他收费（元）", "表盘照片数", "备注",
+}
+
+// handleMeterExport 导出当前筛选或勾选的抄表记录。权限与列表同档（view），
+// 数据范围同样按台账收窄；空结果也输出表头，方便核对导出口径。
+func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ids, ok := parseMeterIDsQuery(c, meterExportMaxIDs)
+		if !ok {
+			return
+		}
+		rows := [][]string{meterExportColumns[:]}
+		query, empty := meterListQuery(db, c, ids)
+		if empty {
+			writeCSV(c, utils.ExportFilename("rental_meter_records", "csv"), rows)
+			return
+		}
+		records := make([]meterRow, 0)
+		if err := query.Order(meterListOrder(c, db)).Limit(meterExportMaxRows).Find(&records).Error; err != nil {
+			response.ErrorInternal(c, "导出抄表记录失败")
+			return
+		}
+		fillMeterRows(db, c, records)
+		formatter := loadMeterDisplayFormatter(db)
+		for _, rec := range records {
+			rows = append(rows, []string{
+				rec.Period, rec.ReadAt, rec.RoomNo,
+				formatter.exportReading(meterKindWater, rec.Water), formatter.exportReading(meterKindWater, rec.PrevWater), formatter.exportReading(meterKindWater, rec.UsageWater),
+				formatter.exportReading(meterKindElectric, rec.Elec), formatter.exportReading(meterKindElectric, rec.PrevElec), formatter.exportReading(meterKindElectric, rec.UsageElec),
+				formatter.exportReading(meterKindGas, rec.Gas), formatter.exportReading(meterKindGas, rec.PrevGas), formatter.exportReading(meterKindGas, rec.UsageGas),
+				strconv.FormatUint(uint64(rec.BillID), 10), formatter.exportAmount(rec.BillTotal), formatter.exportAmount(rec.BillExtra),
+				strconv.FormatInt(rec.PhotoCount, 10), rec.Note,
+			})
+		}
+		writeCSV(c, utils.ExportFilename("rental_meter_records", "csv"), rows)
+	}
+}
+
+// parseMeterIDsQuery 接受重复参数与逗号分隔两种形式，并去重、限制上限。
+func parseMeterIDsQuery(c *gin.Context, maxIDs int) ([]uint, bool) {
+	values := c.QueryArray("ids")
+	if len(values) == 0 {
+		return nil, true
+	}
+	ids := make([]uint, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			id, err := strconv.Atoi(part)
+			if err != nil || id <= 0 {
+				response.ErrorBadRequest(c, "无效的抄表记录 ID")
+				return nil, false
+			}
+			ids = append(ids, uint(id))
+		}
+	}
+	ids = uniqueMeterIDs(ids)
+	if len(ids) > maxIDs {
+		response.ErrorBadRequest(c, "单次导出的抄表记录数量过多")
+		return nil, false
+	}
+	return ids, true
+}
+
+func uniqueMeterIDs(ids []uint) []uint {
+	seen := make(map[uint]struct{}, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// handleMeterBatchContext 集中抄表只取「本期记录 + 每房上期记录」，不再把台账
+// 全部历史拉到前端。上期用房间驱动的关联子查询：每房只走一次索引查找，
+// 避免先拉上万条历史再在内存里按房间扫描。
+func handleMeterBatchContext(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		period := strings.TrimSpace(c.Query("period"))
+		if !isValidPeriod(period) {
+			response.ErrorBadRequest(c, "账期格式应为 YYYY-MM")
+			return
+		}
+
+		current := make([]MeterRecord, 0)
+		previous := make([]MeterRecord, 0)
+		ledgerIDs := visibleLedgerIDs(c)
+		if len(ledgerIDs) == 0 {
+			response.Success(c, gin.H{"current": current, "previous": previous})
+			return
+		}
+
+		if err := db.Table("meter_records AS m").
+			Select("m.*").
+			Joins("JOIN rooms AS r ON r.id = m.room_id AND r.org_id = m.org_id").
+			Where("m.org_id IN ? AND m.period = ?", ledgerIDs, period).
+			Order("m.room_id ASC, m.id DESC").
+			Find(&current).Error; err != nil {
+			response.ErrorInternal(c, "查询集中抄表数据失败")
+			return
+		}
+		// 正常数据同房同月只有一条；历史脏数据重复时保留最新一条。
+		seen := make(map[uint]struct{}, len(current))
+		deduped := current[:0]
+		for _, rec := range current {
+			if _, ok := seen[rec.RoomID]; ok {
+				continue
+			}
+			seen[rec.RoomID] = struct{}{}
+			deduped = append(deduped, rec)
+		}
+		current = deduped
+
+		// 从当前可见房间出发，每房取一条紧邻本期之前的记录；无上期记录的房间
+		// 不出现在 previous 中，由前端回退到房源抄表底数。
+		previousID := db.Table("meter_records AS p").
+			Select("p.id").
+			Where("p.org_id = rooms.org_id AND p.room_id = rooms.id AND p.period < ?", period).
+			Order("p.period DESC, p.id DESC").
+			Limit(1)
+		if err := db.Table("rooms").
+			Select("m.*").
+			Joins("JOIN meter_records AS m ON m.id = (?)", previousID).
+			Where("rooms.org_id IN ?", ledgerIDs).
+			Order("rooms.id ASC").
+			Find(&previous).Error; err != nil {
+			response.ErrorInternal(c, "查询集中抄表上期读数失败")
+			return
+		}
+
+		response.Success(c, gin.H{"current": current, "previous": previous})
 	}
 }
 
@@ -209,8 +410,10 @@ func fillMeterRows(db *gorm.DB, c *gin.Context, rows []meterRow) {
 		return
 	}
 	roomIDs := make([]uint, 0, len(rows))
+	rowIDs := make([]uint, 0, len(rows))
 	for i := range rows {
 		roomIDs = append(roomIDs, rows[i].RoomID)
+		rowIDs = append(rowIDs, rows[i].ID)
 	}
 	roomNos := map[uint]string{}
 	initials := map[uint][3]float64{}
@@ -222,39 +425,63 @@ func fillMeterRows(db *gorm.DB, c *gin.Context, rows []meterRow) {
 		initials[r.ID] = [3]float64{r.InitialWater, r.InitialElec, r.InitialGas}
 	}
 
-	// 一次拉回涉及房间的全部台账记录，内存里按房间分组、按账期升序排序，
-	// 再倒序找每条记录的上一条——分页跨组也能算准。
-	type reading struct {
-		period string
-		rec    [3]float64
+	// 每条列表记录只关联自己的上一条：SQL 关联子查询走
+	// (org_id, room_id, period) 索引，结果最多 O(页大小)，不再拉全历史。
+	type previousLink struct {
+		RowID  uint
+		PrevID uint
 	}
-	byRoom := map[uint][]reading{}
-	all := make([]MeterRecord, 0)
-	mq, _ := scopeLedger(db.Select("id", "room_id", "period", "water", "elec", "gas"), c)
-	mq.Where("room_id IN ?", roomIDs).Find(&all)
-	for _, m := range all {
-		byRoom[m.RoomID] = append(byRoom[m.RoomID], reading{period: m.Period, rec: [3]float64{m.Water, m.Elec, m.Gas}})
+	links := make([]previousLink, 0, len(rows))
+	db.Table("meter_records AS m").
+		Select("m.id AS row_id, (SELECT p.id FROM meter_records AS p WHERE p.org_id = m.org_id AND p.room_id = m.room_id AND p.period < m.period ORDER BY p.period DESC, p.id DESC LIMIT 1) AS prev_id").
+		Where("m.id IN ?", rowIDs).
+		Scan(&links)
+	prevByRow := make(map[uint]uint, len(links))
+	prevIDSet := make(map[uint]struct{}, len(links))
+	for _, link := range links {
+		prevByRow[link.RowID] = link.PrevID
+		if link.PrevID > 0 {
+			prevIDSet[link.PrevID] = struct{}{}
+		}
 	}
-	for roomID, list := range byRoom {
-		sort.Slice(list, func(i, j int) bool {
-			if list[i].period != list[j].period {
-				return list[i].period < list[j].period
-			}
-			return list[i].rec[0] < list[j].rec[0]
-		})
-		byRoom[roomID] = list
+	previous := make([]MeterRecord, 0, len(prevIDSet))
+	if len(prevIDSet) > 0 {
+		prevIDs := make([]uint, 0, len(prevIDSet))
+		for id := range prevIDSet {
+			prevIDs = append(prevIDs, id)
+		}
+		pq, empty := scopeLedger(db.Where("id IN ?", prevIDs), c)
+		if !empty {
+			pq.Find(&previous)
+		}
+	}
+	previousByID := make(map[uint]MeterRecord, len(previous))
+	for _, rec := range previous {
+		previousByID[rec.ID] = rec
 	}
 
+	// 在租租户的租约到期日（每房取最近一个非空到期日），供「到期优先」显示与排序。
+	tenantDue := map[uint]string{}
+	{
+		var ts []Tenant
+		tq, empty := scopeLedger(db.Where("room_id IN ? AND active = ? AND lease_end_date <> ?", roomIDs, true, ""), c)
+		if !empty {
+			tq.Find(&ts)
+		}
+		for _, t := range ts {
+			if cur, ok := tenantDue[t.RoomID]; !ok || (t.LeaseEndDate != "" && t.LeaseEndDate < cur) {
+				tenantDue[t.RoomID] = t.LeaseEndDate
+			}
+		}
+	}
 	for i := range rows {
 		rows[i].RoomNo = roomNos[rows[i].RoomID]
+		rows[i].LeaseEndDate = tenantDue[rows[i].RoomID]
 		cur := [3]float64{rows[i].Water, rows[i].Elec, rows[i].Gas}
 		prev := initials[rows[i].RoomID] // 首条记录对抄表底数算用量
-		if list := byRoom[rows[i].RoomID]; len(list) > 0 {
-			for k := len(list) - 1; k >= 0; k-- {
-				if list[k].period < rows[i].Period {
-					prev = list[k].rec
-					break
-				}
+		if prevID := prevByRow[rows[i].ID]; prevID > 0 {
+			if rec, ok := previousByID[prevID]; ok {
+				prev = [3]float64{rec.Water, rec.Elec, rec.Gas}
 			}
 		}
 		rows[i].PrevWater, rows[i].PrevElec, rows[i].PrevGas = prev[0], prev[1], prev[2]
@@ -341,23 +568,28 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 			Period string `json:"period" binding:"required"`
 			// ReadAt 抄表时间（YYYY-MM-DD，选填）；ReadAtSet 让「显式清空」与
 			// 「没传」区分开——编辑时用户可能要把填错的日期删掉。
-			ReadAt *string `json:"read_at"`
-			Water  float64 `json:"water"`
-			Elec   float64 `json:"elec"`
-			Gas    float64 `json:"gas"`
-			Note   string  `json:"note"`
+			ReadAt *string  `json:"read_at"`
+			Water  *float64 `json:"water"`
+			Elec   *float64 `json:"elec"`
+			Gas    *float64 `json:"gas"`
+			Note   string   `json:"note"`
 			// 按账单金额计费（issue #8）：>0 时本期该表种直接按金额收，读数只作备注。
 			BillWaterAmount *float64 `json:"bill_water_amount"`
 			BillElecAmount  *float64 `json:"bill_elec_amount"`
 			BillGasAmount   *float64 `json:"bill_gas_amount"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
-			response.ErrorBadRequest(c, "请选择房间与账期")
+			response.ErrorBadRequest(c, "抄表记录格式不正确，请检查房间、账期与读数")
 			return
 		}
 		req.Period = strings.TrimSpace(req.Period)
 		if !isValidPeriod(req.Period) {
 			response.ErrorBadRequest(c, "账期格式应为 YYYY-MM")
+			return
+		}
+		if !validateMeterReading(c, "水表", req.Water) ||
+			!validateMeterReading(c, "电表", req.Elec) ||
+			!validateMeterReading(c, "燃气表", req.Gas) {
 			return
 		}
 		readAt, ok := normalizeReadAt(c, req.ReadAt)
@@ -378,7 +610,18 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 		q, _ := scopeLedger(db.Where("room_id = ? AND period = ?", room.ID, req.Period), c)
 		err := q.First(&rec).Error
 		if err == nil {
-			rec.Water, rec.Elec, rec.Gas, rec.Note = req.Water, req.Elec, req.Gas, strings.TrimSpace(req.Note)
+			// 读数是部分更新语义：没传的字段保留原值，不能被 JSON 的零值
+			// 语义静默覆盖成 0；显式传 0 仍是合法清零。
+			if req.Water != nil {
+				rec.Water = *req.Water
+			}
+			if req.Elec != nil {
+				rec.Elec = *req.Elec
+			}
+			if req.Gas != nil {
+				rec.Gas = *req.Gas
+			}
+			rec.Note = strings.TrimSpace(req.Note)
 			// 金额是部分更新语义：旧客户端只改备注/读数时不能把已填金额清成 0；
 			// 显式传 0 才表示清零。
 			if req.BillWaterAmount != nil {
@@ -399,13 +642,22 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 				response.ErrorInternal(c, "保存抄表记录失败")
 				return
 			}
+			audit.Log(db, c, "rental_meter_upsert", "meter_record", rec.ID,
+				fmt.Sprintf("房间 %d，账期 %s，更新抄表记录", rec.RoomID, rec.Period))
 			response.Success(c, rec)
+			return
+		}
+		// 老客户端首次录入时允许只传部分表种或只填官方账单金额（未传读数按
+		// 0 起底），但读数和金额都空白的请求不能创建一条空台账。
+		if req.Water == nil && req.Elec == nil && req.Gas == nil &&
+			req.BillWaterAmount == nil && req.BillElecAmount == nil && req.BillGasAmount == nil {
+			response.ErrorBadRequest(c, "请至少填写一项抄表读数或账单金额")
 			return
 		}
 		rec = MeterRecord{
 			UserID: currentUserID(c), LedgerID: room.LedgerID, RoomID: room.ID, Period: req.Period, // UserID 录入人戳
 			ReadAt: readAt,
-			Water:  req.Water, Elec: req.Elec, Gas: req.Gas, Note: strings.TrimSpace(req.Note),
+			Water:  float64PtrValue(req.Water), Elec: float64PtrValue(req.Elec), Gas: float64PtrValue(req.Gas), Note: strings.TrimSpace(req.Note),
 
 			BillWaterAmount: float64PtrValue(req.BillWaterAmount),
 			BillElecAmount:  float64PtrValue(req.BillElecAmount),
@@ -415,8 +667,24 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "保存抄表记录失败")
 			return
 		}
+		audit.Log(db, c, "rental_meter_upsert", "meter_record", rec.ID,
+			fmt.Sprintf("房间 %d，账期 %s，新增抄表记录", rec.RoomID, rec.Period))
 		response.Success(c, rec)
 	}
+}
+
+// validateMeterReading 校验显式传入的抄表读数：必须是大于等于 0 的有限数。
+// nil 表示没传，更新时保留原值、首次录入时按老客户端语义补 0。
+func validateMeterReading(c *gin.Context, label string, raw *float64) bool {
+	if raw != nil && !validMeterReading(*raw) {
+		response.ErrorBadRequest(c, label+"读数不能为空，且必须为大于等于 0 的有限数字")
+		return false
+	}
+	return true
+}
+
+func validMeterReading(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
 }
 
 // normalizeReadAt 校验并归一抄表时间：nil（没传）→ 空串 + 不写库；
@@ -469,6 +737,81 @@ func handleMeterDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		response.Success(c, gin.H{"deleted": true})
+	}
+}
+
+// handleMeterBatchDelete 批量删除抄表记录。与单条删除保持同一语义：只删
+// meter_record，不级联删除账单或表盘照片。不可见或所属台账没有 full 权限的
+// ID 会被跳过，返回值让前端提示「部分未删除」；真正执行的删除在一个事务内。
+func handleMeterBatchDelete(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			IDs []uint `json:"ids" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			response.ErrorBadRequest(c, "请选择要删除的抄表记录")
+			return
+		}
+		if len(req.IDs) > meterBatchDeleteMaxRaw {
+			response.ErrorBadRequest(c, "单次删除的抄表记录数量过多")
+			return
+		}
+		ids := uniqueMeterIDs(req.IDs)
+		if len(ids) == 0 {
+			response.ErrorBadRequest(c, "请选择要删除的抄表记录")
+			return
+		}
+		if len(ids) > meterBatchDeleteMaxIDs {
+			response.ErrorBadRequest(c, "单次最多删除 500 条抄表记录")
+			return
+		}
+
+		// 先按请求可见台账取候选，再逐条按对象所属台账复核 full 权限。
+		// 不能只依赖路由上的 requireLedgerModule：未显式带 ledger_id 时，它
+		// 校验的是个人台账，候选记录却可能来自多个共同台账。
+		records := make([]MeterRecord, 0, len(ids))
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&records).Error; err != nil {
+				response.ErrorInternal(c, "查询抄表记录失败")
+				return
+			}
+		}
+		userID := c.GetUint("userID")
+		activeIDs := activeLedgerIDsOrNil(db, userID)
+		allowedIDs := make([]uint, 0, len(records))
+		allowedLedgers := make([]uint, 0)
+		seenLedger := make(map[uint]struct{})
+		for _, rec := range records {
+			if !containsLedger(activeIDs, rec.LedgerID) ||
+				permRank[ledgerPerms(db, userID, rec.LedgerID)[ModuleMeters]] < permRank[PermFull] {
+				continue
+			}
+			allowedIDs = append(allowedIDs, rec.ID)
+			if _, ok := seenLedger[rec.LedgerID]; !ok {
+				seenLedger[rec.LedgerID] = struct{}{}
+				allowedLedgers = append(allowedLedgers, rec.LedgerID)
+			}
+		}
+
+		var deleted int64
+		if len(allowedIDs) > 0 {
+			err := db.Transaction(func(tx *gorm.DB) error {
+				result := tx.Where("id IN ? AND org_id IN ?", allowedIDs, allowedLedgers).Delete(&MeterRecord{})
+				if result.Error != nil {
+					return result.Error
+				}
+				deleted = result.RowsAffected
+				return nil
+			})
+			if err != nil {
+				response.ErrorInternal(c, "批量删除抄表记录失败")
+				return
+			}
+		}
+		audit.Log(db, c, "rental_meter_batch_delete", "meter_record", 0,
+			fmt.Sprintf("批量删除 %d 条抄表记录，请求 ID：%v", deleted, ids))
+		response.Success(c, gin.H{"deleted": deleted})
 	}
 }
 
@@ -552,5 +895,93 @@ func syncMeterRecordFromBill(db *gorm.DB, bill *Bill, syncAmounts bool) {
 	}
 	if err := db.Save(&rec).Error; err != nil {
 		logger.Error("同步抄表台账失败（账单 %d / 房间 %d / %s）: %v", bill.ID, bill.RoomID, bill.Period, err)
+	}
+}
+
+// meterPendingRow 某账期尚未录入读数的在租房间。
+type meterPendingRow struct {
+	RoomID       uint   `json:"room_id"`
+	RoomNo       string `json:"room_no"`
+	LeaseEndDate string `json:"lease_end_date"`
+	TenantName   string `json:"tenant_name"`
+}
+
+// handleMeterPending 返回指定账期还没录读数的在租房间，按租约到期日从近到远。
+// 只用于「到期优先」开启且筛选到单一账期时置顶展示，不改动抄表记录本身的列表与导出。
+func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		period := strings.TrimSpace(c.Query("period"))
+		if !isValidPeriod(period) {
+			response.ErrorBadRequest(c, "账期格式应为 YYYY-MM")
+			return
+		}
+		rq, empty := scopeLedger(db.Model(&Room{}), c)
+		if empty {
+			response.Success(c, []meterPendingRow{})
+			return
+		}
+		var rooms []Room
+		if err := rq.Find(&rooms).Error; err != nil {
+			response.ErrorInternal(c, "查询房源失败")
+			return
+		}
+		if len(rooms) == 0 {
+			response.Success(c, []meterPendingRow{})
+			return
+		}
+		roomIDs := make([]uint, 0, len(rooms))
+		roomByID := make(map[uint]Room, len(rooms))
+		for _, r := range rooms {
+			roomIDs = append(roomIDs, r.ID)
+			roomByID[r.ID] = r
+		}
+		// 有在租租户的房间才算「该抄」；空置房不催抄。
+		var tenants []Tenant
+		tq, _ := scopeLedger(db.Where("room_id IN ? AND active = ?", roomIDs, true), c)
+		if err := tq.Find(&tenants).Error; err != nil {
+			response.ErrorInternal(c, "查询租户失败")
+			return
+		}
+		activeRoom := make(map[uint]struct{}, len(tenants))
+		leaseByRoom := make(map[uint]string, len(tenants))
+		nameByRoom := make(map[uint]string, len(tenants))
+		for _, t := range tenants {
+			activeRoom[t.RoomID] = struct{}{}
+			if t.LeaseEndDate != "" {
+				if cur, ok := leaseByRoom[t.RoomID]; !ok || t.LeaseEndDate < cur {
+					leaseByRoom[t.RoomID] = t.LeaseEndDate
+				}
+			}
+			if nameByRoom[t.RoomID] == "" {
+				nameByRoom[t.RoomID] = t.Name
+			}
+		}
+		// 已录本期的房间。
+		var recorded []uint
+		recQ, _ := scopeLedger(db.Model(&MeterRecord{}).Where("period = ?", period), c)
+		recQ.Pluck("room_id", &recorded)
+		done := make(map[uint]struct{}, len(recorded))
+		for _, id := range recorded {
+			done[id] = struct{}{}
+		}
+		rows := make([]meterPendingRow, 0, len(activeRoom))
+		for id := range activeRoom {
+			if _, ok := done[id]; ok {
+				continue
+			}
+			r := roomByID[id]
+			rows = append(rows, meterPendingRow{RoomID: id, RoomNo: r.RoomNo, LeaseEndDate: leaseByRoom[id], TenantName: nameByRoom[id]})
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			a, b := rows[i].LeaseEndDate, rows[j].LeaseEndDate
+			if (a == "") != (b == "") {
+				return a != "" // 有到期日的排前面
+			}
+			if a != b {
+				return a < b
+			}
+			return rows[i].RoomNo < rows[j].RoomNo
+		})
+		response.Success(c, rows)
 	}
 }

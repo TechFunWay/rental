@@ -5,15 +5,19 @@
 // 回退到系统级全局默认（系统配置 → 计费默认，管理员维护、全员共享）。
 //
 // 账单仍然按房开（(room, period) 唯一），因此房间的生效设置取该房
-// 在租租户的设置：同一房间有多名在租租户（宿舍场景）时，逐项取"第一个
-// 显式设置"的租户（按登记先后，与账单租户名快照同序）。
+// 在租租户的设置。水费/周期等既有设置沿用“第一个显式设置”的兼容规则；
+// 租金、固定费与水电单价覆盖出现冲突时必须报错，不能静默取第一个人。
 package rental
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
+	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/sysconfig"
 
@@ -35,6 +39,194 @@ type billingConfig struct {
 	// AnchorDay 出账日锚点（1-28，1=按自然月整月）。
 	// 见 Tenant.BillingAnchorDay 与 bill_period.go 的说明。
 	AnchorDay int
+}
+
+// roomBillingDefaults 是台账级计费默认值的快照，供单房与批量房源视图共用。
+type roomBillingDefaults struct {
+	waterMode       string
+	waterPrice      float64
+	waterMonthlyFee float64
+	payCycle        string
+	payDay          int
+	remindDays      int
+}
+
+func (d roomBillingDefaults) waterAmount(mode string) float64 {
+	if normalizeWaterMode(mode) == waterModeMonthly {
+		return d.waterMonthlyFee
+	}
+	return d.waterPrice
+}
+
+// tenantBillingConflictError 表示同房多名在租租户对同一项计费覆盖给了不同值。
+// 账单只能有一套金额，不能按登记顺序静默取第一个人的设置。
+type tenantBillingConflictError struct {
+	message string
+}
+
+func (e *tenantBillingConflictError) Error() string { return e.message }
+
+func isTenantBillingConflict(err error) bool {
+	var target *tenantBillingConflictError
+	return errors.As(err, &target)
+}
+
+// roomBillingOverrideResolution 是房间账单实际采用的租户级覆盖结果。
+// TenantID 只在能唯一归因时填写：单人房始终是该租户；多人房仅当恰好一名
+// 租户提供了覆盖时填该租户，否则为 0，避免把合住账单误挂到某个人名下。
+type roomBillingOverrideResolution struct {
+	TenantID        uint
+	Rent            float64
+	SanitationFee   float64
+	ManagementFee   float64
+	ElecPrice       float64
+	GasPrice        float64
+	ElecPeakPrice   float64
+	ElecValleyPrice float64
+}
+
+type tenantOverrideCandidate struct {
+	tenantID uint
+	name     string
+	value    *float64
+}
+
+// resolveRoomBillingOverrides 应用「租户覆盖 > 房源默认/全局」的优先级。
+// 指针 nil 表示继承；指针指向 0 是有效覆盖。多人同住时，同一字段的显式值必须
+// 一致，否则返回可映射为 HTTP 400 的冲突错误，绝不静默取第一个。
+func resolveRoomBillingOverrides(db *gorm.DB, room *Room, tenants []Tenant) (roomBillingOverrideResolution, error) {
+	// 单价回退必须走台账覆盖 → 系统默认 → 代码默认。直接读系统默认会让
+	// 已在台账设置里改过的电价/气价在租户覆盖解析时失效。
+	elec := ledgerConfigFloat(db, "rental_elec_price", room.LedgerID, 1.2)
+	gas := ledgerConfigFloat(db, "rental_gas_price", room.LedgerID, 3.5)
+	if room.ElecPrice > 0 {
+		elec = room.ElecPrice
+	}
+	if room.GasPrice > 0 {
+		gas = room.GasPrice
+	}
+	peak, valley := resolveElecTOUPrices(db, room)
+	out := roomBillingOverrideResolution{
+		Rent:            room.DefaultRent,
+		SanitationFee:   room.DefaultSanitationFee,
+		ManagementFee:   room.DefaultManagementFee,
+		ElecPrice:       elec,
+		GasPrice:        gas,
+		ElecPeakPrice:   peak,
+		ElecValleyPrice: valley,
+	}
+
+	fields := []struct {
+		label      string
+		fallback   float64
+		target     *float64
+		candidates []tenantOverrideCandidate
+	}{
+		{label: "租金", fallback: out.Rent, target: &out.Rent},
+		{label: "卫生费", fallback: out.SanitationFee, target: &out.SanitationFee},
+		{label: "管理费", fallback: out.ManagementFee, target: &out.ManagementFee},
+		{label: "电价", fallback: out.ElecPrice, target: &out.ElecPrice},
+		{label: "燃气单价", fallback: out.GasPrice, target: &out.GasPrice},
+		{label: "峰时电价", fallback: out.ElecPeakPrice, target: &out.ElecPeakPrice},
+		{label: "谷时电价", fallback: out.ElecValleyPrice, target: &out.ElecValleyPrice},
+	}
+	for i := range fields {
+		for _, tenant := range tenants {
+			var value *float64
+			switch i {
+			case 0:
+				value = tenant.RentOverride
+			case 1:
+				value = tenant.SanitationFeeOverride
+			case 2:
+				value = tenant.ManagementFeeOverride
+			case 3:
+				value = tenant.ElecPriceOverride
+			case 4:
+				value = tenant.GasPriceOverride
+			case 5:
+				value = tenant.ElecPeakPriceOverride
+			case 6:
+				value = tenant.ElecValleyPriceOverride
+			}
+			if value != nil {
+				fields[i].candidates = append(fields[i].candidates, tenantOverrideCandidate{
+					tenantID: tenant.ID, name: tenant.Name, value: value,
+				})
+			}
+		}
+	}
+
+	contributingTenants := make(map[uint]struct{})
+	for i := range fields {
+		field := &fields[i]
+		if len(field.candidates) == 0 {
+			*field.target = field.fallback
+			continue
+		}
+		chosen := *field.candidates[0].value
+		for _, candidate := range field.candidates[1:] {
+			if round2(chosen) != round2(*candidate.value) {
+				details := make([]string, 0, len(field.candidates))
+				for _, item := range field.candidates {
+					name := strings.TrimSpace(item.name)
+					if name == "" {
+						name = fmt.Sprintf("租户#%d", item.tenantID)
+					}
+					details = append(details, fmt.Sprintf("%s：%g", name, *item.value))
+				}
+				return roomBillingOverrideResolution{}, &tenantBillingConflictError{
+					message: fmt.Sprintf("同房在租租户的%s覆盖冲突（%s），请先统一", field.label, strings.Join(details, "，")),
+				}
+			}
+		}
+		*field.target = chosen
+		for _, candidate := range field.candidates {
+			contributingTenants[candidate.tenantID] = struct{}{}
+		}
+	}
+
+	if len(tenants) == 1 {
+		out.TenantID = tenants[0].ID
+	} else if len(contributingTenants) == 1 {
+		for id := range contributingTenants {
+			out.TenantID = id
+		}
+	}
+	return out, nil
+}
+
+// validateTenantBillingOverrideConflicts 校验“保存该租户后”的房间覆盖是否冲突。
+// 用于租户登记/编辑/续租，提前给出 400，而不是等下次开账才发现无法成单。
+func validateTenantBillingOverrideConflicts(db *gorm.DB, room *Room, candidate Tenant) error {
+	// 已退租租户只是历史档案，不参与当前房间的计费覆盖冲突。否则编辑一条
+	// 旧档案时会被当前在租租户的租金/单价覆盖错误拦住。
+	if !candidate.Active {
+		return nil
+	}
+	tenants := activeRoomTenants(db, room.ID, roomLedgerRef(room))
+	out := make([]Tenant, 0, len(tenants)+1)
+	for _, tenant := range tenants {
+		if candidate.ID != 0 && tenant.ID == candidate.ID {
+			// 同一条租户的旧快照不能作为“其他在租租户”参与比较。
+			continue
+		}
+		out = append(out, tenant)
+	}
+	out = append(out, candidate)
+	if len(out) < 2 {
+		return nil
+	}
+	_, err := resolveRoomBillingOverrides(db, room, out)
+	return err
+}
+
+// effectiveTenantRent 返回租户当前生效的月租金：显式覆盖（含 0）优先，否则继承房源。
+func effectiveTenantRent(tenant *Tenant, room *Room) float64 {
+	if tenant != nil && tenant.RentOverride != nil {
+		return *tenant.RentOverride
+	}
+	return room.DefaultRent
 }
 
 // ---------------------------------------------------------------------------
@@ -156,15 +348,15 @@ func ledgerScopeColumnExists(db *gorm.DB, table string) bool {
 
 // ledgerColumnReady 缓存各表的 org_id 列探测结果：列不会在进程运行中消失，
 // 探测一次即可，避免每条 SQL 都查一次表结构。
-var ledgerColumnCache = map[string]bool{}
+var ledgerColumnCache sync.Map
 
 func ledgerColumnReady(db *gorm.DB, table string) bool {
-	if ready, ok := ledgerColumnCache[table]; ok {
-		return ready
+	if cached, ok := ledgerColumnCache.Load(table); ok {
+		return cached.(bool)
 	}
 	ready := ledgerScopeColumnExists(db, table)
-	ledgerColumnCache[table] = ready
-	return ready
+	cached, _ := ledgerColumnCache.LoadOrStore(table, ready)
+	return cached.(bool)
 }
 
 // roomLedgerRef 房间的所属台账引用：计费设置解析用它限定「只看同台账的租户」。
@@ -221,7 +413,13 @@ func normalizeTags(tags []string) []string {
 // 的在租租户（与 effectiveRoomBilling 的"第一个显式设置"同规则），key 排序
 // 返回。没有租户设置过排除（或房间空置）时返回 nil = 全部项目参与。
 func effectiveRoomExcludedFees(db *gorm.DB, room *Room) []string {
-	for _, t := range activeRoomTenants(db, room.ID, roomLedgerRef(room)) {
+	return effectiveRoomExcludedFeesForTenants(activeRoomTenants(db, room.ID, roomLedgerRef(room)))
+}
+
+// effectiveRoomExcludedFeesForTenants 用指定租户集合解析排除项。标准建账链
+// 传入的是与目标账单区间重叠的租户，不能误用当前在租租户的快照。
+func effectiveRoomExcludedFeesForTenants(tenants []Tenant) []string {
+	for _, t := range tenants {
 		if len(t.ExcludedFees) > 0 {
 			keys := normalizeExcludedFeeKeys(t.ExcludedFees)
 			sort.Strings(keys)
@@ -245,6 +443,48 @@ func activeRoomTenants(db *gorm.DB, roomID uint, ledgerID *uint) []Tenant {
 	}
 	q.Order("id ASC").Limit(20).Find(&tenants)
 	return tenants
+}
+
+// billPeriodTenants 返回与目标账单覆盖区间（老单无区间时按账期整月）重叠的
+// 租户。历史账单不能套用当前在租租户，因此这里不按 active 过滤：已退租租户
+// 只要租期覆盖该区间就仍是这张单的实际居住人。
+//
+// 返回值约定：成功但无匹配返回非 nil 空切片；数据库查询失败返回 nil，供
+// 调用方 fail-open 防护（财务建账不能把查询失败当成“该期没有租户”）。
+func billPeriodTenants(db *gorm.DB, room *Room, bill *Bill) []Tenant {
+	if db == nil || room == nil || bill == nil {
+		return nil
+	}
+	start, end := coverageStartOf(*bill), coverageEndOf(*bill)
+	if _, ok := parseCoverageDate(start, false); !ok {
+		start = coverageStartFromPeriod(bill.Period)
+	}
+	if _, ok := parseCoverageDate(end, true); !ok {
+		end = coverageEndFromPeriod(bill.Period)
+	}
+	if _, ok := parseCoverageDate(start, false); !ok {
+		return []Tenant{}
+	}
+	if _, ok := parseCoverageDate(end, true); !ok {
+		return []Tenant{}
+	}
+
+	tenants := make([]Tenant, 0)
+	q := db.Where("room_id = ?", room.ID)
+	if ledgerColumnReady(db, "tenants") {
+		q = q.Where("org_id = ?", room.LedgerID)
+	}
+	if err := q.Order("id ASC").Find(&tenants).Error; err != nil {
+		logger.Error("rental: 查询账期租户失败 room=%d ledger=%d period=%s: %v", room.ID, room.LedgerID, bill.Period, err)
+		return nil
+	}
+	out := make([]Tenant, 0, len(tenants))
+	for i := range tenants {
+		if tenantOverlaps(&tenants[i], start, end) {
+			out = append(out, tenants[i])
+		}
+	}
+	return out
 }
 
 // firstActiveTenant 该房第一个在租租户（按 id 升序，与 activeRoomTenants 同口径）。
@@ -302,10 +542,17 @@ func globalWaterAmount(db *gorm.DB, mode string, ledgerID uint) float64 {
 // 在租租户" → 全局默认。没有在租租户的房间（空置/已退租）直接用全局默认。
 // 全局默认读系统级共享设置（user_id=0，管理员维护）。
 func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
-	// 只在「本房所属台账」的租户里找生效设置：跨台账的同名房/孤儿租户
-	// 不能影响另一个台账的计费口径。
 	tenants := activeRoomTenants(db, room.ID, roomLedgerRef(room))
+	return effectiveRoomBillingForTenants(db, room, tenants)
+}
 
+// effectiveRoomBillingForTenants 用调用方给定的租户集合解析房间生效设置。
+// 标准建账传目标账期租户，列表/房间展示仍可传当前在租租户，口径互不混淆。
+func effectiveRoomBillingForTenants(db *gorm.DB, room *Room, tenants []Tenant) billingConfig {
+	return effectiveRoomBillingForTenantsWithDefaults(room, tenants, loadRoomBillingDefaults(db, room.LedgerID))
+}
+
+func effectiveRoomBillingForTenantsWithDefaults(room *Room, tenants []Tenant, defaults roomBillingDefaults) billingConfig {
 	// 水费计费方式：租户显式设置 → 全局默认（空值与未知值一律按吨）。
 	mode := ""
 	for _, t := range tenants {
@@ -315,7 +562,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		}
 	}
 	if mode == "" {
-		mode = normalizeWaterMode(ledgerConfigString(db, "rental_water_mode", room.LedgerID, waterModeMeter))
+		mode = defaults.waterMode
 	}
 
 	// 水费金额随最终方式取：该方式下第一个有显式金额的租户 → 全局默认金额。
@@ -327,7 +574,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		}
 	}
 	if amount <= 0 {
-		amount = globalWaterAmount(db, mode, room.LedgerID)
+		amount = defaults.waterAmount(mode)
 	}
 
 	// 缴费周期：租户显式设置 → 全局默认。
@@ -339,7 +586,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		}
 	}
 	if cycle == "" {
-		cycle = normalizePayCycle(ledgerConfigString(db, "rental_pay_cycle", room.LedgerID, payCycleMonthly))
+		cycle = defaults.payCycle
 	}
 
 	// 缴费日：租户 0-28 的取值都算显式设置（0=不提醒）；-1 才回退全局。
@@ -351,7 +598,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		}
 	}
 	if payDay < 0 {
-		payDay = clampPayDay(ledgerConfigInt(db, "rental_pay_day", room.LedgerID, 0))
+		payDay = defaults.payDay
 	}
 
 	// 提前提醒天数：租户 0-30 的取值都算显式设置；-1 回退全局。
@@ -363,7 +610,7 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 		}
 	}
 	if remind < 0 {
-		remind = clampRemindDays(ledgerConfigInt(db, "rental_remind_days", room.LedgerID, defaultRemindDays))
+		remind = defaults.remindDays
 	}
 
 	// 出账日锚点：取第一个设置了非默认锚点的在租租户；都没有则为 1（整月）。
@@ -386,6 +633,17 @@ func effectiveRoomBilling(db *gorm.DB, room *Room) billingConfig {
 	}
 }
 
+func loadRoomBillingDefaults(db *gorm.DB, ledgerID uint) roomBillingDefaults {
+	return roomBillingDefaults{
+		waterMode:       normalizeWaterMode(ledgerConfigString(db, "rental_water_mode", ledgerID, waterModeMeter)),
+		waterPrice:      ledgerConfigFloat(db, "rental_water_price", ledgerID, 5.0),
+		waterMonthlyFee: ledgerConfigFloat(db, "rental_water_monthly_fee", ledgerID, 0),
+		payCycle:        normalizePayCycle(ledgerConfigString(db, "rental_pay_cycle", ledgerID, payCycleMonthly)),
+		payDay:          clampPayDay(ledgerConfigInt(db, "rental_pay_day", ledgerID, 0)),
+		remindDays:      clampRemindDays(ledgerConfigInt(db, "rental_remind_days", ledgerID, defaultRemindDays)),
+	}
+}
+
 // roomCycleBilling 房间是否按缴费周期整单出账：**任一在租租户开启即为开**。
 //
 // 为什么是「任一」而不是「第一个显式设置」：同一间房只有一张账单，两种出账
@@ -404,12 +662,26 @@ func roomCycleBilling(tenants []Tenant) bool {
 // waterAmountForMode 指定计费方式下的水费金额：租户显式设置 → 全局默认。
 // 账单里临时切换计费方式时用它取该方式的默认金额，避免沿用另一方式的金额。
 func waterAmountForMode(db *gorm.DB, room *Room, mode string) float64 {
-	for _, t := range activeRoomTenants(db, room.ID, roomLedgerRef(room)) {
+	return waterAmountForModeForTenants(db, room, mode, activeRoomTenants(db, room.ID, roomLedgerRef(room)))
+}
+
+// waterAmountForModeForBill 在账单临时切换水费方式时，只用该账单区间重叠的
+// 租户设置；历史账单不能继承当前在租租户的水费金额。
+func waterAmountForModeForBill(db *gorm.DB, room *Room, bill *Bill, mode string) float64 {
+	return waterAmountForModeForTenants(db, room, mode, billPeriodTenants(db, room, bill))
+}
+
+func waterAmountForModeForTenants(db *gorm.DB, room *Room, mode string, tenants []Tenant) float64 {
+	return waterAmountForModeForTenantsWithDefaults(room, mode, tenants, loadRoomBillingDefaults(db, room.LedgerID))
+}
+
+func waterAmountForModeForTenantsWithDefaults(room *Room, mode string, tenants []Tenant, defaults roomBillingDefaults) float64 {
+	for _, t := range tenants {
 		if v := tenantWaterAmount(t, mode); v > 0 {
 			return v
 		}
 	}
-	return globalWaterAmount(db, mode, room.LedgerID)
+	return defaults.waterAmount(mode)
 }
 
 // handleBillingDefaults 给前端的**当前台账**计费默认值：
@@ -442,8 +714,9 @@ func handleBillingDefaults(db *gorm.DB) gin.HandlerFunc {
 			"payment_rounding":  d.PaymentRounding,
 			// 表种启停（2026-10-30 粉丝反馈）：抄表开票、房源表单、账单列表
 			// 都要据此隐藏用不到的表，跟着计费默认一起下发最省一次请求。
-			"elec_enabled": sw.ElecEnabled,
-			"gas_enabled":  sw.GasEnabled,
+			"water_enabled": sw.WaterEnabled,
+			"elec_enabled":  sw.ElecEnabled,
+			"gas_enabled":   sw.GasEnabled,
 		})
 	}
 }

@@ -72,6 +72,8 @@ var (
 	// 手机号仅作联系与认人用途，不做唯一校验（同一家人共用一个号是常见场景）。
 	ErrPhoneRequired = errors.New("请填写手机号")
 	ErrPhoneInvalid  = errors.New("手机号格式不正确")
+	// ErrDisplayNameTooLong 显示名按 Unicode 字符计数，最多 40 个字符。
+	ErrDisplayNameTooLong = errors.New("显示名不能超过40个字符")
 )
 
 // FnOSIdentity is the trusted identity context added by the fnOS unified
@@ -91,6 +93,24 @@ func validatePassword(password string) error {
 		return ErrPasswordTooLong
 	}
 	return nil
+}
+
+const maxDisplayNameLength = 40
+
+func normalizeDisplayName(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if utf8.RuneCountInString(value) > maxDisplayNameLength {
+		return "", ErrDisplayNameTooLong
+	}
+	return value, nil
+}
+
+// effectiveDisplayName 让旧账号与主动清空昵称的账号继续显示用户名。
+func effectiveDisplayName(user database.User) string {
+	if name := strings.TrimSpace(user.DisplayName); name != "" {
+		return name
+	}
+	return user.Username
 }
 
 func sha256Hex(value string) string {
@@ -319,9 +339,11 @@ func RegisterWithRole(db *gorm.DB, username string, password string, phone strin
 		result = map[string]interface{}{
 			"token": token,
 			"user": map[string]interface{}{
-				"id":       user.ID,
-				"username": user.Username,
-				"role":     user.Role,
+				"id":           user.ID,
+				"username":     user.Username,
+				"display_name": effectiveDisplayName(user),
+				"role":         user.Role,
+				"is_super":     user.IsSuper,
 				// v0.6.0：新注册账号可能是「待审核」（status=2），前端需据此
 				// 直接显示「等待审核」页，而不是进去一堆 403。
 				"status": user.Status,
@@ -381,9 +403,11 @@ func Login(db *gorm.DB, username string, password string, passwordMd5 string, jw
 	return map[string]interface{}{
 		"token": token,
 		"user": map[string]interface{}{
-			"id":       user.ID,
-			"username": user.Username,
-			"role":     user.Role,
+			"id":           user.ID,
+			"username":     user.Username,
+			"display_name": effectiveDisplayName(user),
+			"role":         user.Role,
+			"is_super":     user.IsSuper,
 			// v0.6.0：前端据 status 渲染「等待审核」页（2=待审核）。
 			"status": user.Status,
 		},
@@ -515,7 +539,7 @@ func BindFnOSAccount(db *gorm.DB, identity FnOSIdentity, username, password, mod
 					status = 2
 				}
 			}
-			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: status, APIKey: auth.GenerateAPIKey(), AuthVersion: 1}
+			user = database.User{Username: username, Password: hashedPassword, Role: role, Status: status, IsSuper: userCount == 0 && role == RoleAdmin, APIKey: auth.GenerateAPIKey(), AuthVersion: 1}
 			if err := tx.Create(&user).Error; err != nil {
 				return err
 			}
@@ -595,7 +619,13 @@ func loginResult(db *gorm.DB, user database.User, jwtSecret string) (map[string]
 	}
 	return map[string]interface{}{
 		"token": token,
-		"user":  map[string]interface{}{"id": user.ID, "username": user.Username, "role": user.Role},
+		"user": map[string]interface{}{
+			"id":           user.ID,
+			"username":     user.Username,
+			"display_name": effectiveDisplayName(user),
+			"role":         user.Role,
+			"is_super":     user.IsSuper,
+		},
 	}, nil
 }
 
@@ -628,11 +658,12 @@ func ChangePassword(db *gorm.DB, userID uint, oldPassword string, oldPasswordMd5
 // omitted — bearer tokens must not be enumerable via the list endpoint.
 // Owners read their own key via GET /api/auth/me.
 type UserResponse struct {
-	ID        uint   `json:"id"`
-	Username  string `json:"username"`
-	Role      string `json:"role"`
-	Status    int    `json:"status"`
-	CreatedAt string `json:"created_at"`
+	ID          uint   `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+	Status      int    `json:"status"`
+	CreatedAt   string `json:"created_at"`
 	// Phone 是注册时填的手机号（只作联系/认人用途）。2026-10-11 用户反馈：
 	// 手机号默认必填，却在任何界面都看不到，等于白收——现在随用户列表下发，
 	// 管理后台的用户列表与「等待审核」列表都能看到。
@@ -648,7 +679,8 @@ func GetAllUsers(db *gorm.DB, page int, pageSize int, search string) ([]UserResp
 
 	query := db.Model(&database.User{})
 	if search != "" {
-		query = query.Where("username LIKE ?", "%"+search+"%")
+		like := "%" + search + "%"
+		query = query.Where("username LIKE ? OR display_name LIKE ?", like, like)
 	}
 
 	var total int64
@@ -664,25 +696,34 @@ func GetAllUsers(db *gorm.DB, page int, pageSize int, search string) ([]UserResp
 	userResponses := make([]UserResponse, 0, len(users))
 	for _, u := range users {
 		userResponses = append(userResponses, UserResponse{
-			ID:         u.ID,
-			Username:   u.Username,
-			Role:       u.Role,
-			Status:     u.Status,
-			CreatedAt:  u.CreatedAt.Format("2006-01-02 15:04:05"),
-			Phone:      u.Phone,
-			IsSuper:    u.IsSuper,
-			AdminPerms: u.AdminPerms,
+			ID:          u.ID,
+			Username:    u.Username,
+			DisplayName: effectiveDisplayName(u),
+			Role:        u.Role,
+			Status:      u.Status,
+			CreatedAt:   u.CreatedAt.Format("2006-01-02 15:04:05"),
+			Phone:       u.Phone,
+			IsSuper:     u.IsSuper,
+			AdminPerms:  u.AdminPerms,
 		})
 	}
 
 	return userResponses, total, nil
 }
 
-// UpdateUser updates only the fields an admin is allowed to change (role and
-// status). Sensitive columns (password, api_key, username) are intentionally
-// not updatable here to avoid mass-assignment; use the dedicated endpoints.
-func UpdateUser(db *gorm.DB, userID uint, role *string, status *int) error {
+// UpdateUser updates only the fields an admin is allowed to change (display
+// name, role and status). Sensitive columns (password, api_key, username) are
+// intentionally not updatable here to avoid mass-assignment; use the dedicated
+// endpoints. displayName 使用可选参数保留旧调用方的源码兼容性。
+func UpdateUser(db *gorm.DB, userID uint, role *string, status *int, displayName ...*string) error {
 	updates := map[string]interface{}{}
+	if len(displayName) > 0 && displayName[0] != nil {
+		normalized, err := normalizeDisplayName(*displayName[0])
+		if err != nil {
+			return err
+		}
+		updates["display_name"] = normalized
+	}
 	if role != nil {
 		if *role != RoleAdmin && *role != RoleUser && *role != RoleTenant {
 			return fmt.Errorf("无效的角色")
@@ -696,7 +737,7 @@ func UpdateUser(db *gorm.DB, userID uint, role *string, status *int) error {
 		updates["status"] = *status
 	}
 	if len(updates) == 0 {
-		return fmt.Errorf("请提供要更新的角色或状态")
+		return fmt.Errorf("请提供要更新的显示名、角色或状态")
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		var target database.User
@@ -885,9 +926,11 @@ func CheckAuth(db *gorm.DB, userID uint, requireLogin string) map[string]interfa
 		if err := db.First(&user, userID).Error; err == nil && user.Status != 0 {
 			result["authenticated"] = true
 			result["user"] = map[string]interface{}{
-				"id":       user.ID,
-				"username": user.Username,
-				"role":     user.Role,
+				"id":           user.ID,
+				"username":     user.Username,
+				"display_name": effectiveDisplayName(user),
+				"role":         user.Role,
+				"is_super":     user.IsSuper,
 				// 前端据 status 判定是否跳「等待审核」页。
 				"status": user.Status,
 			}
@@ -909,11 +952,54 @@ func GetCurrentUser(db *gorm.DB, userID uint) (map[string]interface{}, error) {
 	return map[string]interface{}{
 		"id":                     user.ID,
 		"username":               user.Username,
+		"display_name":           effectiveDisplayName(user),
 		"role":                   user.Role,
+		"is_super":               user.IsSuper,
 		"api_key":                user.APIKey,
 		"phone":                  user.Phone, // 个人资料页展示自己的手机号（只读）
 		"has_security_questions": hasQuestions,
 	}, nil
+}
+
+// ProfileResponse 是本人资料接口的最小载荷，不暴露 API Key 等敏感字段。
+type ProfileResponse struct {
+	ID          uint   `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+func newProfileResponse(user database.User) ProfileResponse {
+	return ProfileResponse{ID: user.ID, Username: user.Username, DisplayName: effectiveDisplayName(user)}
+}
+
+func GetProfile(db *gorm.DB, userID uint) (ProfileResponse, error) {
+	var user database.User
+	if err := db.First(&user, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ProfileResponse{}, ErrUserNotFound
+		}
+		return ProfileResponse{}, err
+	}
+	return newProfileResponse(user), nil
+}
+
+func UpdateProfile(db *gorm.DB, userID uint, displayName string) (ProfileResponse, error) {
+	normalized, err := normalizeDisplayName(displayName)
+	if err != nil {
+		return ProfileResponse{}, err
+	}
+	var user database.User
+	if err := db.First(&user, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ProfileResponse{}, ErrUserNotFound
+		}
+		return ProfileResponse{}, err
+	}
+	if err := db.Model(&user).Update("display_name", normalized).Error; err != nil {
+		return ProfileResponse{}, err
+	}
+	user.DisplayName = normalized
+	return newProfileResponse(user), nil
 }
 
 func RegenerateAPIKey(db *gorm.DB, userID uint) (string, error) {

@@ -1,14 +1,31 @@
 #!/bin/bash
 
-PID_FILE="${TRIM_PKGVAR}/app.pid"
-
 APP_DIR="${TRIM_APPDEST}"
-WEB_DIR="${TRIM_APPDEST}/ui"
+if [ -d "${APP_DIR}" ]; then
+    APP_DIR="$(CDPATH= cd -- "${APP_DIR}" && pwd -P)"
+fi
+WEB_DIR="${APP_DIR}/www"
+GATEWAY_WEB_DIR="${APP_DIR}/ui"
+SOCKET_FILE="${APP_DIR}/app.sock"
 DATA_DIR="${TRIM_PKGVAR}"
+if [ -d "${DATA_DIR}" ]; then
+    DATA_DIR="$(CDPATH= cd -- "${DATA_DIR}" && pwd -P)"
+fi
+PID_FILE="${DATA_DIR}/app.pid"
+GUARD_META="${DATA_DIR}/.upgrade_guard.json"
+GUARD_SNAPSHOT="${DATA_DIR}/.upgrade_guard_snapshot"
+GUARD_SNAPSHOT_SHA="${DATA_DIR}/.upgrade_guard_snapshot_sha256"
+GUARD_FILES_SNAPSHOT="${DATA_DIR}/.upgrade_guard_files_snapshot"
+GUARD_BLOCK="${DATA_DIR}/.upgrade_guard_blocked"
+GUARD_VERIFIED="${DATA_DIR}/.upgrade_guard.verified.json"
+GUARD_FAILED_META="${DATA_DIR}/.upgrade_guard_failed.json"
+HTTP_BODY=""
+HTTP_STATUS=""
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 . "${SCRIPT_DIR}/port_config"
 PORT="$(runtime_port)"
+API_BASE="http://127.0.0.1:${PORT}/api"
 
 log_msg() {
     local timestamp month day log_file
@@ -20,13 +37,252 @@ log_msg() {
     printf '%s [INFO] %s\n' "${timestamp}" "$1" >> "${log_file}"
 }
 
-start_process() {
-    if status; then
+guard_block_present() {
+    local marker
+    if [ -e "${GUARD_BLOCK}" ] || [ -L "${GUARD_BLOCK}" ]; then
         return 0
+    fi
+    if [ -e "${GUARD_FAILED_META}" ] || [ -L "${GUARD_FAILED_META}" ]; then
+        return 0
+    fi
+    # 原子写失败时保留的临时文件同样必须 fail closed，不能因为最终标记缺失而放行。
+    for marker in "${DATA_DIR}"/.upgrade_guard_blocked.tmp.*; do
+        if [ -e "${marker}" ] || [ -L "${marker}" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+show_guard_block() {
+    local marker
+    if [ -f "${GUARD_BLOCK}" ] && [ ! -L "${GUARD_BLOCK}" ]; then
+        cat "${GUARD_BLOCK}" 2>/dev/null && return 0
+    fi
+    if [ -f "${GUARD_FAILED_META}" ] && [ ! -L "${GUARD_FAILED_META}" ]; then
+        cat "${GUARD_FAILED_META}" 2>/dev/null && return 0
+    fi
+    for marker in "${DATA_DIR}"/.upgrade_guard_blocked.tmp.*; do
+        if [ -f "${marker}" ] && [ ! -L "${marker}" ]; then
+            cat "${marker}" 2>/dev/null && return 0
+        fi
+    done
+    printf '%s\n' '[升级保护] 启动封锁标记存在但无法读取；请人工检查数据目录中的升级保护文件。' >&2
+}
+
+write_guard_block_atomic() {
+    local tmp checksum got
+    tmp=$(mktemp "${DATA_DIR}/.upgrade_guard_blocked.tmp.XXXXXX" 2>/dev/null) || return 1
+    # 失败时刻意保留临时文件：start/upgrade_init 会把它视为启动封锁标记。
+    cat > "${tmp}" || return 1
+    [ -s "${tmp}" ] || return 1
+    chmod 600 "${tmp}" 2>/dev/null || return 1
+    checksum=$(sha256_file "${tmp}") || return 1
+    [ -d "${GUARD_BLOCK}" ] && return 1
+    mv -f -- "${tmp}" "${GUARD_BLOCK}" || return 1
+    [ -f "${GUARD_BLOCK}" ] && [ ! -L "${GUARD_BLOCK}" ] || return 1
+    got=$(sha256_file "${GUARD_BLOCK}") || return 1
+    [ "${got}" = "${checksum}" ]
+}
+
+ensure_guard_block_after_write_failure() {
+    local message='[升级保护] 升级后校验失败，启动已封锁；请人工检查升级保护记录与数据目录。'
+    if [ -e "${GUARD_BLOCK}" ] || [ -L "${GUARD_BLOCK}" ] || [ -e "${GUARD_FAILED_META}" ] || [ -L "${GUARD_FAILED_META}" ]; then
+        return 0
+    fi
+    # 磁盘满时 mktemp/写入可能失败，但创建空标记或重命名既有元数据通常仍可成功。
+    if (umask 077; : > "${GUARD_BLOCK}") 2>/dev/null; then
+        printf '%s\n' "${message}" >> "${GUARD_BLOCK}" 2>/dev/null || true
+        return 0
+    fi
+    if [ -f "${GUARD_META}" ] && mv -f -- "${GUARD_META}" "${GUARD_BLOCK}" 2>/dev/null; then
+        return 0
+    fi
+    if [ -f "${GUARD_META}" ] && mv -f -- "${GUARD_META}" "${GUARD_FAILED_META}" 2>/dev/null; then
+        return 0
+    fi
+    guard_block_present
+}
+
+canonical_path() {
+    local path=$1 directory base
+    [ -n "${path}" ] || return 1
+    case "${path}" in
+        /*) ;;
+        *) path="${PWD}/${path}" ;;
+    esac
+    directory=$(dirname -- "${path}")
+    base=$(basename -- "${path}")
+    directory=$(CDPATH= cd -- "${directory}" 2>/dev/null && pwd -P) || return 1
+    printf '%s/%s' "${directory}" "${base}"
+}
+
+resolve_process_path() {
+    local pid=$1 path=$2 cwd
+    case "${path}" in
+        /*) canonical_path "${path}" ;;
+        *)
+            cwd=$(readlink "/proc/${pid}/cwd" 2>/dev/null || true)
+            [ -n "${cwd}" ] || cwd="${APP_DIR}"
+            canonical_path "${cwd}/${path}"
+            ;;
+    esac
+}
+
+pid_matches_app() {
+    local pid=$1 expected arg0="" arg1="" actual exe command rest
+    case "${pid}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "${pid}" -gt 0 ] 2>/dev/null || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    [ -x "${APP_DIR}/rental" ] || return 1
+    expected=$(canonical_path "${APP_DIR}/rental") || return 1
+
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        {
+            IFS= read -r -d '' arg0 || true
+            IFS= read -r -d '' arg1 || true
+        } < "/proc/${pid}/cmdline"
+        actual=$(resolve_process_path "${pid}" "${arg0}" 2>/dev/null || true)
+        [ "${actual}" = "${expected}" ] && return 0
+        case "$(basename -- "${arg0}")" in
+            bash|sh|dash|zsh)
+                actual=$(resolve_process_path "${pid}" "${arg1}" 2>/dev/null || true)
+                [ "${actual}" = "${expected}" ] && return 0
+                ;;
+        esac
+        exe=$(readlink "/proc/${pid}/exe" 2>/dev/null || true)
+        exe=${exe% (deleted)}
+        actual=$(canonical_path "${exe}" 2>/dev/null || true)
+        [ "${actual}" = "${expected}" ] && return 0
+        return 1
+    fi
+
+    command=$(ps -p "${pid}" -o command= 2>/dev/null) || return 1
+    read -r arg0 arg1 rest <<< "${command}"
+    actual=$(resolve_process_path "${pid}" "${arg0}" 2>/dev/null || true)
+    [ "${actual}" = "${expected}" ] && return 0
+    case "$(basename -- "${arg0}")" in
+        bash|sh|dash|zsh)
+            actual=$(resolve_process_path "${pid}" "${arg1}" 2>/dev/null || true)
+            [ "${actual}" = "${expected}" ] && return 0
+            ;;
+    esac
+    return 1
+}
+
+process_has_arg_value() {
+    local pid=$1 flag=$2 expected=$3 previous="" arg value="" actual i command
+    local -a args=()
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        while IFS= read -r -d '' arg; do
+            if [ "${previous}" = "${flag}" ]; then
+                value="${arg}"
+                break
+            fi
+            case "${arg}" in
+                "${flag}"=*) value="${arg#*=}"; break ;;
+            esac
+            previous="${arg}"
+        done < "/proc/${pid}/cmdline"
+    else
+        command=$(ps -p "${pid}" -o command= 2>/dev/null) || return 1
+        read -r -a args <<< "${command}"
+        for ((i = 0; i < ${#args[@]}; i++)); do
+            arg="${args[$i]}"
+            if [ "${arg}" = "${flag}" ] && [ $((i + 1)) -lt "${#args[@]}" ]; then
+                value="${args[$((i + 1))]}"
+                break
+            fi
+            case "${arg}" in
+                "${flag}"=*) value="${arg#*=}"; break ;;
+            esac
+        done
+    fi
+    [ -n "${value}" ] || return 1
+    actual=$(resolve_process_path "${pid}" "${value}" 2>/dev/null || true)
+    [ "${actual}" = "${expected}" ]
+}
+
+find_existing_process() {
+    local cmdline pid found="" arg0="" arg1=""
+    if [ -d /proc ]; then
+        for cmdline in /proc/[0-9]*/cmdline; do
+            [ -r "${cmdline}" ] || continue
+            arg0=""
+            arg1=""
+            {
+                IFS= read -r -d '' arg0 || true
+                IFS= read -r -d '' arg1 || true
+            } < "${cmdline}"
+            case "${arg0} ${arg1}" in
+                *rental*) ;;
+                *) continue ;;
+            esac
+            pid=${cmdline#/proc/}
+            pid=${pid%/cmdline}
+            pid_matches_app "${pid}" || continue
+            process_has_arg_value "${pid}" -data-dir "${DATA_DIR}" || continue
+            if [ -n "${found}" ] && [ "${found}" != "${pid}" ]; then
+                return 2
+            fi
+            found="${pid}"
+        done
+    else
+        local command
+        while read -r pid command; do
+            case "${command}" in
+                *rental*) ;;
+                *) continue ;;
+            esac
+            pid_matches_app "${pid}" || continue
+            process_has_arg_value "${pid}" -data-dir "${DATA_DIR}" || continue
+            if [ -n "${found}" ] && [ "${found}" != "${pid}" ]; then
+                return 2
+            fi
+            found="${pid}"
+        done < <(ps -axo pid=,command= 2>/dev/null)
+    fi
+    [ -n "${found}" ] || return 1
+    printf '%s' "${found}"
+}
+
+start_process() {
+    if guard_block_present; then
+        printf '[升级保护] 上次升级校验失败，新库已停用。请先按以下提示恢复：\n' >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+    if status; then
+        verify_started_process
+        return $?
+    fi
+
+    local existing_pid discover_status
+    discover_status=0
+    existing_pid=$(find_existing_process) || discover_status=$?
+    if [ "${discover_status}" -eq 0 ]; then
+        printf '%s' "${existing_pid}" > "${PID_FILE}" || return 1
+        log_msg "recovered running Rental process with pid ${existing_pid}"
+        verify_started_process
+        return $?
+    fi
+    if [ "${discover_status}" -eq 2 ]; then
+        printf '%s\n' '[启动保护] 检测到多个使用同一数据目录的租房进程，已拒绝重复启动。' >&2
+        return 1
+    fi
+
+    if [ -e "${SOCKET_FILE}" ] || [ -S "${SOCKET_FILE}" ]; then
+        if http_ok "${API_BASE}/health"; then
+            printf '%s\n' '[启动保护] 网关 socket 仍在提供服务，但无法定位对应 PID；已拒绝删除 socket 或重复启动。' >&2
+            return 1
+        fi
+        log_msg "removing stale gateway socket ${SOCKET_FILE}"
     fi
 
     mkdir -p "${DATA_DIR}/db" "${DATA_DIR}/uploads" "${DATA_DIR}/logs"
-    rm -f "${APP_DIR}/app.sock"
+    rm -f "${SOCKET_FILE}"
 
     # Optional runtime tuning collected by wizard/config. Values persist as
     # environment variables; only forward them when set so defaults apply otherwise.
@@ -36,70 +292,504 @@ start_process() {
     [ -n "${wizard_log_retention_days}" ] && extra_args+=(-log-retention-days "${wizard_log_retention_days}")
 
     log_msg "Starting Rental through the fnOS unified gateway and port ${PORT} ..."
+    : > "${DATA_DIR}/logs/process.log"
 
     cd "${APP_DIR}"
     ./rental \
         -data-dir "${DATA_DIR}" \
         -web-dir "${WEB_DIR}" \
+        -gateway-web-dir "${GATEWAY_WEB_DIR}" \
         -port "${PORT}" \
         -device-type fnos \
         -fnos-app \
         -gateway-prefix "/app/techfunway-rental" \
-        -gateway-socket "${APP_DIR}/app.sock" \
+        -gateway-socket "${SOCKET_FILE}" \
         -logmode release \
-        -log-console=false "${extra_args[@]}" >> /dev/null 2>&1 &
+        -log-console=false "${extra_args[@]}" >> "${DATA_DIR}/logs/process.log" 2>&1 &
 
-    printf "%s" "$!" > ${PID_FILE}
+    printf "%s" "$!" > "${PID_FILE}"
     log_msg "Rental started with pid $!"
-    return 0
+    verify_started_process
 }
 
 stop_process() {
+    local pid="" discover_status count=0
     log_msg "Stopping Rental ..."
 
     if [ -r "${PID_FILE}" ]; then
         pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    fi
 
-        log_msg "pid=${pid}"
-        if ! check_process "${pid}"; then
+    if [ -z "${pid}" ] || ! check_process "${pid}"; then
+        if [ -r "${PID_FILE}" ]; then
             rm -f "${PID_FILE}"
-            log_msg "process not running, removed pid file"
-            return
+            log_msg "removed stale pid file"
         fi
+        discover_status=0
+        pid=$(find_existing_process) || discover_status=$?
+        case "${discover_status}" in
+            0)
+                printf '%s' "${pid}" > "${PID_FILE}" || return 1
+                log_msg "recovered running Rental process with pid ${pid}"
+                ;;
+            2)
+                printf '%s\n' '[停止保护] 检测到多个使用同一数据目录的租房进程，已拒绝自动停止。' >&2
+                return 1
+                ;;
+            *)
+                if { [ -e "${SOCKET_FILE}" ] || [ -S "${SOCKET_FILE}" ]; } && http_ok "${API_BASE}/health"; then
+                    printf '%s\n' '[停止保护] 服务仍在响应，但无法定位对应 PID；已拒绝误停其他进程。' >&2
+                    return 1
+                fi
+                return 0
+                ;;
+        esac
+    fi
 
-        log_msg "send TERM signal to PID:${pid}..."
-        kill -TERM "${pid}" >/dev/null 2>&1
+    log_msg "pid=${pid}"
+    log_msg "send TERM signal to PID:${pid}..."
+    kill -TERM "${pid}" >/dev/null 2>&1 || true
 
-        local count=0
+    while check_process "${pid}" && [ $count -lt 30 ]; do
+        sleep 1
+        count=$((count + 1))
+        log_msg "waiting process terminate... (${count}s/30s)"
+    done
+
+    if check_process "${pid}"; then
+        log_msg "send KILL signal to PID:${pid}..."
+        kill -KILL "${pid}" 2>/dev/null || true
+        count=0
         while check_process "${pid}" && [ $count -lt 10 ]; do
             sleep 1
             count=$((count + 1))
-            log_msg "waiting process terminate... (${count}s/10s)"
         done
-
         if check_process "${pid}"; then
-            log_msg "send KILL signal to PID:${pid}..."
-            kill -KILL "${pid}"
-            sleep 1
-            rm -f "${PID_FILE}"
-        else
-            log_msg "process stopped"
+            log_msg "process ${pid} did not exit after KILL"
+            return 1
         fi
     fi
 
+    rm -f "${PID_FILE}"
+    log_msg "process stopped"
     return 0
 }
 
 check_process() {
     local pid=$1
-    if kill -0 "${pid}" 2>/dev/null; then
-        return 0
+    pid_matches_app "${pid}"
+}
+
+http_get() {
+    local url=$1 raw body
+    HTTP_BODY=""
+    HTTP_STATUS="000"
+    if command -v curl >/dev/null 2>&1; then
+        raw=$(curl --noproxy '*' -sS --max-time 2 -w $'\n%{http_code}' "${url}" 2>/dev/null) || return 1
+        HTTP_STATUS="${raw##*$'\n'}"
+        HTTP_BODY="${raw%$'\n'*}"
+        [ "${HTTP_STATUS}" = "200" ]
+    elif command -v wget >/dev/null 2>&1; then
+        body=$(wget -q -T 2 -O - "${url}" 2>/dev/null) || return 1
+        HTTP_BODY="${body}"
+        HTTP_STATUS="200"
     else
         return 1
     fi
 }
 
+http_ok() {
+    local url=$1
+    http_get "${url}" || return 1
+    # fnOS 的 SPA 回退也会返回 200；必须同时确认 JSON 信封与健康状态，
+    # 避免路由缺失时把 index.html 误判成升级成功。
+    [[ "${HTTP_BODY}" == *'"code":0'* && "${HTTP_BODY}" == *'"status":"ok"'* ]]
+}
+
+guard_snapshot_path() {
+    if [ -r "${GUARD_SNAPSHOT}" ]; then
+        head -n 1 "${GUARD_SNAPSHOT}" | tr -d '\r'
+    else
+        printf '%s' "未知（请查看 ${GUARD_META}）"
+    fi
+}
+
+sha256_file() {
+    local file=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "${file}" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "${file}" | awk '{print $1}'
+    else
+        return 1
+    fi
+}
+
+guard_snapshot_checksum() {
+    local checksum=""
+    if [ -r "${GUARD_SNAPSHOT_SHA}" ]; then
+        checksum=$(head -n 1 "${GUARD_SNAPSHOT_SHA}" | tr -d '[:space:]')
+    elif [ -r "${GUARD_META}" ]; then
+        checksum=$(sed -n 's/^[[:space:]]*"snapshot_sha256":[[:space:]]*"\([^"]*\)".*/\1/p' "${GUARD_META}" | head -n 1)
+    fi
+    printf '%s' "${checksum}"
+}
+
+guard_files_snapshot_path() {
+    local path=""
+    if [ -r "${GUARD_FILES_SNAPSHOT}" ]; then
+        path=$(head -n 1 "${GUARD_FILES_SNAPSHOT}" | tr -d '\r')
+    elif [ -r "${GUARD_META}" ]; then
+        path=$(sed -n 's/^[[:space:]]*"files_snapshot":[[:space:]]*"\([^"]*\)".*/\1/p' "${GUARD_META}" | head -n 1)
+    fi
+    printf '%s' "${path}"
+}
+
+verify_guard_snapshot_file() {
+    local path=$1 want=$2 got
+    [ -n "${path}" ] && [ -f "${path}" ] && [ ! -L "${path}" ] || return 1
+    [ -n "${want}" ] && [ "${#want}" -eq 64 ] || return 1
+    got=$(sha256_file "${path}") || return 1
+    [ "${got}" = "${want}" ]
+}
+
+verify_guard_files_snapshot() {
+    local root=$1 checksum rel file got
+    [ -n "${root}" ] && [ -d "${root}" ] && [ ! -L "${root}" ] || return 1
+    [ -d "${root}/attachments" ] && [ -d "${root}/contracts" ] || return 1
+    [ -f "${DATA_DIR}/.upgrade_guard_files" ] || return 1
+    while read -r checksum rel; do
+        [ -n "${checksum}" ] || continue
+        file="${root}/${rel}"
+        [ -f "${file}" ] && [ ! -L "${file}" ] || return 1
+        got=$(sha256_file "${file}") || return 1
+        [ "${got}" = "${checksum}" ] || return 1
+    done < "${DATA_DIR}/.upgrade_guard_files"
+    return 0
+}
+
+rollback_block_reason() {
+    local remaining discover_status attempt
+    for attempt in 1 2 3 4 5; do
+        discover_status=0
+        remaining=$(find_existing_process) || discover_status=$?
+        case "${discover_status}" in
+            0)
+                printf '检测到旧进程 %s 仍在运行。' "${remaining}"
+                sleep 1
+                continue
+                ;;
+            2)
+                printf '检测到多个使用同一数据目录的租房进程。'
+                return 0
+                ;;
+            1)
+                ;;
+            *)
+                printf '无法确认旧进程已经全部退出。'
+                sleep 1
+                continue
+                ;;
+        esac
+        if { [ -e "${SOCKET_FILE}" ] || [ -S "${SOCKET_FILE}" ]; } && http_ok "${API_BASE}/health"; then
+            printf '网关 socket 仍在提供服务，但无法确认对应进程已退出。'
+            sleep 1
+            continue
+        fi
+        return 1
+    done
+    return 0
+}
+
+write_guard_block_status() {
+    local reason=$1 detail=$2 snapshot=${3:-}
+    {
+        printf '%s\n' "[升级保护] 升级后健康检查或账号/业务行数校验失败：${reason}"
+        printf '%s\n' "[升级保护] ${detail}"
+        [ -z "${snapshot}" ] || printf '%s\n' "[升级保护] 升级前一致快照：${snapshot}"
+        printf '%s\n' '[升级保护] 启动仍被封锁；人工确认前不要删除保护标记或搬移数据。'
+    } | write_guard_block_atomic
+}
+
+disable_failed_upgrade() {
+    local reason=$1 snapshot snapshot_sha files_snapshot quarantine timestamp
+    local isolate_failed=0 isolate_detail="" restore_failed=0
+    local db_restored=0 files_restored=0 tree current_present
+    local block_detail=""
+    snapshot=$(guard_snapshot_path)
+    snapshot_sha=$(guard_snapshot_checksum)
+    files_snapshot=$(guard_files_snapshot_path)
+    log_msg "升级后校验失败：${reason}"
+
+    # 必须先建立并校验启动封锁，再尝试停止进程。后续任何隔离/恢复失败都只更新标记，
+    # 绝不能先搬移数据后才补保护记录。
+    if ! write_guard_block_status "${reason}" "已禁止启动，正在停止旧进程；尚未搬移数据库或附件。" "${snapshot}"; then
+        if ensure_guard_block_after_write_failure; then
+            printf '%s\n' '[升级保护] 无法原子写入或校验保护标记，已保留备用启动封锁；未停止进程、未搬移数据。' >&2
+        else
+            printf '%s\n' '[升级保护] 严重错误：无法写入保护标记，且无法建立备用启动封锁；请立即停止升级并人工保留现场。' >&2
+        fi
+        show_guard_block >&2 || true
+        return 1
+    fi
+
+    if ! stop_process; then
+        write_guard_block_status "${reason}" "停止旧进程失败；未隔离或恢复数据库/附件。" "${snapshot}" || \
+            printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+        printf '%s\n' '[升级保护] 旧进程停止失败，已拒绝回滚搬移数据库或附件。' >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+
+    if block_detail=$(rollback_block_reason); then
+        write_guard_block_status "${reason}" "${block_detail} 未隔离或恢复数据库/附件。" "${snapshot}" || \
+            printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+        printf '[升级保护] %s 已拒绝回滚搬移数据库或附件。\n' "${block_detail}" >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+
+    timestamp=$(date +%Y%m%d_%H%M%S)
+    quarantine=$(mktemp -d "${DATA_DIR}/db/upgrade-failures/${timestamp}.XXXXXX" 2>/dev/null) || quarantine="${DATA_DIR}/db/upgrade-failures/${timestamp}"
+    if ! mkdir -p "${quarantine}"; then
+        write_guard_block_status "${reason}" "无法创建隔离目录：${quarantine}；未搬移数据库或附件。" "${snapshot}" || \
+            printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+        printf '[升级保护] 无法创建隔离目录：%s；已拒绝回滚搬移。\n' "${quarantine}" >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+    if [ ! -d "${quarantine}" ] || [ -L "${quarantine}" ]; then
+        write_guard_block_status "${reason}" "隔离路径不是普通目录：${quarantine}；未搬移数据库或附件。" "${snapshot}" || \
+            printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+        printf '[升级保护] 隔离路径无效：%s；已拒绝回滚搬移。\n' "${quarantine}" >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+
+    # 创建隔离目录期间仍可能有旧进程重新出现；搬移前再次 fail closed。
+    if block_detail=$(rollback_block_reason); then
+        write_guard_block_status "${reason}" "${block_detail} 未搬移数据库或附件。" "${snapshot}" || \
+            printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+        printf '[升级保护] %s 已拒绝回滚搬移数据库或附件。\n' "${block_detail}" >&2
+        show_guard_block >&2 || true
+        return 1
+    fi
+
+    for suffix in "" "-wal" "-shm"; do
+        [ -e "${DATA_DIR}/db/rental.db${suffix}" ] || continue
+        if block_detail=$(rollback_block_reason); then
+            write_guard_block_status "${reason}" "${block_detail} 隔离中止，未继续搬移数据库或附件。" "${snapshot}" || \
+                printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+            printf '[升级保护] %s 已中止回滚搬移。\n' "${block_detail}" >&2
+            show_guard_block >&2 || true
+            return 1
+        fi
+        if ! mv "${DATA_DIR}/db/rental.db${suffix}" "${quarantine}/rental.db${suffix}"; then
+            isolate_failed=1
+            isolate_detail="${isolate_detail} ${DATA_DIR}/db/rental.db${suffix}"
+        fi
+    done
+    for tree in attachments contracts; do
+        if [ -e "${DATA_DIR}/${tree}" ] || [ -L "${DATA_DIR}/${tree}" ]; then
+            if block_detail=$(rollback_block_reason); then
+                write_guard_block_status "${reason}" "${block_detail} 隔离中止，未继续搬移数据库或附件。" "${snapshot}" || \
+                    printf '%s\n' '[升级保护] 更新保护标记失败；原保护标记仍会阻止启动。' >&2
+                printf '[升级保护] %s 已中止回滚搬移。\n' "${block_detail}" >&2
+                show_guard_block >&2 || true
+                return 1
+            fi
+            if ! mv "${DATA_DIR}/${tree}" "${quarantine}/${tree}"; then
+                isolate_failed=1
+                isolate_detail="${isolate_detail} ${DATA_DIR}/${tree}"
+            fi
+        fi
+    done
+
+    # 正常路径下先隔离失败现场，再把升级前的数据库与附件/合同快照放回。
+    # 只要目标路径仍有残留就人工处理，避免把部分新数据混进旧快照。
+    current_present=0
+    for suffix in "" "-wal" "-shm"; do
+        if [ -e "${DATA_DIR}/db/rental.db${suffix}" ]; then
+            current_present=1
+        fi
+    done
+    if [ "${current_present}" -eq 0 ] && verify_guard_snapshot_file "${snapshot}" "${snapshot_sha}"; then
+        if mkdir -p "${DATA_DIR}/db"; then
+            if cp -p -- "${snapshot}" "${DATA_DIR}/db/rental.db"; then
+                rm -f -- "${DATA_DIR}/db/rental.db-wal" "${DATA_DIR}/db/rental.db-shm"
+                if verify_guard_snapshot_file "${DATA_DIR}/db/rental.db" "${snapshot_sha}"; then
+                    db_restored=1
+                else
+                    restore_failed=1
+                fi
+            else
+                restore_failed=1
+            fi
+        else
+            restore_failed=1
+        fi
+    else
+        restore_failed=1
+    fi
+
+    if verify_guard_files_snapshot "${files_snapshot}"; then
+        files_restored=1
+        for tree in attachments contracts; do
+            if [ -e "${DATA_DIR}/${tree}" ] || [ -L "${DATA_DIR}/${tree}" ]; then
+                files_restored=0
+                restore_failed=1
+                continue
+            fi
+            if ! cp -a -- "${files_snapshot}/${tree}" "${DATA_DIR}/${tree}"; then
+                files_restored=0
+                restore_failed=1
+            fi
+        done
+        if [ "${files_restored}" -eq 1 ] && ! verify_guard_files_snapshot "${DATA_DIR}"; then
+            files_restored=0
+            restore_failed=1
+        fi
+    else
+        restore_failed=1
+    fi
+
+    if ! {
+        printf '%s\n' "[升级保护] 升级后健康检查或账号/业务行数校验失败：${reason}"
+        if [ "${isolate_failed}" -eq 0 ]; then
+            printf '%s\n' "[升级保护] 新数据库已停用并隔离到：${quarantine}"
+        else
+            printf '%s\n' "[升级保护] 新数据库未能完全隔离，请人工检查以下路径：${isolate_detail}"
+            printf '%s\n' "[升级保护] 在人工确认前不要删除保护标记或重新启动，以免误用不完整数据库。"
+        fi
+        if [ "${db_restored}" -eq 1 ]; then
+            printf '%s\n' "[升级保护] 数据库已从升级前快照恢复。"
+        else
+            printf '%s\n' "[升级保护] 数据库未能自动恢复，请人工使用升级前快照处理。"
+        fi
+        if [ "${files_restored}" -eq 1 ]; then
+            printf '%s\n' "[升级保护] 附件与合同已从升级前快照恢复。"
+        else
+            printf '%s\n' "[升级保护] 附件/合同未能自动恢复，请人工使用升级前快照处理。"
+        fi
+        printf '%s\n' "[升级保护] 升级前一致快照：${snapshot}"
+        printf '%s\n' "[升级保护] 附件快照：${files_snapshot:-未知}"
+        printf '%s\n' "[升级保护] 保护记录已保留；人工确认数据后，删除 ${GUARD_BLOCK} 与 ${GUARD_META} 再重新启动。"
+    } | write_guard_block_atomic; then
+        printf '%s\n' '[升级保护] 更新最终保护标记失败；原保护标记或临时标记仍会阻止启动。' >&2
+    fi
+    if [ "${isolate_failed}" -eq 0 ]; then
+        printf '[升级保护] 新库已停用并隔离，回滚状态：数据库=%s 附件/合同=%s。\n' "${db_restored}" "${files_restored}" >&2
+    else
+        printf '[升级保护] 新库已停用，但隔离未完成，需人工处理。%s\n' "$(guard_snapshot_path)" >&2
+    fi
+    if [ "${restore_failed}" -ne 0 ]; then
+        printf '[升级保护] 自动回滚未完整完成，请按保护记录人工处理。\n' >&2
+    fi
+    show_guard_block >&2 || true
+    return 1
+}
+
+verify_started_process() {
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        if [ -f "${GUARD_META}" ]; then
+            disable_failed_upgrade "系统缺少 curl/wget，无法完成启动后健康校验"
+        else
+            log_msg "系统缺少 curl/wget，无法确认服务是否就绪"
+        fi
+        return 1
+    fi
+
+    local attempts interval timeout attempt health_ok guard_ok
+    interval=${RENTAL_STARTUP_INTERVAL:-${RENTAL_UPGRADE_GUARD_INTERVAL:-1}}
+    timeout=${RENTAL_STARTUP_TIMEOUT:-${RENTAL_UPGRADE_GUARD_TIMEOUT:-600}}
+    attempts=${RENTAL_STARTUP_ATTEMPTS:-${RENTAL_UPGRADE_GUARD_ATTEMPTS:-}}
+    case "${attempts}" in
+        ''|*[!0-9]*) attempts="" ;;
+    esac
+    if [ -n "${attempts}" ] && [ "${attempts}" -gt 0 ] 2>/dev/null; then
+        :
+    else
+        attempts=""
+    fi
+    case "${interval}" in
+        ''|*[!0-9]*) interval=1 ;;
+    esac
+    [ "${interval}" -gt 0 ] 2>/dev/null || interval=1
+    case "${timeout}" in
+        ''|*[!0-9]*) timeout=600 ;;
+    esac
+    [ "${timeout}" -gt 0 ] 2>/dev/null || timeout=600
+    if [ -z "${RENTAL_STARTUP_ATTEMPTS:-}" ] && [ -z "${RENTAL_UPGRADE_GUARD_ATTEMPTS:-}" ]; then
+        attempts=$(((timeout + interval - 1) / interval))
+    fi
+
+    for ((attempt = 1; attempt <= attempts; attempt++)); do
+        if ! started_process_alive; then
+            # 刚 fork 的进程可能还未完成 exec，给身份校验一个短暂宽限期，
+            # 避免把仍在启动的进程误判为退出并触发升级回滚。
+            if [ "${attempt}" -le 5 ]; then
+                sleep "${interval}"
+                continue
+            fi
+            if [ -f "${GUARD_META}" ]; then
+                disable_failed_upgrade "新进程在健康校验完成前退出"
+            else
+                log_msg "服务进程在就绪检查完成前退出"
+            fi
+            return 1
+        fi
+        health_ok=0
+        guard_ok=0
+        http_get "${API_BASE}/health" && health_ok=1
+        if [ -f "${GUARD_META}" ]; then
+            http_get "${API_BASE}/upgrade-guard/status" && guard_ok=1
+            if [ "${HTTP_STATUS}" = "503" ] && [[ "${HTTP_BODY}" == *'"state":"failed"'* ]]; then
+                disable_failed_upgrade "升级后守卫返回明确失败状态：${HTTP_BODY}"
+                return 1
+            fi
+        else
+            guard_ok=1
+        fi
+        if [ "${health_ok}" -eq 1 ] && [ "${guard_ok}" -eq 1 ] && [[ "${HTTP_BODY}" == *'"code":0'* && "${HTTP_BODY}" == *'"status":"ok"'* ]]; then
+            if [ -f "${GUARD_META}" ]; then
+                if mv -f "${GUARD_META}" "${GUARD_VERIFIED}" 2>/dev/null; then
+                    log_msg "升级后健康检查与账号/业务行数校验通过"
+                else
+                    log_msg "升级后校验通过，但归档 .upgrade_guard.json 失败；下次启动会再核对一次"
+                fi
+            else
+                log_msg "服务健康检查通过，启动完成"
+            fi
+            return 0
+        fi
+        if [ $((attempt % 10)) -eq 0 ] || [ "${attempt}" -eq 1 ]; then
+            log_msg "启动就绪校验仍在等待（${attempt}/${attempts}），进程存活，继续等待"
+        fi
+        sleep "${interval}"
+    done
+
+    if status; then
+        log_msg "启动就绪校验等待超时，进程仍存活；本次返回失败，稍后可再次执行 start 继续校验"
+        printf '%s\n' "[启动保护] 等待超时但服务进程仍在运行，本次返回失败；稍后可再次执行 start 继续校验。" >&2
+        return 1
+    fi
+    if [ -f "${GUARD_META}" ]; then
+        disable_failed_upgrade "健康检查或账号/业务行数在 ${attempts} 次轮询后仍未通过，且进程已退出"
+    else
+        log_msg "服务进程在就绪检查完成前退出"
+    fi
+    return 1
+}
+
+started_process_alive() {
+    local pid=""
+    [ -r "${PID_FILE}" ] || return 1
+    pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    check_process "${pid}"
+}
+
 status() {
+    local pid
     if [ -f "${PID_FILE}" ]; then
         pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
         if check_process "${pid}"; then
@@ -119,14 +809,14 @@ stop)
     stop_process
     ;;
 status)
-    if status; then
+    if status && http_ok "${API_BASE}/health"; then
         exit 0
     else
         exit 3
     fi
     ;;
 restart)
-    stop_process
+    stop_process || exit $?
     start_process
     ;;
 *)

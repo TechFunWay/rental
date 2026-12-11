@@ -19,42 +19,43 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
 
-          <div class="px-5 pt-5 pb-4">
-            <div class="w-11 h-11 mx-auto mb-2 rounded-xl bg-brand-gradient flex items-center justify-center shadow-glow">
-              <span class="text-xl">☕</span>
+          <div class="px-4 pt-4 pb-3">
+            <div class="w-10 h-10 mx-auto mb-1.5 rounded-xl bg-brand-gradient flex items-center justify-center shadow-glow">
+              <span class="text-lg">❤</span>
             </div>
-            <h3 class="text-base font-bold text-foreground mb-1.5">请作者喝杯咖啡</h3>
+            <h3 class="text-[15px] font-bold text-foreground mb-1">你觉得它值多少？</h3>
 
-            <p class="text-xs text-muted-foreground leading-relaxed mb-3">
-              应用免费无广告、数据保存在本机。若对你有帮助，欢迎赞赏——<strong class="text-foreground">金额随意，1 元也是心意</strong>。
+            <p class="whitespace-nowrap text-[10px] leading-4 text-muted-foreground mb-2">
+              按你认可的价值支持，<strong class="text-foreground">不支持也不影响使用，全凭自愿</strong>。
             </p>
 
-            <div class="flex justify-center my-2">
+            <div class="flex justify-center my-1.5">
               <div>
                 <img
                   :src="donateQr"
                   alt="微信赞赏码"
-                  class="w-[150px] h-auto rounded-lg border border-border bg-white p-1 shadow-card"
+                  class="w-[200px] h-auto rounded-lg border border-border bg-white p-1.5 shadow-card cursor-zoom-in"
+                  @click="qrZoom = true"
                 />
-                <span class="block mt-1 text-[11px] text-muted-foreground">微信扫码赞赏</span>
+                <span class="block mt-0.5 text-[10px] text-muted-foreground">微信扫码赞赏 · 点按放大</span>
               </div>
             </div>
 
-            <p class="text-[11px] text-muted-foreground/80 leading-4 mt-2">
+            <p class="whitespace-nowrap text-[9px] leading-3 text-muted-foreground/80 mt-1.5">
               已支付可点「已支持」发送一次匿名计数（与支付记录无关）
             </p>
             <p v-if="support.errorText" class="text-xs text-destructive mt-1.5">{{ support.errorText }}</p>
 
-            <div class="flex justify-center gap-2.5 mt-3.5">
+            <div class="flex justify-center gap-2.5 mt-3">
               <button
-                class="flex-1 px-3 py-2 rounded-lg text-sm font-semibold text-muted-foreground hover:bg-muted transition-colors"
+                class="flex-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold text-muted-foreground hover:bg-muted transition-colors"
                 :disabled="support.sending"
                 @click="support.dismiss()"
               >
                 暂不支持
               </button>
               <button
-                class="flex-1 px-3 py-2 rounded-lg text-sm font-semibold bg-brand-gradient text-white shadow-glow hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center gap-1.5"
+                class="flex-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-brand-gradient text-white shadow-glow hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center gap-1.5"
                 :disabled="support.sending"
                 @click="openAmount"
               >
@@ -107,20 +108,32 @@
           </div>
         </div>
       </div>
-    </div>
-  </Teleport>
+      </div>
+
+      <!-- 收款码放大：手机可直接长按保存或转发，避免在弹窗小图上扫码。 -->
+      <div v-if="qrZoom" class="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm" @click.self="qrZoom = false">
+        <div class="relative w-full max-w-[420px] text-center">
+          <button type="button" class="absolute -top-3 -right-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-surface text-foreground shadow-card" aria-label="关闭放大收款码" @click="qrZoom = false">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+          <img :src="donateQr" alt="微信赞赏码放大图" class="mx-auto w-full max-w-[420px] rounded-xl bg-white p-3 shadow-card" />
+          <p class="mt-3 text-xs text-white/85">长按图片可保存或转发，再用微信扫一扫</p>
+        </div>
+      </div>
+    </Teleport>
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useSupportStore } from '../stores/support'
-import donateQr from '../assets/donate-wechat.png'
+import donateQr from '../assets/donate-qr.png'
 
 const support = useSupportStore()
 
 // 金额输入弹窗状态
 const amountDialog = ref(false)
-const presets = [1, 5, 10, 50]
+const qrZoom = ref(false)
+const presets = [1, 5, 10, 50, 100, 200, 500]
 const customAmount = ref<number | ''>('')
 const amount = ref<number>(0)
 
@@ -128,7 +141,10 @@ const amount = ref<number>(0)
 watch(
   () => support.show,
   (visible) => {
-    if (!visible) resetAmount()
+    if (!visible) {
+      resetAmount()
+      qrZoom.value = false
+    }
   },
 )
 

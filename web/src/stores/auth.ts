@@ -58,6 +58,7 @@ export const useAuthStore = defineStore('auth', () => {
   // 等价于原来的 !!token && !!user。
   const isAuthenticated = computed(() => !!user.value)
   const isAdmin = computed(() => user.value?.role === 'admin')
+  const isSuperAdmin = computed(() => user.value?.role === 'admin' && user.value?.is_super === true)
   /**
    * 租户（v0.6.10）：只读门户角色，不是任何台账的成员。
    * 路由守卫据此把租户与出租人分流到两套完全不同的界面：
@@ -173,12 +174,16 @@ export const useAuthStore = defineStore('auth', () => {
       // 用户名不在该接口的返回里，用 /auth/me（同样在白名单内）补齐；
       // 失败时不阻塞：只要 status 对，页面与守卫就够用了。
       let username = ''
+      let displayName = ''
       let id = 0
+      let isSuper = false
       try {
         const meRes = await getCurrentUser()
         if (meRes.data?.code === 0) {
           id = Number(meRes.data.data?.id) || 0
           username = String(meRes.data.data?.username || '')
+          displayName = String(meRes.data.data?.display_name || username)
+          isSuper = meRes.data.data?.is_super === true
         }
       } catch {}
       // **角色必须取服务端的值，不能写死 'user'**：待关联的租户同样是
@@ -187,7 +192,7 @@ export const useAuthStore = defineStore('auth', () => {
       // （/portal/pending），且他之后进门户会被 requiresLandlord 挡下
       // ——2026-10-13 实现时定位到的坑，所以 /users/me/approval 也补了 role。
       const role = String(d.role || 'user')
-      user.value = { id, username, role, status: d.status }
+      user.value = { id, username, display_name: displayName || username, role, status: d.status, is_super: isSuper }
       sessionSource.value = 'app'
       return true
     } catch {
@@ -207,6 +212,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   function setUser(newUser: any) {
     user.value = newUser
+  }
+
+  function setDisplayName(displayName: string) {
+    if (!user.value) return
+    user.value = {
+      ...user.value,
+      display_name: displayName || user.value.username,
+    }
   }
 
   // 退出登录（用户点击）。
@@ -286,5 +299,5 @@ export const useAuthStore = defineStore('auth', () => {
     return loadSecurityQuestions()
   }
 
-  return { token, user, requireLogin, allowRegister, registerPhoneEnabled, registerPhoneRequired, tenantPortalEnabled, setupRequired, siteTitle, hasSecurityQuestions, securityPromptDismissed, sessionSource, isAuthenticated, isAdmin, isTenant, isLandlord, isPendingUser, init, resetInit, setToken, setUser, endSession, logout, checkSetupRequired, dismissSecurityPrompt, refreshSecurityQuestions }
+  return { token, user, requireLogin, allowRegister, registerPhoneEnabled, registerPhoneRequired, tenantPortalEnabled, setupRequired, siteTitle, hasSecurityQuestions, securityPromptDismissed, sessionSource, isAuthenticated, isAdmin, isSuperAdmin, isTenant, isLandlord, isPendingUser, init, resetInit, setToken, setUser, setDisplayName, endSession, logout, checkSetupRequired, dismissSecurityPrompt, refreshSecurityQuestions }
 })

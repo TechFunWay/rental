@@ -51,6 +51,35 @@ var meterPhotoKinds = map[string]string{
 	"gas":   "燃气",
 }
 
+// 自定义表的照片用 custom_<表ID> 作为 meter 值（2026-12-11 issue #15）：
+// 自定义表可能多房共用，没有天然的 room 维度，前端按「表的锚点房 + 账期 + custom_<id>」存取。
+func isCustomMeterPhotoKey(meter string) bool {
+	if !strings.HasPrefix(meter, "custom_") {
+		return false
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(meter, "custom_")); err != nil {
+		return false
+	}
+	return true
+}
+
+func validMeterPhotoKind(meter string) bool {
+	if _, ok := meterPhotoKinds[meter]; ok {
+		return true
+	}
+	return isCustomMeterPhotoKey(meter)
+}
+
+func meterPhotoKindName(meter string) (string, bool) {
+	if name, ok := meterPhotoKinds[meter]; ok {
+		return name, true
+	}
+	if isCustomMeterPhotoKey(meter) {
+		return "自定义表", true
+	}
+	return "", false
+}
+
 // 抄表照片只收图片：白名单是 imageAllowedTypes（attachments.go，与房源照片共用），
 // 见文件头说明——表盘现场照用不上 PDF。
 
@@ -103,8 +132,8 @@ func handleMeterPhotoList(db *gorm.DB) gin.HandlerFunc {
 			query = query.Where("period = ?", period)
 		}
 		if meter := strings.TrimSpace(c.Query("meter")); meter != "" {
-			if _, ok := meterPhotoKinds[meter]; !ok {
-				response.ErrorBadRequest(c, "表种只能是 water / elec / gas")
+			if !validMeterPhotoKind(meter) {
+				response.ErrorBadRequest(c, "表种只能是 water / elec / gas 或 custom_<表ID>")
 				return
 			}
 			query = query.Where("meter = ?", meter)
@@ -164,9 +193,9 @@ func handleMeterPhotoUpload(db *gorm.DB) gin.HandlerFunc {
 		if v := form.Value["meter"]; len(v) > 0 {
 			meter = strings.TrimSpace(v[0])
 		}
-		kindName, known := meterPhotoKinds[meter]
+		kindName, known := meterPhotoKindName(meter)
 		if !known {
-			response.ErrorBadRequest(c, "表种只能是 water / elec / gas")
+			response.ErrorBadRequest(c, "表种只能是 water / elec / gas 或 custom_<表ID>")
 			return
 		}
 
@@ -276,8 +305,7 @@ func handleMeterPhotoFile(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// handleMeterPhotoDelete 删除一张抄表照片：先删库再删盘（与附件同口径，
-// 反过来会留下指向空文件的记录，用户点开就报错）。
+// handleMeterPhotoDelete 删除一张抄表照片：库行与文件清理待办同事务提交，提交后删盘。
 func handleMeterPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		item, ok := findUserMeterPhoto(db, c)
@@ -287,13 +315,23 @@ func handleMeterPhotoDelete(db *gorm.DB) gin.HandlerFunc {
 		if !requireLedgerWrite(db, c, item.LedgerID, ModuleMeters, PermEdit) {
 			return
 		}
-		if err := db.Delete(&MeterPhoto{}, item.ID).Error; err != nil {
-			response.ErrorInternal(c, "删除照片失败")
+		if err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current MeterPhoto
+			if err := tx.First(&current, item.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != item.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if err := enqueueFileCleanups(tx, fileCleanupJobs(fileCleanupAttachment, current.LedgerID, []string{current.FilePath})); err != nil {
+				return err
+			}
+			return tx.Delete(&MeterPhoto{}, current.ID).Error
+		}); err != nil {
+			handleDeleteTransactionError(c, "照片不存在", "删除照片失败", err)
 			return
 		}
-		if abs, ok := attachmentResolve(item.LedgerID, item.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+		flushFileCleanupOutbox(db)
 		response.Success(c, gin.H{"deleted": item.ID})
 	}
 }
@@ -317,16 +355,20 @@ func findUserMeterPhoto(db *gorm.DB, c *gin.Context) (*MeterPhoto, bool) {
 	return &item, true
 }
 
-// deleteRoomMeterPhotos 删房源时一并清理其抄表照片（库 + 盘）。
+// deleteRoomMeterPhotos 删房源时一并清理其抄表照片行与文件待办。
 // 只删本台账的行：room_id 全局唯一，但归属列仍按房间所属台账收窄，
 // 与删租户附件同口径，避免异常数据被跨台账误删。
-func deleteRoomMeterPhotos(db *gorm.DB, roomID uint, ledgerID uint) {
+func deleteRoomMeterPhotos(db *gorm.DB, roomID uint, ledgerID uint) error {
 	var items []MeterPhoto
-	db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Find(&items)
-	for _, it := range items {
-		if abs, ok := attachmentResolve(it.LedgerID, it.FilePath); ok {
-			_ = os.Remove(abs)
-		}
+	if err := db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Find(&items).Error; err != nil {
+		return err
 	}
-	db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&MeterPhoto{})
+	paths := make([]string, 0, len(items))
+	for _, it := range items {
+		paths = append(paths, it.FilePath)
+	}
+	if err := enqueueFileCleanups(db, fileCleanupJobs(fileCleanupAttachment, ledgerID, paths)); err != nil {
+		return err
+	}
+	return db.Where("room_id = ? AND org_id = ?", roomID, ledgerID).Delete(&MeterPhoto{}).Error
 }

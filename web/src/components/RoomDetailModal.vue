@@ -193,7 +193,8 @@ import { roomReferralText } from '../utils/referral'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
 import { defaultBilling, fetchBillingDefaults, numText, roomBillingSummary, type BillingDefaults } from '../utils/billing'
-import { fmtMoney, getAllTenants, getTenantMembers, type RoomView, type Tenant, type TenantMember } from '../api/rental'
+import { fmtMoney, getAllTenants, getTenantMembers, type HouseType, type RoomView, type Tenant, type TenantMember } from '../api/rental'
+import { formatMeterNumber } from '../utils/meterDisplay'
 
 // 房源详情（2026-10-13 粉丝反馈）：一间房的基本信息 + 房间照片 + 入住人的身份资料。
 //
@@ -233,6 +234,7 @@ fetchBillingDefaults().then((d) => { billingDefaults.value = d })
 
 // 表种启停（2026-10-30 粉丝反馈「用不到的功能能不能关掉（电表 燃气表）」）：
 // 关掉的表在详情概况里不出现（单价行、抄表底数行按启用的表种拼）。
+const waterEnabled = computed(() => billingDefaults.value.waterEnabled)
 const elecEnabled = computed(() => billingDefaults.value.elecEnabled)
 const gasEnabled = computed(() => billingDefaults.value.gasEnabled)
 
@@ -241,6 +243,15 @@ const locationText = computed(() => {
   if (!r) return ''
   return [r.community, r.building, r.unit, r.floor ? r.floor + '层' : ''].filter(Boolean).join(' ') || '—'
 })
+
+function houseTypeOf(r: RoomView): HouseType {
+  if (r.house_type === 'estate' || r.house_type === 'rural') return r.house_type
+  return !r.building && !r.unit && !r.floor ? 'rural' : 'estate'
+}
+
+function houseTypeLabel(style: HouseType): string {
+  return style === 'rural' ? '自建房 / 民房' : '小区住宅'
+}
 
 /** 物品清单打印上的房屋名：位置 + 房号 + 定位地址（地址是 2026-10-20 新增字段）。 */
 const printRoomLabel = computed(() => {
@@ -261,6 +272,7 @@ const roomFacts = computed(() => {
     ? `${numText((r.elec_peak_price || 0) > 0 ? r.elec_peak_price : billingDefaults.value.elecPeakPrice)} / ${numText((r.elec_valley_price || 0) > 0 ? r.elec_valley_price : billingDefaults.value.elecValleyPrice)} 元/度`
     : `${numText(elec)} 元/度`
   return [
+    { label: '房源类型', value: houseTypeLabel(houseTypeOf(r)) },
     { label: '月租金', value: `${fmtMoney(r.default_rent)} 元` },
     // 面积与定位地址在 2026-10-20 新增；未填时不占位置（老房源不用补）。
     ...(Number(r.area_size || 0) > 0 ? [{ label: '建筑面积', value: `${numText(r.area_size)} ㎡` }] : []),
@@ -281,13 +293,14 @@ const roomFacts = computed(() => {
 
 // 抄表底数行按启用的表种拼：关掉的表不显示（标签同步收窄，如「水/电」）。
 const initialReadingsLabel = computed(() =>
-  ['水', ...(elecEnabled.value ? ['电'] : []), ...(gasEnabled.value ? ['燃气'] : [])].join('/'),
+  [...(waterEnabled.value ? ['水'] : []), ...(elecEnabled.value ? ['电'] : []), ...(gasEnabled.value ? ['燃气'] : [])].join('/'),
 )
 
 function initialReadingsText(r: RoomView): string {
-  const parts = [numText(r.initial_water)]
-  if (elecEnabled.value) parts.push(numText(r.initial_elec))
-  if (gasEnabled.value) parts.push(numText(r.initial_gas))
+  const parts: string[] = []
+  if (waterEnabled.value) parts.push(formatMeterNumber(r.initial_water, 'water'))
+  if (elecEnabled.value) parts.push(formatMeterNumber(r.initial_elec, 'elec'))
+  if (gasEnabled.value) parts.push(formatMeterNumber(r.initial_gas, 'gas'))
   return parts.join(' / ')
 }
 

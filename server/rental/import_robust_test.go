@@ -16,6 +16,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -180,6 +181,57 @@ func TestBillsExportByPeriodRange(t *testing.T) {
 	// 单月口径保持兼容。
 	if got = periods("?period=2026-09"); len(got) != 1 || got[0] != "2026-09" {
 		t.Errorf("period=2026-09 应只导出 1 张 09，实得 %v", got)
+	}
+}
+
+func TestBillImportInvalidPeriodReportsFieldValueAndLine(t *testing.T) {
+	env := setupEnv(t)
+	header := strings.Join(billColumns, ",") + "\n"
+	rows := [][]string{
+		{"BAD01", "错误租户", "2026-13-01", "1000", "0", "0", "0", "0", "0", "0", "5", "1.2", "3.5", "0", "0", "0", "", "按吨", "月付"},
+		{"GOOD01", "合法租户", "2026-10", "1000", "0", "0", "0", "0", "0", "0", "5", "1.2", "3.5", "0", "0", "0", "", "按吨", "月付"},
+	}
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, strings.Join(row, ","))
+	}
+
+	w := uploadCSVBytes(t, env, "/api/rental/import", []byte(header+strings.Join(lines, "\n")+"\n"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("import status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	data := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	if data["failed"].(float64) != 1 || data["created"].(float64) != 1 {
+		t.Fatalf("import result = %v, want failed=1 created=1", data)
+	}
+	errors := data["errors"].([]interface{})
+	if len(errors) != 1 {
+		t.Fatalf("errors = %v, want one row error", errors)
+	}
+	rowError := errors[0].(map[string]interface{})
+	if rowError["line"].(float64) != 2 {
+		t.Fatalf("error line = %v, want 2", rowError["line"])
+	}
+	reason := rowError["reason"].(string)
+	for _, want := range []string{"月份格式错误", "2026-13-01", "YYYY-MM"} {
+		if !strings.Contains(reason, want) {
+			t.Fatalf("error reason %q does not contain %q", reason, want)
+		}
+	}
+
+	var badRooms int64
+	if err := env.db.Model(&Room{}).Where("room_no = ?", "BAD01").Count(&badRooms).Error; err != nil {
+		t.Fatal(err)
+	}
+	if badRooms != 0 {
+		t.Fatalf("invalid date row created %d rooms, want 0", badRooms)
+	}
+	var goodBills int64
+	if err := env.db.Model(&Bill{}).Where("room_no = ? AND period = ?", "GOOD01", "2026-10").Count(&goodBills).Error; err != nil {
+		t.Fatal(err)
+	}
+	if goodBills != 1 {
+		t.Fatalf("valid row created %d bills, want 1", goodBills)
 	}
 }
 

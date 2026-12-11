@@ -154,7 +154,7 @@ func monthsBetween(a, b string) int {
 // v0.6.0：只在房间所属台账内找，别台账的同房号账单不能当作本期锚点。
 func lastBillPeriod(db *gorm.DB, room *Room) (string, Bill, bool) {
 	var last Bill
-	q := db.Where("room_id = ?", room.ID)
+	q := db.Model(&Bill{}).Scopes(activeBillScope).Where("room_id = ?", room.ID)
 	if ledgerColumnReady(db, "bills") {
 		q = q.Where("org_id = ?", room.LedgerID)
 	}
@@ -275,7 +275,7 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 			}
 			next := nextBillPeriodAfter(last, months)
 			var nb Bill
-			nq := db.Where("room_id = ? AND period = ?", room.ID, next)
+			nq := db.Model(&Bill{}).Scopes(activeBillScope).Where("room_id = ? AND period = ?", room.ID, next)
 			if ledgerColumnReady(db, "bills") {
 				nq = nq.Where("org_id = ?", room.LedgerID)
 			}
@@ -329,12 +329,24 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 	}
 	item.ExpectedAmount = expectedBillAmount(db, room, cfg, period)
 	var existing Bill
-	eq := db.Where("room_id = ? AND period = ?", room.ID, period)
+	eq := db.Model(&Bill{}).Scopes(activeBillScope).Where("room_id = ? AND period = ?", room.ID, period)
 	if ledgerColumnReady(db, "bills") {
 		eq = eq.Where("org_id = ?", room.LedgerID)
 	}
 	if err := eq.First(&existing).Error; err == nil {
 		item.BillID = existing.ID
+		// 含结转、自定义收费或合并欠账的账单使用真实应付；普通周期账单仍保留
+		// 既有周期预计口径（例如年付中间月提醒展示整年固定费 + 当月包月水费）。
+		if normalizeCalculationMode(existing.CalculationMode) == calculationModeManual ||
+			existing.CarryIn != 0 || existing.ExtraAmount > feeTolerance {
+			item.ExpectedAmount = existing.Payable
+		}
+		if (cfg.AnchorDay > 1 || normalizeCalculationMode(existing.CalculationMode) == calculationModeManual) && len(existing.CoverageEnd) == 10 {
+			if end, ok := parseCoverageDate(existing.CoverageEnd, true); ok {
+				item.DueDate = end.AddDate(0, 0, 1).Format("2006-01-02")
+				item.DaysLeft = int(end.AddDate(0, 0, 1).Sub(today).Hours() / 24)
+			}
+		}
 	}
 	return item
 }

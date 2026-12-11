@@ -3,8 +3,11 @@ package database
 import "time"
 
 type User struct {
-	ID          uint   `gorm:"primarykey"`
-	Username    string `gorm:"uniqueIndex;not null"`
+	ID       uint   `gorm:"primarykey"`
+	Username string `gorm:"uniqueIndex;not null"`
+	// DisplayName 是展示用昵称；为空时所有读取接口回退到 Username。
+	// 不参与登录、权限或唯一性判断，旧账号无需数据迁移。
+	DisplayName string
 	Password    string `gorm:"not null"`
 	Role        string `gorm:"default:user"`
 	Status      int    `gorm:"default:1"`
@@ -23,7 +26,7 @@ type User struct {
 	//
 	// 只对 Role=admin 且 IsSuper=false 的账号有意义；超管忽略此字段（拥有全部权限）。
 	// 空数组 = 该管理员没有任何管理权限（等同被降权但仍是管理员角色）。
-	AdminPerms []string `gorm:"serializer:json"`
+	AdminPerms  []string `gorm:"serializer:json"`
 	APIKey      string
 	AuthVersion uint `gorm:"not null;default:1"`
 	// Phone 是注册时填写的手机号，**只作联系/认人用途**（管理员在用户列表里

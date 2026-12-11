@@ -9,6 +9,7 @@ import { getBillingDefaults } from '../api/rental'
 import type { RoomBilling } from '../api/rental'
 import { cycleLabel, cycleMonths, normalizeCycle, type PayCycle } from './cycle'
 import { normalizePaymentRounding, type PaymentRoundingMode } from './payment'
+import { formatMoney } from './meterDisplay'
 
 export type WaterMode = 'meter' | 'monthly'
 
@@ -44,6 +45,8 @@ export interface BillingDefaults {
   payDay: number
   /** 默认提前提醒天数 */
   remindDays: number
+  /** 是否启用水表（2026-12-10 粉丝需求：远程水表维护成本高，可整块关掉） */
+  waterEnabled: boolean
   /** 是否启用电表（2026-10-30 粉丝反馈：用不到的表可以关掉，界面不再出现） */
   elecEnabled: boolean
   /** 是否启用燃气表（同上） */
@@ -57,7 +60,7 @@ export const defaultBilling: BillingDefaults = {
   elecPrice: 1.2, elecPeakPrice: 1.5, elecValleyPrice: 0.6, gasPrice: 3.5,
   payCycle: 'monthly', payDay: 0, remindDays: 3,
   // 表种默认启用：与后端 ConfigDef 默认值一致，避免首屏闪一下再消失。
-  elecEnabled: true, gasEnabled: true,
+  waterEnabled: true, elecEnabled: true, gasEnabled: true,
   paymentRounding: 'off',
 }
 
@@ -89,6 +92,7 @@ export async function fetchBillingDefaults(): Promise<BillingDefaults> {
       remindDays: Number.isFinite(remindDays) && remindDays >= 0 ? remindDays : defaultBilling.remindDays,
       // 表种开关：服务端只在显式配置过时才回键，缺省按启用（不能写成 === true
       // 那种严格判断，否则老台账会被误判成「已关闭」而隐藏整块抄表输入）。
+      waterEnabled: d.water_enabled !== false,
       elecEnabled: d.elec_enabled !== false,
       gasEnabled: d.gas_enabled !== false,
       paymentRounding: normalizePaymentRounding(d.payment_rounding),
@@ -98,11 +102,9 @@ export async function fetchBillingDefaults(): Promise<BillingDefaults> {
   }
 }
 
-/** 数字展示：整数省略小数位，否则最多两位 */
+/** 金额展示：统一跟随业务配置 amount_decimals。 */
 export function numText(v: number | undefined | null): string {
-  const n = Number(v || 0)
-  // 固定两位小数（带千分位），全应用金额与读数统一口径
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return formatMoney(v)
 }
 
 /** 水费金额单位：按吨 元/吨，包月 元/月 */

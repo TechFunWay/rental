@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -28,6 +29,54 @@ func setupAuditDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestLogStrictReturnsWriteErrorWhileLogRemainsBestEffort(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupAuditDB(t)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/test", nil)
+	c.Set("userID", uint(7))
+	c.Set("username", "alice")
+
+	callbackName := "test:fail_audit_write"
+	if err := db.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_logs" || (tx.Statement.Schema != nil && tx.Statement.Schema.Name == "AuditLog") {
+			tx.AddError(errors.New("injected audit write failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Callback().Create().Remove(callbackName)
+
+	if err := LogStrict(db, c, "strict_failure", "test", 1, "must fail"); err == nil {
+		t.Fatal("LogStrict() error = nil, want injected write failure")
+	}
+	// Log has no return value by design: a failed ordinary audit must not panic
+	// or prevent the caller from continuing.
+	Log(db, c, "ordinary_failure", "test", 2, "best effort")
+
+	var count int64
+	if err := db.Model(&database.AuditLog{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("audit rows after injected failures = %d, want 0", count)
+	}
+
+	if err := db.Callback().Create().Remove(callbackName); err != nil {
+		t.Fatal(err)
+	}
+	if err := LogStrict(db, c, "strict_success", "test", 3, "persisted"); err != nil {
+		t.Fatalf("LogStrict() after recovery: %v", err)
+	}
+	if err := db.Model(&database.AuditLog{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("audit rows after recovery = %d, want 1", count)
+	}
 }
 
 func TestMutationLoggerRecordsSuccessfulWritesOnce(t *testing.T) {

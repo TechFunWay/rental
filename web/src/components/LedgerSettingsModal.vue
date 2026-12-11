@@ -115,6 +115,14 @@ const SETTING_GROUPS: SettingGroup[] = [
     title: '表种',
     items: [
       {
+        key: 'rental_water_enabled', label: '启用水表', type: 'select',
+        hint: '关掉后抄表记录、抄表开票、账单列表与编辑、房源表单都不再出现水表，新生成的账单也不再收水费；已开出的账单是快照，金额与单据不变。远程水表需要锂电池与定期维护、个人物业成本较高时可按需关闭；水对初期消防有兜底作用，消防完善的小区可自行取舍。',
+        options: [
+          { value: 'true', label: '启用（抄水表、收水费）' },
+          { value: 'false', label: '关闭（用不到水表）' },
+        ],
+      },
+      {
         key: 'rental_elec_enabled', label: '启用电表', type: 'select',
         hint: '关掉后抄表记录、抄表开票、账单列表与编辑、房源表单都不再出现电表，新生成的账单也不再收电费；已开出的账单是快照，金额与单据不变。',
         options: [

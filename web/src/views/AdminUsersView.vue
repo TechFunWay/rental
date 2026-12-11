@@ -97,39 +97,54 @@
         <div class="flex items-center gap-2 w-full sm:w-auto">
           <div class="relative flex-1 sm:flex-none">
             <svg class="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-            <input v-model="search" type="text" placeholder="搜索用户名..." class="input-field !pl-10 sm:w-64" @keyup.enter="reload" />
+            <input v-model="search" type="text" placeholder="搜索昵称/用户名..." class="input-field !pl-10 sm:w-64" @keyup.enter="reload" />
           </div>
           <button @click="reload" class="btn-brand whitespace-nowrap">搜索</button>
+          <button type="button" @click="resetFilters" class="btn-ghost whitespace-nowrap">重置</button>
         </div>
+      </div>
+
+      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+        <span class="text-xs text-muted-foreground">共 {{ total }} 个账号</span>
+        <TableColumnSettings
+          class="hidden md:inline-flex"
+          :columns="userColumns"
+          :visible="isVisible"
+          :toggle="toggleColumn"
+          :reset="resetColumns"
+          :sticky-action="stickyAction"
+          :toggle-sticky-action="toggleStickyAction"
+          show-sticky-toggle
+        />
       </div>
 
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
-              <th class="py-3.5 px-4 font-semibold">用户</th>
-              <th class="py-3.5 px-4 font-semibold">角色</th>
-              <th class="py-3.5 px-4 font-semibold">状态</th>
-              <th class="py-3.5 px-4 font-semibold">创建时间</th>
-              <th class="py-3.5 px-6 font-semibold text-right">操作</th>
+              <th v-if="isVisible('user')" class="py-3.5 px-4 font-semibold">用户</th>
+              <th v-if="isVisible('role')" class="py-3.5 px-4 font-semibold">角色</th>
+              <th v-if="isVisible('status')" class="py-3.5 px-4 font-semibold">状态</th>
+              <th v-if="isVisible('created_at')" class="py-3.5 px-4 font-semibold">创建时间</th>
+              <th class="py-3.5 px-6 font-semibold text-right" :class="{ 'sticky-action-column': stickyAction }">操作</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="user in users" :key="user.id" class="hover:bg-muted/50 transition-colors">
-              <td class="py-3.5 px-6">
+              <td v-if="isVisible('user')" class="py-3.5 px-6">
                 <div class="flex items-center gap-3">
-                  <div class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-xs shrink-0" :class="avatarClass(user.username)">
-                    {{ user.username.charAt(0).toUpperCase() }}
+                  <div class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-xs shrink-0" :class="avatarClass(user.display_name || user.username)">
+                    {{ (user.display_name || user.username).charAt(0).toUpperCase() }}
                   </div>
                   <div>
-                    <div class="font-semibold text-foreground">{{ user.username }}</div>
+                    <div class="font-semibold text-foreground truncate">{{ user.display_name || user.username }}</div>
                     <div class="text-xs text-muted-foreground">
-                      ID #{{ user.id }}<template v-if="user.phone"> · {{ user.phone }}</template>
+                      <template v-if="(user.display_name || user.username) !== user.username">@{{ user.username }} · </template>ID #{{ user.id }}<template v-if="user.phone"> · {{ user.phone }}</template>
                     </div>
                   </div>
                 </div>
               </td>
-              <td class="py-3.5 px-4">
+              <td v-if="isVisible('role')" class="py-3.5 px-4">
                 <span class="badge" :class="roleBadgeClass(user.role)">
                   {{ user.is_super ? '超级管理员' : roleLabel(user.role) }}
                 </span>
@@ -138,7 +153,7 @@
                   {{ (user.admin_perms || []).length ? `已授权 ${user.admin_perms.length} 项` : '未授权任何权限' }}
                 </div>
               </td>
-              <td class="py-3.5 px-4">
+              <td v-if="isVisible('status')" class="py-3.5 px-4">
                 <span v-if="user.status === 2" class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
                   <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>待审核
                 </span>
@@ -149,9 +164,12 @@
                   <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>禁用
                 </span>
               </td>
-              <td class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ user.created_at }}</td>
-              <td class="py-3.5 px-6">
+              <td v-if="isVisible('created_at')" class="py-3.5 px-4 text-muted-foreground whitespace-nowrap">{{ user.created_at }}</td>
+              <td class="py-3.5 px-6" :class="{ 'sticky-action-column': stickyAction }">
                 <div class="flex items-center justify-end gap-1">
+                  <button v-if="canTouch(user)" @click="openNamePanel(user)" title="编辑显示名" class="icon-btn hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-500/10">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                  </button>
                   <button v-if="canTouch(user)" @click="handleToggleStatus(user)" :title="user.status === 1 ? '禁用' : '启用'" class="icon-btn hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10">
                     <svg v-if="user.status === 1" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728L5.636 5.636"/></svg>
                     <svg v-else class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
@@ -175,7 +193,7 @@
               </td>
             </tr>
             <tr v-if="users.length === 0">
-              <td colspan="5" class="py-16 text-center text-sm text-muted-foreground">暂无用户数据</td>
+              <td :colspan="visibleUserColumns.length" class="py-16 text-center text-sm text-muted-foreground">暂无用户数据</td>
             </tr>
           </tbody>
         </table>
@@ -262,6 +280,30 @@
     />
   </div>
 
+    <!-- 编辑显示名：只改展示字段，不影响账号、角色、权限与手机号。 -->
+    <Modal v-model="showNamePanel" title="编辑显示名">
+      <div v-if="nameTarget" class="space-y-3">
+        <div class="rounded-xl border border-border bg-muted/50 px-3.5 py-3 text-xs text-muted-foreground">
+          账号 <span class="font-semibold text-foreground">@{{ nameTarget.username }}</span>
+        </div>
+        <label class="block">
+          <span class="block text-xs font-medium text-muted-foreground mb-1">显示名</span>
+          <input v-model="nameValue" type="text" class="input-field" placeholder="留空则使用用户名" :disabled="nameSaving" @keyup.enter="saveNamePanel" />
+        </label>
+        <div class="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+          <span>最多40个字符，保存时会自动去除首尾空白。</span>
+          <span class="tabular-nums shrink-0">{{ Array.from(nameValue).length }}/40</span>
+        </div>
+        <p v-if="nameError" class="text-sm text-destructive">{{ nameError }}</p>
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="btn-ghost flex-1" @click="showNamePanel = false">取消</button>
+          <button type="button" class="btn-brand flex-1" :disabled="nameSaving" @click="saveNamePanel">
+            {{ nameSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </Modal>
+
     <!-- 权限管理弹窗（2026-12-03）：超管把用户设为管理员，或给管理员勾选权限 -->
     <Modal v-model="showPermPanel" :title="permTarget ? '权限管理 · ' + permTarget.username : '权限管理'">
       <div v-if="permTarget" class="space-y-3">
@@ -320,6 +362,7 @@ import {
   getMyAdminPerms, setUserSuper, setUserAdminPerms, type AdminPermDef, type MyAdminPerms,
 } from '../api/user'
 import Modal from '../components/Modal.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { approveUser, getPendingUsers, rejectUser, type PendingUser } from '../api/ledger'
 import {
   approveLandlordApplication, getLandlordApplications, rejectLandlordApplication,
@@ -329,6 +372,8 @@ import { roleBadgeClass, roleLabel } from '../utils/role'
 import { passwordValidationError } from '../utils/password'
 import { toast } from '../utils/toast'
 import request from '../api/request'
+import { useAuthStore } from '../stores/auth'
+import { useResizableColumns } from '../composables/useResizableColumns'
 
 const users = ref<any[]>([])
 // 当前账号的管理权限（决定「权限管理」按钮是否显示）
@@ -340,6 +385,16 @@ const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
 const totalPages = computed(() => Math.ceil(total.value / pageSize.value) || 1)
+
+const userColumns = [
+  { key: 'user', label: '用户', defaultWidth: 280, minWidth: 220 },
+  { key: 'role', label: '角色', defaultWidth: 150, minWidth: 110 },
+  { key: 'status', label: '状态', defaultWidth: 110, minWidth: 90 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 180, minWidth: 150 },
+  { key: 'operation', label: '操作', defaultWidth: 220, minWidth: 180, hideable: false },
+]
+const { isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction } = useResizableColumns('admin-users', userColumns)
+const visibleUserColumns = computed(() => userColumns.filter((column) => column.key === 'operation' || isVisible(column.key)))
 
 const pendingUsers = ref<PendingUser[]>([])
 
@@ -355,6 +410,13 @@ const permIsSuper = ref(false)
 const permChecked = ref<string[]>([])
 const permSaving = ref(false)
 const permError = ref('')
+
+const showNamePanel = ref(false)
+const nameTarget = ref<any>(null)
+const nameValue = ref('')
+const nameSaving = ref(false)
+const nameError = ref('')
+const authStore = useAuthStore()
 
 const permDefs = computed<AdminPermDef[]>(() => myPerms.value.all || [])
 
@@ -383,6 +445,41 @@ async function loadMyPerms() {
 function canTouch(user: any): boolean {
   if (myPerms.value.is_super) return true
   return !(user.role === 'admin' && user.is_super)
+}
+
+function openNamePanel(user: any) {
+  nameError.value = ''
+  nameTarget.value = user
+  nameValue.value = user.display_name || user.username
+  showNamePanel.value = true
+}
+
+async function saveNamePanel() {
+  if (!nameTarget.value) return
+  nameError.value = ''
+  const normalized = nameValue.value.trim()
+  if (Array.from(normalized).length > 40) {
+    nameError.value = '显示名不能超过40个字符'
+    return
+  }
+  nameSaving.value = true
+  try {
+    const res = await updateUser(nameTarget.value.id, { display_name: normalized })
+    if (res.data?.code === 0) {
+      if (Number(nameTarget.value.id) === Number(authStore.user?.id)) {
+        authStore.setDisplayName(normalized || nameTarget.value.username)
+      }
+      showNamePanel.value = false
+      toast('显示名已保存')
+      await loadUsers()
+    } else {
+      nameError.value = res.data?.message || '保存显示名失败'
+    }
+  } catch (err: any) {
+    nameError.value = err.response?.data?.message || '保存显示名失败'
+  } finally {
+    nameSaving.value = false
+  }
 }
 
 function openPermPanel(user: any) {
@@ -509,6 +606,11 @@ async function loadUsers() {
 function reload() {
   page.value = 1
   loadUsers()
+}
+
+function resetFilters() {
+  search.value = ''
+  reload()
 }
 
 function prevPage() {

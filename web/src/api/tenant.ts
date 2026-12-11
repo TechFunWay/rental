@@ -9,6 +9,7 @@
 import request from './request'
 import { currentLedgerQuery } from '../stores/ledger'
 import type { Bill } from './rental'
+import type { MeterDisplayConfig } from '../utils/meterDisplay'
 
 // ---------- 类型 ----------
 
@@ -21,6 +22,7 @@ export interface PortalStatus {
   tenant_name?: string
   ledger_name?: string
   room_label?: string
+  meter_display?: MeterDisplayConfig
 }
 
 /** 我的登记资料（只读视图；证件号服务端已脱敏）。 */

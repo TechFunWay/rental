@@ -1,0 +1,54 @@
+import request from './request'
+import { download, exportFilename, withLedgerUrl } from './rental'
+
+export interface MeterExportParams {
+  period_from?: string
+  period_to?: string
+  community?: string
+  building?: string
+  unit?: string
+  floor?: string
+  room_id?: number
+  ids?: number[]
+}
+
+export interface PaymentExportParams {
+  period_from?: string
+  period_to?: string
+  keyword?: string
+  community?: string
+  building?: string
+  unit?: string
+  floor?: string
+  room_id?: number
+  /** 勾选导出：只导这些收款记录（2026-12-10 用户要求所有列表支持勾选） */
+  ids?: string
+}
+
+function queryOf(params: MeterExportParams | PaymentExportParams) {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) {
+      for (const item of value) q.append(key, String(item))
+    } else if (value !== undefined && value !== '') {
+      q.set(key, String(value))
+    }
+  }
+  const qs = q.toString()
+  return qs ? `?${qs}` : ''
+}
+
+export function exportMeterRecords(params: MeterExportParams = {}) {
+  download(withLedgerUrl(`/api/rental/meter-records/export${queryOf(params)}`), exportFilename('抄表记录'), true)
+}
+
+export function batchDeleteMeterRecords(ids: number[]) {
+  return request.post<{ code: number; message: string; data: { deleted: number } }>(
+    withLedgerUrl('/api/rental/meter-records/batch-delete'),
+    { ids },
+  )
+}
+
+export function exportPayments(params: PaymentExportParams = {}) {
+  download(withLedgerUrl(`/api/rental/payments/export${queryOf(params)}`), exportFilename('收款记录'), true)
+}

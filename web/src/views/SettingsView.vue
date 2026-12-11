@@ -10,12 +10,48 @@
       <div v-for="i in 4" :key="i" class="h-20 rounded-xl bg-muted animate-pulse"></div>
     </div>
 
-    <ConfigGroupList
-      v-else
-      ref="listRef"
-      :items="items"
-      @save="handleSave"
-    />
+    <template v-else>
+      <section class="surface rounded-2xl p-3.5 sm:p-6">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 class="text-sm sm:text-base font-bold text-foreground">个人资料</h2>
+            <p class="text-[11px] sm:text-sm text-muted-foreground mt-1">
+              显示名用于收据开单人等展示场景；留空时使用用户名。
+            </p>
+          </div>
+          <span class="text-[11px] text-muted-foreground">用户名 {{ profile?.username || authStore.user?.username || '—' }}</span>
+        </div>
+
+        <form class="mt-3 flex flex-col sm:flex-row sm:items-end gap-2" @submit.prevent="saveProfile">
+          <label class="flex-1 min-w-0">
+            <span class="block text-xs font-medium text-muted-foreground mb-1">显示名</span>
+            <input
+              v-model="displayName"
+              type="text"
+              class="input-field"
+              placeholder="请输入显示名，最多40个字符"
+              :disabled="profileSaving"
+            />
+          </label>
+          <button type="submit" class="btn-brand !px-3 !py-2 text-[13px] sm:!px-4 sm:!py-2.5 sm:text-sm" :disabled="profileSaving">
+            {{ profileSaving ? '保存中…' : '保存显示名' }}
+          </button>
+        </form>
+        <div class="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+          <span>支持中文、英文和 emoji，保存时会自动去除首尾空白。</span>
+          <span class="tabular-nums shrink-0">{{ displayNameLength }}/40</span>
+        </div>
+        <p v-if="profileError" class="mt-2 text-xs text-destructive">{{ profileError }}</p>
+      </section>
+
+      <ConfigGroupList
+        class="mt-4"
+        ref="listRef"
+        :items="items"
+        @save="handleSave"
+      />
+      <ReceiptFieldsCard v-if="authStore.isLandlord" class="mt-4" />
+    </template>
 
     <!-- 收费项目（共享业务数据）：无业务权限的用户不展示；
          租房设置（水价电价等）已升级为系统级，管理员到「系统配置」页维护 -->
@@ -35,8 +71,8 @@
             <h3 class="text-sm font-bold text-foreground">支持开发者</h3>
             <p class="text-sm text-muted-foreground mt-1 leading-relaxed">
               这个应用免费、无广告，数据完全保存在你自己的设备上。
-              如果它帮到了你，欢迎请作者喝杯咖啡——金额随意，1 元也是心意；
-              <strong class="text-foreground">不赞赏不影响任何功能</strong>。
+              它对你有多大价值，就按你认可的价格自愿支持；
+              <strong class="text-foreground">也可以不给，不影响使用</strong>。
             </p>
             <p v-if="supportStore.donateSupported" class="text-xs text-emerald-500 mt-2">❤ 感谢你的支持，这也太暖了</p>
           </div>
@@ -50,17 +86,20 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../components/PageHeader.vue'
 import ConfigGroupList from '../components/ConfigGroupList.vue'
 import FeeItemsCard from '../components/FeeItemsCard.vue'
 import NotifyChannelsCard from '../components/NotifyChannelsCard.vue'
+import ReceiptFieldsCard from '../components/ReceiptFieldsCard.vue'
 import { getUserConfigMeta, updateConfig } from '../api/config'
 import type { ConfigMeta } from '../api/config'
 import { useThemeStore } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import { useSupportStore } from '../stores/support'
+import { getProfile, updateProfile, type UserProfile } from '../api/user'
+import { toast } from '../utils/toast'
 
 const authStore = useAuthStore()
 const ledgerStore = useLedgerStore()
@@ -69,23 +108,70 @@ const items = ref<ConfigMeta[]>([])
 const loading = ref(false)
 const errorMsg = ref('')
 const listRef = ref<InstanceType<typeof ConfigGroupList> | null>(null)
+const profile = ref<UserProfile | null>(null)
+const displayName = ref('')
+const profileSaving = ref(false)
+const profileError = ref('')
+const displayNameLength = computed(() => Array.from(displayName.value).length)
 
-onMounted(loadMeta)
+onMounted(loadPage)
 
-async function loadMeta() {
+async function loadPage() {
   loading.value = true
   errorMsg.value = ''
+  profileError.value = ''
   try {
-    const res = await getUserConfigMeta()
-    if (res.data?.code === 0) {
-      items.value = Array.isArray(res.data.data) ? res.data.data : []
+    const [metaResult, profileResult] = await Promise.allSettled([getUserConfigMeta(), getProfile()])
+    if (metaResult.status === 'fulfilled') {
+      const res = metaResult.value
+      if (res.data?.code === 0) {
+        items.value = Array.isArray(res.data.data)
+          ? res.data.data.filter((item: ConfigMeta) => !['rental_receipt_settings', 'rental_bill_statement'].includes(item.key))
+          : []
+      } else {
+        errorMsg.value = res.data?.message || '加载配置失败'
+      }
     } else {
-      errorMsg.value = res.data?.message || '加载配置失败'
+      errorMsg.value = '加载配置失败'
     }
-  } catch (err: any) {
-    errorMsg.value = err.response?.data?.message || '网络错误'
+    if (profileResult.status === 'fulfilled') {
+      const res = profileResult.value
+      if (res.data?.code === 0 && res.data.data) {
+        profile.value = res.data.data as UserProfile
+        displayName.value = profile.value.display_name || profile.value.username
+      } else {
+        profileError.value = res.data?.message || '加载个人资料失败'
+      }
+    } else {
+      profileError.value = '加载个人资料失败'
+    }
   } finally {
     loading.value = false
+  }
+}
+
+async function saveProfile() {
+  profileError.value = ''
+  const normalized = displayName.value.trim()
+  if (Array.from(normalized).length > 40) {
+    profileError.value = '显示名不能超过40个字符'
+    return
+  }
+  profileSaving.value = true
+  try {
+    const res = await updateProfile(normalized)
+    if (res.data?.code === 0 && res.data.data) {
+      profile.value = res.data.data as UserProfile
+      displayName.value = normalized
+      authStore.setDisplayName(profile.value.display_name)
+      toast('显示名已保存')
+    } else {
+      profileError.value = res.data?.message || '保存显示名失败'
+    }
+  } catch (err: any) {
+    profileError.value = err.response?.data?.message || '网络错误'
+  } finally {
+    profileSaving.value = false
   }
 }
 

@@ -7,85 +7,129 @@
     </PageHeader>
 
     <!-- 筛选：桌面平铺，手机收成一行摘要 -->
-    <FilterPanel ref="filterRef" :summary="paymentsFilterSummary">
+    <FilterPanel ref="filterRef" :summary="paymentsFilterSummary" :active-count="paymentsFilterCount">
       <div class="flex flex-wrap items-center gap-3">
         <DateField v-model="periodFrom" type="month" class="!py-2 !w-[140px]" @change="load(1)" />
         <span class="text-xs text-muted-foreground shrink-0">至</span>
         <DateField v-model="periodTo" type="month" class="!py-2 !w-[140px]" @change="load(1)" />
-        <select v-model="community" class="input-field !py-2 !w-auto max-w-[150px]" @change="onCommunityChange">
-          <option value="">全部小区</option>
-          <option v-for="c in communityOptions" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <select v-model="roomId" class="input-field !py-2 !w-auto max-w-[150px]" @change="load(1)">
-          <option :value="0">全部房源</option>
-          <option v-for="r in roomOptions" :key="r.id" :value="r.id">{{ r.room_no }}</option>
-        </select>
+        <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
         <input v-model="keyword" class="input-field flex-1 min-w-[160px] !py-2" placeholder="搜索房号 / 租户 / 备注…" @keyup.enter="applyFilters" />
         <button class="btn-brand !py-2" @click="applyFilters">查询</button>
+        <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
         <div class="sm:ml-auto text-sm text-muted-foreground whitespace-nowrap w-full sm:w-auto">
-          本页合计：<strong class="text-emerald-600 dark:text-emerald-400 tabular-nums">{{ fmt(pageSum) }}</strong> 元
+          本页合计：<strong class="text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatMoney(pageSum) }}</strong> 元
         </div>
       </div>
     </FilterPanel>
 
     <!-- 收款列表 -->
-    <div class="surface rounded-2xl overflow-hidden">
+    <div class="surface rounded-2xl overflow-visible">
+      <!-- 功能按钮行：表格卡片顶部 -->
+      <ListActionBar>
+        <button type="button" class="btn-ghost" @click="exportList">导出记录{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          已选 {{ selectedCount }} 条
+          <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
+        </span>
+        <template #extra>
+          <TableColumnSettings
+            class="hidden md:inline-flex"
+            :columns="paymentColumns"
+            :visible="isVisible"
+            :toggle="toggleColumn"
+            :reset="resetColumns"
+            :reset-widths="resetWidths"
+          />
+        </template>
+      </ListActionBar>
       <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="rows.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         还没有收款记录。到「抄表」模块抄表开票，或在账单里登记收款。
       </div>
       <template v-else>
         <!-- 桌面端：表格 -->
-        <div class="hidden md:block overflow-x-auto">
-          <table class="w-full text-sm">
+        <TableScroll class="hidden md:block" label="收款记录横向滚动区域">
+          <table class="w-full text-sm table-fixed" :style="tableStyle(visiblePaymentColumnKeys, 44)">
+            <colgroup>
+              <col style="width: 44px" />
+              <col v-for="column in visiblePaymentColumns" :key="column.key" :style="{ width: `${widths[column.key]}px` }" />
+            </colgroup>
             <thead>
               <tr class="text-left text-muted-foreground border-b border-border bg-muted/40">
-                <th class="py-3 px-4 font-medium whitespace-nowrap">收款时间</th>
-                <th class="py-3 px-4 font-medium whitespace-nowrap">房号</th>
-                <th class="py-3 px-4 font-medium whitespace-nowrap">租户</th>
-                <th class="py-3 px-4 font-medium whitespace-nowrap">账期</th>
-                <th class="py-3 px-4 font-medium">缴费明细</th>
-                <th class="py-3 px-4 font-medium text-right whitespace-nowrap">金额（元）</th>
-                <th class="py-3 px-4 font-medium">备注</th>
+                <th class="w-11 px-3 py-3 text-center font-medium">
+                  <SelectionCheckbox label="选择本页全部收款记录" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+                </th>
+                <th v-if="isVisible('paid_at')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('paid_at')">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('paid_at')">收款时间<span class="text-[10px]">{{ sortMark('paid_at') }}</span></button>
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整收款时间列宽" @pointerdown="startResize($event, 'paid_at')" @keydown="resizeKeydown($event, 'paid_at')" @dblclick.stop="resetColumn('paid_at')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('room_no')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('room_no')">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房号<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房号列宽" @pointerdown="startResize($event, 'room_no')" @keydown="resizeKeydown($event, 'room_no')" @dblclick.stop="resetColumn('room_no')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('tenant_name')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('tenant_name')">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('tenant_name')">租户<span class="text-[10px]">{{ sortMark('tenant_name') }}</span></button>
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整租户列宽" @pointerdown="startResize($event, 'tenant_name')" @keydown="resizeKeydown($event, 'tenant_name')" @dblclick.stop="resetColumn('tenant_name')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('period')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('period')">
+                  <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('period')">账期<span class="text-[10px]">{{ sortMark('period') }}</span></button>
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整账期列宽" @pointerdown="startResize($event, 'period')" @keydown="resizeKeydown($event, 'period')" @dblclick.stop="resetColumn('period')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('items')" class="relative py-3 px-4 font-medium">
+                  缴费明细
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整缴费明细列宽" @pointerdown="startResize($event, 'items')" @keydown="resizeKeydown($event, 'items')" @dblclick.stop="resetColumn('items')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('amount')" class="relative py-3 px-4 font-medium text-right whitespace-nowrap" :aria-sort="sortAria('amount')">
+                  <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('amount')">金额（元）<span class="text-[10px]">{{ sortMark('amount') }}</span></button>
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整金额列宽" @pointerdown="startResize($event, 'amount')" @keydown="resizeKeydown($event, 'amount')" @dblclick.stop="resetColumn('amount')" @click.stop></span>
+                </th>
+                <th v-if="isVisible('note')" class="relative py-3 px-4 font-medium">
+                  备注
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'note')" @keydown="resizeKeydown($event, 'note')" @dblclick.stop="resetColumn('note')" @click.stop></span>
+                </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
-              <tr v-for="p in rows" :key="p.id" class="hover:bg-muted/30 transition-colors">
-                <td class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ fmtTime(p.paid_at) }}</td>
-                <td class="py-3 px-4 font-semibold text-foreground whitespace-nowrap">{{ p.room_no || '—' }}</td>
-                <td class="py-3 px-4 text-foreground whitespace-nowrap">{{ p.tenant_name || '—' }}</td>
-                <td class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ p.period || '—' }}</td>
-                <td class="py-3 px-4">
+              <tr v-for="p in rows" :key="p.id" class="hover:bg-muted/30 transition-colors" :class="isSelected(p.id) ? 'bg-brand-500/[0.06]' : ''">
+                <td class="px-3 py-3 text-center">
+                  <SelectionCheckbox :label="`选择 ${p.room_no} ${p.period} 收款记录`" :checked="isSelected(p.id)" @change="toggle(p.id)" />
+                </td>
+                <td v-if="isVisible('paid_at')" class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ fmtTime(p.paid_at) }}</td>
+                <td v-if="isVisible('room_no')" class="py-3 px-4 font-semibold text-foreground whitespace-nowrap">{{ p.room_no || '—' }}</td>
+                <td v-if="isVisible('tenant_name')" class="py-3 px-4 text-foreground whitespace-nowrap truncate" :title="p.tenant_name">{{ p.tenant_name || '—' }}</td>
+                <td v-if="isVisible('period')" class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ p.period || '—' }}</td>
+                <td v-if="isVisible('items')" class="py-3 px-4">
                   <div v-if="p.items.length" class="flex flex-wrap gap-1">
                     <span v-for="(it, i) in p.items" :key="i" class="badge !px-1.5 !py-0.5 text-[11px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">
-                      {{ it.name }} {{ fmt(it.amount) }} 元
+                      {{ it.name }} {{ formatMoney(it.amount) }} 元
                     </span>
                   </div>
                   <span v-else class="text-xs text-muted-foreground">未按项目分摊（历史收款）</span>
                 </td>
-                <td class="py-3 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{{ fmt(p.amount) }}</td>
-                <td class="py-3 px-4 text-muted-foreground text-xs max-w-[160px] truncate" :title="p.note">{{ p.note || '—' }}</td>
+                <td v-if="isVisible('amount')" class="py-3 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{{ formatMoney(p.amount) }}</td>
+                <td v-if="isVisible('note')" class="py-3 px-4 text-muted-foreground text-xs max-w-[160px] truncate" :title="p.note">{{ p.note || '—' }}</td>
               </tr>
             </tbody>
           </table>
-        </div>
+        </TableScroll>
 
         <!-- 手机端：卡片列表 -->
         <div class="md:hidden p-2 space-y-1.5">
-          <div v-for="p in rows" :key="p.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
+          <div v-for="p in rows" :key="p.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5" :class="isSelected(p.id) ? 'ring-1 ring-brand-500/40' : ''">
             <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
+              <SelectionCheckbox class="mt-0.5" :label="`选择 ${p.room_no} ${p.period} 收款记录`" :checked="isSelected(p.id)" @change="toggle(p.id)" />
+              <div class="min-w-0 flex-1">
                 <span class="text-sm font-semibold text-foreground">{{ p.room_no || '—' }}</span>
                 <span class="text-[11px] text-muted-foreground ml-1.5">{{ p.tenant_name || '' }} · {{ p.period || '—' }}</span>
               </div>
               <div class="text-right shrink-0">
-                <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">+{{ fmt(p.amount) }}</div>
+                <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">+{{ formatMoney(p.amount) }}</div>
                 <div class="text-[10px] text-muted-foreground tabular-nums">{{ fmtTime(p.paid_at) }}</div>
               </div>
             </div>
             <div v-if="p.items.length" class="flex flex-wrap gap-1">
               <span v-for="(it, i) in p.items" :key="i" class="badge !px-1.5 !py-0.5 text-[11px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">
-                {{ it.name }} {{ fmt(it.amount) }} 元
+                {{ it.name }} {{ formatMoney(it.amount) }} 元
               </span>
             </div>
             <div v-if="p.note" class="text-[11px] text-muted-foreground truncate" :title="p.note">备注 {{ p.note }}</div>
@@ -98,62 +142,124 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import DateField from '../components/DateField.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ListActionBar from '../components/ListActionBar.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import { useTableSelection } from '../composables/useTableSelection'
 import Pagination from '../components/Pagination.vue'
-import { getAllRooms, getPayments, getRooms, type PaymentRecord, type RoomView } from '../api/rental'
+import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
+import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
+import TableScroll from '../components/TableScroll.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
+import { useResizableColumns } from '../composables/useResizableColumns'
+import { exportPayments } from '../api/rentalP1'
+import { getAllRooms, getPayments, type PaymentRecord, type RoomView, type SortOrder } from '../api/rental'
+import { formatMoney } from '../utils/meterDisplay'
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 
 // 查询后手机端收起筛选面板，与其他列表页一致
 function applyFilters() {
+  clearSelection()
   load(1)
   filterRef.value?.collapse()
 }
 
+function resetFilters() {
+  clearSelection()
+  const cascadeChanged = roomCascadeFilterCount(cascade.value) > 0
+  periodFrom.value = ''
+  periodTo.value = ''
+  keyword.value = ''
+  cascade.value = emptyRoomCascade()
+  if (!cascadeChanged) load(1)
+  filterRef.value?.collapse()
+}
+
 const rows = ref<PaymentRecord[]>([])
+// 列表勾选（2026-12-10 用户要求所有数据列表支持勾选）：导出记录时只导勾选的。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle, toggleAllPage, clear: clearSelection } = useTableSelection(rows)
 const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+const sortKey = ref('')
+const sortOrder = ref<SortOrder>('asc')
+const paymentColumns = [
+  { key: 'paid_at', label: '收款时间', defaultWidth: 130, minWidth: 110 },
+  { key: 'room_no', label: '房号', defaultWidth: 100, minWidth: 80 },
+  { key: 'tenant_name', label: '租户', defaultWidth: 140, minWidth: 100 },
+  { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
+  { key: 'items', label: '缴费明细', defaultWidth: 280, minWidth: 180 },
+  { key: 'amount', label: '金额（元）', defaultWidth: 130, minWidth: 110 },
+  { key: 'note', label: '备注', defaultWidth: 180, minWidth: 120 },
+]
+const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns } = useResizableColumns('payments', paymentColumns)
+const visiblePaymentColumns = computed(() => paymentColumns.filter((column) => isVisible(column.key)))
+const visiblePaymentColumnKeys = computed(() => visiblePaymentColumns.value.map((column) => column.key))
 const periodFrom = ref('')
 const periodTo = ref('')
 const keyword = ref('')
-// 小区/村组 + 房源筛选：房源选项随小区收窄（收款挂账单，服务端按账单的房源反查）
 const allRooms = ref<RoomView[]>([])
-const community = ref('')
-const roomId = ref(0)
-const communityOptions = computed(() => [...new Set(allRooms.value.map((r) => r.community).filter(Boolean))])
-const roomOptions = computed(() =>
-  community.value ? allRooms.value.filter((r) => r.community === community.value) : allRooms.value,
-)
-
-function onCommunityChange() {
-  if (roomId.value && !roomOptions.value.some((r) => r.id === roomId.value)) roomId.value = 0
-  load(1)
-}
+const cascade = ref<RoomCascadeValue>(emptyRoomCascade())
+const community = computed(() => cascade.value.community)
+const roomId = computed(() => cascade.value.roomId)
+watch(cascade, () => load(1), { deep: true })
 
 const paymentsFilterSummary = computed(() =>
   [
     periodFrom.value || '开始不限',
     periodTo.value ? `至 ${periodTo.value}` : null,
     community.value || null,
+    cascade.value.building || null,
+    cascade.value.unit || null,
+    cascade.value.floor || null,
     roomId.value ? (allRooms.value.find((r) => r.id === roomId.value)?.room_no || '指定房源') : null,
     keyword.value ? `“${keyword.value}”` : null,
   ].filter(Boolean).join(' · ') || '全部收款',
 )
 
-const pageSum = computed(() => rows.value.reduce((sum, p) => sum + p.amount, 0))
+const paymentsFilterCount = computed(() => (periodFrom.value || periodTo.value ? 1 : 0) + (keyword.value ? 1 : 0) + roomCascadeFilterCount(cascade.value))
 
-function fmt(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
+const pageSum = computed(() => rows.value.reduce((sum, p) => sum + p.amount, 0))
 
 function fmtTime(s: string): string {
   return (s || '').slice(0, 10)
+}
+
+function toggleSort(key: string) {
+  if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  else {
+    sortKey.value = key
+    sortOrder.value = 'asc'
+  }
+  void load(1)
+}
+
+function sortAria(key: string) {
+  if (sortKey.value !== key) return 'none'
+  return sortOrder.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function sortMark(key: string) {
+  if (sortKey.value !== key) return '↕'
+  return sortOrder.value === 'asc' ? '↑' : '↓'
+}
+
+// 导出全部匹配记录（不受分页限制），筛选参数与列表逐项一致。
+// 导出收款记录：勾选了行就只导勾选的，未勾选按筛选导全部。
+function exportList() {
+  exportPayments({
+    period_from: periodFrom.value || undefined,
+    period_to: periodTo.value || undefined,
+    keyword: keyword.value,
+    ...roomCascadeParams(cascade.value),
+    ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+  })
 }
 
 async function load(p = page.value) {
@@ -164,8 +270,9 @@ async function load(p = page.value) {
       period_from: periodFrom.value || undefined,
       period_to: periodTo.value || undefined,
       keyword: keyword.value,
-      community: community.value || undefined,
-      room_id: roomId.value || undefined,
+      ...roomCascadeParams(cascade.value),
+      sort: sortKey.value || undefined,
+      order: sortKey.value ? sortOrder.value : undefined,
     })
     if (res.data?.code === 0) {
       rows.value = res.data.data.items || []

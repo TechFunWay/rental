@@ -25,4 +25,11 @@ func init() {
 			return upgradeAdminToSuper(db)
 		},
 	})
+	database.Upgrades = append(database.Upgrades, database.Upgrade{
+		Version: "0.9.15",
+		Name:    "现有管理员升级为超级管理员",
+		Upgrade: func(db *gorm.DB) error {
+			return upgradeAdminToSuper(db)
+		},
+	})
 }

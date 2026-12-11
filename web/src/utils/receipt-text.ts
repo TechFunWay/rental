@@ -16,20 +16,27 @@
 import {
   arrearsOf,
   carryInOf,
-  fmtMoney,
   isArrears,
   payableOf,
   type Bill,
   type BillItemDetail,
   type PropertyMeta,
 } from '../api/rental'
-import { coveredDateRange } from './cycle'
+import { coveredDateRange, cycleLabel } from './cycle'
+import { defaultReceiptSettings, normalizeReceiptSettings, type ReceiptSettings } from '../stores/receipt'
+import { formatMoney } from './meterDisplay'
 
 /** 后端 items 出参形状（单据与账单详情共用，见 bills.go billItemRows）。 */
-type ReceiptItems = Pick<BillItemDetail, 'key' | 'name' | 'amount' | 'detail' | 'receipt_hidden'>[] | undefined
+export type ReceiptItems = Pick<BillItemDetail, 'key' | 'name' | 'amount' | 'detail' | 'receipt_hidden'>[] | undefined
 
-function money(v: number): string {
-  return fmtMoney(v || 0)
+/** 防御性脱敏：服务端已保证只传脱敏值，这里再兜底一次，异常数据也不能进 TXT。 */
+export function safeMaskedIDCard(value: unknown): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  if (raw.includes('*')) return raw
+  const runes = Array.from(raw)
+  if (runes.length <= 10) return '*'.repeat(runes.length)
+  return runes.slice(0, 6).join('') + '*'.repeat(runes.length - 10) + runes.slice(-4).join('')
 }
 
 /**
@@ -37,17 +44,45 @@ function money(v: number): string {
  * 版式对齐纸质单据：抬头 → 基本信息 → 明细 → 合计 → 备注/落款，
  * 微信粘贴后无格式也能一眼读完，故只用换行与全角空格，不依赖列对齐。
  */
-export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyMeta | null): string {
+export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyMeta | null, settings?: ReceiptSettings): string {
+  // 不传 settings 保持旧调用逐字兼容；传入后按用户偏好渲染。
+  const config = settings ? normalizeReceiptSettings(settings) : defaultReceiptSettings()
+  const configured = !!settings
+  const show = (key: keyof ReceiptSettings['fields'], fallback = true) => configured ? config.fields[key] : fallback
+  const snapshot = bill as Bill & { issuer_name?: string; room_label?: string }
+  const roomLabel = snapshot.room_label?.trim() || bill.room_no || '—'
   const lines: string[] = []
   const head = property?.name?.trim() || '租金收费单据'
   lines.push(head)
-  lines.push(`${bill.period} 期租金及费用收缴凭证`)
+  lines.push(show('period') ? `${bill.period} 期租金及费用收缴凭证` : '租金及费用收缴凭证')
   if (bill.receipt_no) lines.push(`单据编号：${bill.receipt_no}`)
-  lines.push(`房号：${bill.room_no || '—'}　租户：${bill.tenant_name || '—'}`)
+  const basic: string[] = [`房号：${roomLabel}`]
+  if (show('tenant')) basic.push(`租户：${bill.tenant_name || '—'}`)
+  if (configured && show('period')) basic.push(`账期：${bill.period}`)
+  lines.push(basic.join('　'))
+  const contacts = (bill.tenant_contacts || []).filter((contact) => contact && (contact.name || contact.phone || contact.id_card_masked))
+  if (show('tenant') && contacts.length) {
+    lines.push('居住人联系信息：')
+    for (const contact of contacts) {
+      const parts = [contact.name || '—']
+      if (contact.phone) parts.push(`电话 ${contact.phone}`)
+      const maskedID = safeMaskedIDCard(contact.id_card_masked)
+      if (maskedID) parts.push(`证件号 ${maskedID}`)
+      lines.push(`　${parts.join('　')}`)
+    }
+  }
+  if (configured && show('cycle')) lines.push(`缴费周期：${cycleLabel(bill.pay_cycle)}`)
   // 计租区间（Gitee issue IKW41H 需求 3）：与 HTML 单据同一口径，写清这笔钱覆盖
   // 哪几天，季付/年付对账时不必再自己数月份。
   const range = coveredDateRange(bill.period, bill.pay_cycle, bill.coverage_end, bill.coverage_start)
-  if (range) lines.push(`计租区间：${range}`)
+  if (range && show('coverage')) lines.push(`计租区间：${range}`)
+  if (configured && show('issue_date')) lines.push(`开票日期：${new Date().toISOString().slice(0, 10)}`)
+  if (show('issuer', false) && snapshot.issuer_name) lines.push(`开单人：${snapshot.issuer_name}`)
+  if (configured) {
+    for (const field of config.custom_fields) {
+      if (field.enabled && field.label.trim() && field.value.trim()) lines.push(`${field.label}：${field.value}`)
+    }
+  }
 
   // 明细直接列后端 items（bill_items 出参，金额>0 才建行，含自定义项与押金，
   // 与合计同源；峰谷分时电费在 detail 里自带「峰/谷 读数 × 单价」全文，
@@ -66,39 +101,43 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
     lines.push('')
     lines.push('费用明细')
     for (const it of shown) {
-      const detail = it.detail ? `（${it.detail}）` : ''
-      lines.push(`　${it.name}　${money(it.amount)} 元${detail}`)
+      const detail = it.detail && (show('readings') || show('unit_price')) ? `（${it.detail}）` : ''
+      lines.push(`　${it.name}　${formatMoney(it.amount)} 元${detail}`)
     }
     if (hiddenCount) {
       // 与 RentalReceipt 同规则：被隐藏项目不单列、名目不写出，合并成一行「其他费用」。
-      lines.push(`　其他费用　${money(hiddenTotal)} 元（${hiddenCount} 项）`)
+      lines.push(`　其他费用　${formatMoney(hiddenTotal)} 元（${hiddenCount} 项）`)
     }
   }
 
   lines.push('')
-  lines.push(`合计　${money(bill.total_amount)} 元`)
+  lines.push(`合计　${formatMoney(bill.total_amount)} 元`)
   const carry = carryInOf(bill)
   if (carry) {
-    lines.push(`其中上期结转 ${carry > 0 ? '少收' : '多收'} ${money(Math.abs(carry))} 元`)
+    lines.push(`其中上期结转 ${carry > 0 ? '少收' : '多收'} ${formatMoney(Math.abs(carry))} 元`)
   }
-  lines.push(`本期应缴　${money(payableOf(bill))} 元`)
-  if (bill.paid_amount > 0) {
-    lines.push(`已收　${money(bill.paid_amount)} 元${bill.paid_at ? `（${String(bill.paid_at).slice(0, 10)}）` : ''}`)
+  lines.push(`本期应缴　${formatMoney(payableOf(bill))} 元`)
+  if (bill.paid_amount > 0 && show('paid')) {
+    lines.push(`已收　${formatMoney(bill.paid_amount)} 元${bill.paid_at ? `（${String(bill.paid_at).slice(0, 10)}）` : ''}`)
   }
-  if (isArrears(bill)) {
-    lines.push(`尚欠　${money(arrearsOf(bill))} 元`)
-  } else {
+  if (show('outstanding') && isArrears(bill)) {
+    lines.push(`尚欠　${formatMoney(arrearsOf(bill))} 元`)
+  } else if (show('outstanding')) {
     lines.push('已缴清')
   }
 
-  if (bill.remark) {
+  if (bill.remark && show('remark')) {
     lines.push('')
     lines.push(`备注：${bill.remark}`)
   }
-  if (property?.contact?.trim()) lines.push(`联系电话：${property.contact}`)
+  if (bill.statement?.trim()) {
+    lines.push('')
+    lines.push(`书面声明：${bill.statement.trim()}`)
+  }
+  if (property?.contact?.trim() && show('contact')) lines.push(`联系电话：${property.contact}`)
   if (property?.note?.trim()) lines.push(property.note)
   lines.push('')
-  lines.push('收款确认（出租方签字）：________')
+  if (show('signature')) lines.push('收款确认（出租方签字）：________')
   return lines.join('\n')
 }
 
@@ -109,9 +148,10 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
 export function billsBundleToText(
   property: PropertyMeta | null | undefined,
   bills: { bill: Bill; items?: ReceiptItems }[],
+  settings?: ReceiptSettings,
 ): string {
   return bills
-    .map((e) => billToText(e.bill, e.items, property))
+    .map((e) => billToText(e.bill, e.items, property, settings))
     .join('\n\n' + '─'.repeat(24) + '\n\n')
 }
 

@@ -161,6 +161,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
+import { useBusinessConfigStore } from '../stores/businessConfig'
 import { getPortalStatus, type PortalStatus } from '../api/tenant'
 
 // 租户门户外壳。刻意保持极简：租户只读自己的数据，没有台账、权限与业务录入，
@@ -169,6 +170,7 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const ledgerStore = useLedgerStore()
+const businessConfigStore = useBusinessConfigStore()
 
 const status = ref<PortalStatus | null>(null)
 
@@ -210,7 +212,10 @@ function isActive(name: string): boolean {
 onMounted(async () => {
   try {
     const res = await getPortalStatus()
-    if (res.data?.code === 0) status.value = res.data.data
+    if (res.data?.code === 0) {
+      status.value = res.data.data
+      businessConfigStore.setPortalMeterDisplay(res.data.data?.meter_display)
+    }
   } catch {
     // 顶栏的姓名是锦上添花：拉不到不影响门户各页正常渲染。
   }
@@ -219,6 +224,24 @@ onMounted(async () => {
 function handleLogout() {
   void authStore.endSession()
   ledgerStore.reset()
+  businessConfigStore.reset()
   router.push('/login')
 }
 </script>
+
+<style scoped>
+/* 桌面侧栏与 MainLayout 共用同一组导航样式。缺少这组 scoped 样式时，
+   RouterLink 只是 inline 元素，链接中心可能落在 nav 空白处，出现“点了没反应”。 */
+.nav-link {
+  @apply flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200;
+}
+.nav-link-active {
+  @apply bg-brand-gradient text-white shadow-glow;
+}
+.nav-link-idle {
+  @apply text-foreground hover:bg-muted;
+}
+.nav-icon {
+  @apply w-9 h-9 rounded-lg flex items-center justify-center transition-colors shrink-0;
+}
+</style>

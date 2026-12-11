@@ -3,6 +3,7 @@ package rental
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"testing"
 )
@@ -41,6 +42,194 @@ func TestMeterRecordUpsert(t *testing.T) {
 		"room_id": roomID, "period": "2026-7",
 	}); w.Code != http.StatusBadRequest {
 		t.Errorf("bad period = %d, want 400", w.Code)
+	}
+}
+
+func TestMeterRecordReadAtPreservedWhenOmitted(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("M-read-at", 1000, 0)
+
+	w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "read_at": "2026-07-05",
+		"water": 10, "elec": 20, "gas": 30,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+
+	// 只改读数、不传 read_at：保留该行原来的抄表时间。
+	w = env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07",
+		"water": 11, "elec": 21, "gas": 31,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("upsert without read_at: %d %s", w.Code, w.Body.String())
+	}
+	if got := field(t, decodeBody(t, w), "data", "read_at"); got != "2026-07-05" {
+		t.Fatalf("read_at = %v, want preserved 2026-07-05", got)
+	}
+	var rec MeterRecord
+	if err := env.db.Where("room_id = ? AND period = ?", roomID, "2026-07").First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.ReadAt != "2026-07-05" {
+		t.Fatalf("stored read_at = %q, want 2026-07-05", rec.ReadAt)
+	}
+
+	// 显式传空串才清空，避免与「没传」混淆。
+	w = env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "read_at": "",
+		"water": 12, "elec": 22, "gas": 32,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear read_at: %d %s", w.Code, w.Body.String())
+	}
+	if got := field(t, decodeBody(t, w), "data", "read_at"); got != "" {
+		t.Fatalf("read_at = %v, want explicitly cleared", got)
+	}
+}
+
+func TestMeterRecordRejectsInvalidReadings(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("M-invalid-reading", 1000, 0)
+
+	for _, fieldName := range []string{"water", "elec", "gas"} {
+		t.Run(fieldName+"_negative", func(t *testing.T) {
+			body := map[string]interface{}{
+				"room_id": roomID, "period": "2026-07", "water": 1, "elec": 2, "gas": 3,
+			}
+			body[fieldName] = -0.01
+			if w := env.do(http.MethodPost, "/api/rental/meter-records", body); w.Code != http.StatusBadRequest {
+				t.Fatalf("negative %s = %d, want 400: %s", fieldName, w.Code, w.Body.String())
+			}
+		})
+		t.Run(fieldName+"_empty", func(t *testing.T) {
+			body := map[string]interface{}{
+				"room_id": roomID, "period": "2026-07", "water": 1, "elec": 2, "gas": 3,
+			}
+			body[fieldName] = ""
+			if w := env.do(http.MethodPost, "/api/rental/meter-records", body); w.Code != http.StatusBadRequest {
+				t.Fatalf("empty %s = %d, want 400: %s", fieldName, w.Code, w.Body.String())
+			}
+		})
+	}
+
+	var n int64
+	env.db.Model(&MeterRecord{}).Where("room_id = ?", roomID).Count(&n)
+	if n != 0 {
+		t.Fatalf("invalid requests created %d records, want 0", n)
+	}
+	if w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "note": "完全空读数",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("empty create = %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	// 非法更新也不能覆盖已经保存好的原值。
+	if w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "water": 10, "elec": 20, "gas": 30,
+	}); w.Code != http.StatusOK {
+		t.Fatalf("seed valid record: %d %s", w.Code, w.Body.String())
+	}
+	// 部分更新只传水表：电/燃气与 null 都不能把原值静默覆盖成 0。
+	if w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "water": 11, "elec": nil,
+	}); w.Code != http.StatusOK {
+		t.Fatalf("partial update: %d %s", w.Code, w.Body.String())
+	}
+	var partial MeterRecord
+	if err := env.db.Where("room_id = ? AND period = ?", roomID, "2026-07").First(&partial).Error; err != nil {
+		t.Fatal(err)
+	}
+	if partial.Water != 11 || partial.Elec != 20 || partial.Gas != 30 {
+		t.Fatalf("partial update changed omitted readings: %+v", partial)
+	}
+	if w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "water": -1, "elec": 21, "gas": 31,
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("negative update = %d, want 400", w.Code)
+	}
+	var rec MeterRecord
+	if err := env.db.Where("room_id = ? AND period = ?", roomID, "2026-07").First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.Water != 11 || rec.Elec != 20 || rec.Gas != 30 {
+		t.Fatalf("invalid update changed record: %+v", rec)
+	}
+}
+
+func TestValidMeterReadingRejectsNonFinite(t *testing.T) {
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if validMeterReading(value) {
+			t.Errorf("validMeterReading(%v) = true, want false", value)
+		}
+	}
+	for _, value := range []float64{0, 0.01, 1000000} {
+		if !validMeterReading(value) {
+			t.Errorf("validMeterReading(%v) = false, want true", value)
+		}
+	}
+}
+
+func TestMeterRecordAllowsAmountOnlyCreate(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("M-amount-only", 1000, 0)
+	w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+		"room_id": roomID, "period": "2026-07", "bill_water_amount": 77.7,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("amount-only create: %d %s", w.Code, w.Body.String())
+	}
+	var rec MeterRecord
+	if err := env.db.Where("room_id = ? AND period = ?", roomID, "2026-07").First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.Water != 0 || rec.Elec != 0 || rec.Gas != 0 || rec.BillWaterAmount != 77.7 {
+		t.Fatalf("amount-only record = %+v", rec)
+	}
+}
+
+func TestMeterBatchContextUsesOnlyCurrentAndPrevious(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("M-batch-context", 1000, 0)
+
+	// 故意塞入两年历史；接口只能返回本期与紧邻上期，不能把历史全量带出。
+	for year := 2024; year <= 2025; year++ {
+		for month := 1; month <= 12; month++ {
+			rec := MeterRecord{
+				UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID,
+				Period: fmt.Sprintf("%d-%02d", year, month), Water: float64(year*100 + month),
+			}
+			if err := env.db.Create(&rec).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, rec := range []MeterRecord{
+		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-08", Water: 280},
+		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-09", Water: 290},
+		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-10", Water: 300},
+	} {
+		if err := env.db.Create(&rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := env.do(http.MethodGet, "/api/rental/meter-records/batch-context?period=2026-09", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch context: %d %s", w.Code, w.Body.String())
+	}
+	body := decodeBody(t, w)
+	current := field(t, body, "data", "current").([]interface{})
+	previous := field(t, body, "data", "previous").([]interface{})
+	if len(current) != 1 || len(previous) != 1 {
+		t.Fatalf("context sizes = %d/%d, want 1/1", len(current), len(previous))
+	}
+	if got := current[0].(map[string]interface{})["period"]; got != "2026-09" {
+		t.Errorf("current period = %v, want 2026-09", got)
+	}
+	if got := previous[0].(map[string]interface{})["period"]; got != "2026-08" {
+		t.Errorf("previous period = %v, want 2026-08", got)
 	}
 }
 

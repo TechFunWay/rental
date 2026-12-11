@@ -2,11 +2,6 @@
   <div class="page-container animate-fade-in">
     <PageHeader title="抄表账单" description="月度抄表、费用自动计算、收款与欠缴跟踪、收费单据">
       <template #actions>
-        <button class="btn-ghost" @click="downloadTemplate">下载模板</button>
-        <button class="btn-ghost" @click="doExport">导出</button>
-        <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
-        <button v-if="ledgerStore.canEdit('bills')" class="btn-ghost" @click="openGenerate">生成账单</button>
-        <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="showImport = true">导入</button>
       </template>
     </PageHeader>
 
@@ -29,16 +24,10 @@
           <option value="partial">部分已缴</option>
           <option value="paid">已缴清</option>
         </select>
-        <select v-model="filterCommunity" class="input-field !py-2 !w-auto max-w-[150px]" @change="onCommunityChange">
-          <option value="">全部小区</option>
-          <option v-for="c in communityOptions" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <select v-model="filterRoomId" class="input-field !py-2 !w-auto max-w-[150px]" @change="load(1)">
-          <option :value="0">全部房源</option>
-          <option v-for="r in roomOptions" :key="r.id" :value="r.id">{{ r.room_no }}</option>
-        </select>
+        <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
         <input v-model="keyword" class="input-field flex-1 min-w-[160px] !py-2" placeholder="搜索房号或租户…" @keyup.enter="applyFilters" />
         <button class="btn-brand !py-2" @click="applyFilters">查询</button>
+        <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
         <div class="sm:ml-auto text-sm text-muted-foreground whitespace-nowrap w-full sm:w-auto">
           本页合计：应收 <strong class="text-foreground tabular-nums">{{ fmtMoney(pageSum.total) }}</strong> 元 ·
           欠缴 <strong class="text-rose-500 tabular-nums">{{ fmtMoney(pageSum.arrears) }}</strong> 元
@@ -47,7 +36,33 @@
     </FilterPanel>
 
     <!-- 账单表 -->
-    <div class="surface rounded-2xl overflow-hidden">
+    <div class="surface rounded-2xl overflow-visible">
+      <!-- 功能按钮行：表格卡片顶部 -->
+      <ListActionBar>
+        <button v-if="ledgerStore.canEdit('bills')" class="btn-brand" @click="openGenerate">生成账单</button>
+        <button class="btn-ghost" @click="downloadTemplate">下载模板</button>
+        <button class="btn-ghost" @click="doExport">导出{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <button class="btn-ghost" @click="openBillPdf">生成 PDF{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
+        <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
+        <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="showImport = true">导入</button>
+        <span v-if="selectedIds.length" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          已选 {{ selectedIds.length }} 张
+          <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="selectedIds = []">清空</button>
+        </span>
+        <template #extra>
+          <TableColumnSettings
+            class="hidden md:inline-flex"
+            :columns="billSettingsColumns"
+            :visible="isVisible"
+            :toggle="toggleColumn"
+            :reset="resetColumns"
+            :reset-widths="resetWidths"
+            :sticky-action="stickyAction"
+            :toggle-sticky-action="toggleStickyAction"
+            show-sticky-toggle
+          />
+        </template>
+      </ListActionBar>
       <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="bills.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         暂无账单。到「抄表」模块抄表开票（读数保存后账单自动生成），或点右上角「导入」批量建账。
@@ -55,85 +70,147 @@
       </div>
       <template v-else>
       <!-- 桌面端：全字段表格 -->
-      <div class="hidden md:block overflow-x-auto">
-        <table class="w-full text-sm min-w-[1200px]">
+      <TableScroll class="hidden md:block" label="账单列表横向滚动区域">
+        <table ref="tableRef" class="w-full text-sm min-w-[1200px] table-fixed" :class="{ 'sticky-table': stickyAction }" :style="tableStyle(visibleBillColumnKeys, 44)">
+          <colgroup>
+            <col style="width: 44px" />
+            <col v-for="column in visibleBillColumns" :key="column.key" :style="{ width: `${widths[column.key]}px` }" />
+          </colgroup>
           <thead>
             <tr class="text-left text-muted-foreground border-b border-border bg-muted/40">
-              <th rowspan="2" class="py-2.5 px-3 font-medium align-bottom">月份</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium align-bottom">房号</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium align-bottom">租户</th>
+              <th rowspan="2" class="w-11 px-3 py-2 text-center font-medium">
+                <SelectionCheckbox label="选择本页全部账单" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+              </th>
+              <th v-if="isVisible('period')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom" :aria-sort="sortAria('period')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('period')">月份<span class="text-[10px]">{{ sortMark('period') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整月份列宽" @pointerdown="startResize($event, 'period')" @keydown="resizeKeydown($event, 'period')" @dblclick.stop="resetColumn('period')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('room')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom" :aria-sort="sortAria('room_no')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房号<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房号列宽" @pointerdown="startResize($event, 'room')" @keydown="resizeKeydown($event, 'room')" @dblclick.stop="resetColumn('room')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('tenant')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom" :aria-sort="sortAria('tenant_name')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('tenant_name')">租户<span class="text-[10px]">{{ sortMark('tenant_name') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整租户列宽" @pointerdown="startResize($event, 'tenant')" @keydown="resizeKeydown($event, 'tenant')" @dblclick.stop="resetColumn('tenant')" @click.stop></span>
+              </th>
               <!-- 分组表头的 colspan 必须与下面真实列数一致：水表恒有，
-                   电表/燃气表按表种开关增减（2026-10-30 粉丝反馈）。
-                   原先是写死的 colspan="6" / "3"，但只有 3 个抄数子列，
-                   导致整组表头右移 3 列、与数据错位——顺手一并修正。 -->
-              <th :colspan="readingColCount" class="py-2 px-3 font-medium text-center border-b border-border/60">抄数（上月 → 本月）</th>
-              <th :colspan="readingFeeColCount" class="py-2 px-3 font-medium text-center border-b border-border/60">抄表费用</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom">卫生费（元）</th>
+                    电表/燃气表按表种开关增减（2026-10-30 粉丝反馈）。
+                    原先是写死的 colspan="6" / "3"，但只有 3 个抄数子列，
+                    导致整组表头右移 3 列、与数据错位——顺手一并修正。 -->
+              <th v-if="readingColCount > 0" :colspan="readingColCount" class="py-2 px-3 font-medium text-center border-b border-border/60">抄数（上月 → 本月）</th>
+              <th v-if="readingFeeColCount > 0" :colspan="readingFeeColCount" class="py-2 px-3 font-medium text-center border-b border-border/60">抄表费用</th>
+              <th v-if="isVisible('sanitation')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('sanitation_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('sanitation_fee')">卫生费（元）<span class="text-[10px]">{{ sortMark('sanitation_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整卫生费列宽" @pointerdown="startResize($event, 'sanitation')" @keydown="resizeKeydown($event, 'sanitation')" @dblclick.stop="resetColumn('sanitation')" @click.stop></span>
+              </th>
               <!-- 房东口语叫「物业费」，与收费项目「管理费」是同一项，表头带说明避免对不上 -->
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom" title="即房东常说的物业费，按房源设置的默认金额计入账单">管理费／物业费（元）</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom" title="入住押金：只在租户首张账单上收一次">押金（元）</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom">本月租金（元）</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom">已收（元）</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom">欠缴额（元）</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium align-bottom">状态</th>
-              <th rowspan="2" class="py-2.5 px-3 font-medium text-right align-bottom">操作</th>
+              <th v-if="isVisible('management')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" title="即房东常说的物业费，按房源设置的默认金额计入账单" :aria-sort="sortAria('management_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('management_fee')">管理费／物业费（元）<span class="text-[10px]">{{ sortMark('management_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整管理费列宽" @pointerdown="startResize($event, 'management')" @keydown="resizeKeydown($event, 'management')" @dblclick.stop="resetColumn('management')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('deposit')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" title="入住押金：只在租户首张账单上收一次" :aria-sort="sortAria('deposit_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('deposit_fee')">押金（元）<span class="text-[10px]">{{ sortMark('deposit_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整押金列宽" @pointerdown="startResize($event, 'deposit')" @keydown="resizeKeydown($event, 'deposit')" @dblclick.stop="resetColumn('deposit')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('payable')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('payable')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('payable')">本月租金（元）<span class="text-[10px]">{{ sortMark('payable') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整本月应缴列宽" @pointerdown="startResize($event, 'payable')" @keydown="resizeKeydown($event, 'payable')" @dblclick.stop="resetColumn('payable')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('paid')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('paid_amount')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('paid_amount')">已收（元）<span class="text-[10px]">{{ sortMark('paid_amount') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整已收列宽" @pointerdown="startResize($event, 'paid')" @keydown="resizeKeydown($event, 'paid')" @dblclick.stop="resetColumn('paid')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('arrears')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('arrears')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('arrears')">欠缴额（元）<span class="text-[10px]">{{ sortMark('arrears') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整欠缴额列宽" @pointerdown="startResize($event, 'arrears')" @keydown="resizeKeydown($event, 'arrears')" @dblclick.stop="resetColumn('arrears')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('status')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom" :aria-sort="sortAria('status')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('status')">状态<span class="text-[10px]">{{ sortMark('status') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整状态列宽" @pointerdown="startResize($event, 'status')" @keydown="resizeKeydown($event, 'status')" @dblclick.stop="resetColumn('status')" @click.stop></span>
+              </th>
+              <TableActionColumn tag="th" label="操作" padding="py-2.5 px-3" rowspan="2" class="align-bottom" :sticky="stickyAction" resizable @resize="startResize($event, 'operation')" @resize-keydown="resizeKeydown($event, 'operation')" @reset-width="resetColumn('operation')" />
             </tr>
             <tr class="text-left text-muted-foreground/80 text-xs border-b border-border">
-              <th class="py-1.5 px-3 font-medium text-right">水表（吨）</th>
-              <th v-if="elecEnabled" class="py-1.5 px-3 font-medium text-right">电表（度）</th>
-              <th v-if="gasEnabled" class="py-1.5 px-3 font-medium text-right">燃气表（方）</th>
-              <th class="py-1.5 px-3 font-medium text-right">水费（元）</th>
-              <th v-if="elecEnabled" class="py-1.5 px-3 font-medium text-right">电费（元）</th>
-              <th v-if="gasEnabled" class="py-1.5 px-3 font-medium text-right">燃气费（元）</th>
+              <th v-if="waterEnabled && isVisible('water_reading')" class="relative py-1.5 px-3 font-medium text-right">
+                水表（吨）
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整水表读数列宽" @pointerdown="startResize($event, 'water_reading')" @keydown="resizeKeydown($event, 'water_reading')" @dblclick.stop="resetColumn('water_reading')" @click.stop></span>
+              </th>
+              <th v-if="elecEnabled && isVisible('elec_reading')" class="relative py-1.5 px-3 font-medium text-right">
+                电表（度）
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整电表读数列宽" @pointerdown="startResize($event, 'elec_reading')" @keydown="resizeKeydown($event, 'elec_reading')" @dblclick.stop="resetColumn('elec_reading')" @click.stop></span>
+              </th>
+              <th v-if="gasEnabled && isVisible('gas_reading')" class="relative py-1.5 px-3 font-medium text-right">
+                燃气表（方）
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整燃气表读数列宽" @pointerdown="startResize($event, 'gas_reading')" @keydown="resizeKeydown($event, 'gas_reading')" @dblclick.stop="resetColumn('gas_reading')" @click.stop></span>
+              </th>
+              <th v-if="waterEnabled && isVisible('water_fee')" class="relative py-1.5 px-3 font-medium text-right" :aria-sort="sortAria('water_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('water_fee')">水费（元）<span class="text-[10px]">{{ sortMark('water_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整水费列宽" @pointerdown="startResize($event, 'water_fee')" @keydown="resizeKeydown($event, 'water_fee')" @dblclick.stop="resetColumn('water_fee')" @click.stop></span>
+              </th>
+              <th v-if="elecEnabled && isVisible('elec_fee')" class="relative py-1.5 px-3 font-medium text-right" :aria-sort="sortAria('elec_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('elec_fee')">电费（元）<span class="text-[10px]">{{ sortMark('elec_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整电费列宽" @pointerdown="startResize($event, 'elec_fee')" @keydown="resizeKeydown($event, 'elec_fee')" @dblclick.stop="resetColumn('elec_fee')" @click.stop></span>
+              </th>
+              <th v-if="gasEnabled && isVisible('gas_fee')" class="relative py-1.5 px-3 font-medium text-right" :aria-sort="sortAria('gas_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('gas_fee')">燃气费（元）<span class="text-[10px]">{{ sortMark('gas_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整燃气费列宽" @pointerdown="startResize($event, 'gas_fee')" @keydown="resizeKeydown($event, 'gas_fee')" @dblclick.stop="resetColumn('gas_fee')" @click.stop></span>
+              </th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
             <tr v-for="b in bills" :key="b.id" class="hover:bg-muted/30 transition-colors" :class="isArrears(b) ? 'bg-rose-500/[0.03]' : ''">
-              <td class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
+              <td class="px-3 py-2.5 text-center">
+                <SelectionCheckbox :label="`选择 ${b.room_no} ${b.period} 账单`" :checked="isSelected(b.id)" @change="toggleSelected(b.id)" />
+              </td>
+              <td v-if="isVisible('period')" class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
                 <span :title="coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start)">{{ b.period }}</span>
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
               </td>
-              <td class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
-              <td class="py-2.5 px-3 text-foreground whitespace-nowrap max-w-[120px] truncate" :title="b.tenant_name">{{ b.tenant_name || '—' }}</td>
-              <td class="py-2.5 px-3 text-right tabular-nums text-muted-foreground whitespace-nowrap">{{ waterReadingText(b) }}</td>
-              <td v-if="elecEnabled" class="py-2.5 px-3 text-right tabular-nums text-muted-foreground whitespace-nowrap">{{ meterReadingText(b, 'elec') }}</td>
-              <td v-if="gasEnabled" class="py-2.5 px-3 text-right tabular-nums text-muted-foreground whitespace-nowrap">{{ meterReadingText(b, 'gas') }}</td>
-              <td class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.water_fee) }}</td>
-              <td v-if="elecEnabled" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.elec_fee) }}</td>
-              <td v-if="gasEnabled" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.gas_fee) }}</td>
-              <td class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.sanitation_fee) }}</td>
-              <td class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.management_fee) }}</td>
+              <td v-if="isVisible('room')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
+              <td v-if="isVisible('tenant')" class="py-2.5 px-3 text-foreground whitespace-nowrap max-w-[120px] truncate" :title="b.tenant_name">{{ b.tenant_name || '—' }}</td>
+              <td v-if="waterEnabled && isVisible('water_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ waterReadingText(b) }}</td>
+              <td v-if="elecEnabled && isVisible('elec_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ meterReadingText(b, 'elec') }}</td>
+              <td v-if="gasEnabled && isVisible('gas_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ meterReadingText(b, 'gas') }}</td>
+              <td v-if="waterEnabled && isVisible('water_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.water_fee) }}</td>
+              <td v-if="elecEnabled && isVisible('elec_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.elec_fee) }}</td>
+              <td v-if="gasEnabled && isVisible('gas_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.gas_fee) }}</td>
+              <td v-if="isVisible('sanitation')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.sanitation_fee) }}</td>
+              <td v-if="isVisible('management')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.management_fee) }}</td>
               <!-- 押金：只在首张账单有值，其余账期显示 —（避免一列全是 0.00 看着乱） -->
-              <td class="py-2.5 px-3 text-right tabular-nums">
+              <td v-if="isVisible('deposit')" class="py-2.5 px-3 text-right tabular-nums">
                 <span v-if="b.deposit_fee" class="text-amber-600 dark:text-amber-300 font-semibold">{{ fmtMoney(b.deposit_fee) }}</span>
                 <span v-else class="text-muted-foreground">—</span>
               </td>
               <!-- 应缴 = 本期费用 + 上期结转。开了结转的台账里房东关心的是
                    「这户该交多少」，所以这一列显示 payable；有结转时把差额标出来，
                    否则用户会觉得「本期各项加起来怎么对不上这个数」。 -->
-              <td class="py-2.5 px-3 text-right tabular-nums font-bold text-foreground">
+              <td v-if="isVisible('payable')" class="py-2.5 px-3 text-right tabular-nums font-bold text-foreground">
                 {{ fmtMoney(payableOf(b)) }}
                 <div v-if="carryInOf(b)" class="text-[10px] font-normal text-amber-600 dark:text-amber-300 whitespace-nowrap">
                   含上期结转 {{ carryInOf(b) > 0 ? '+' : '' }}{{ fmtMoney(carryInOf(b)) }}
                 </div>
               </td>
-              <td class="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ fmtMoney(b.paid_amount) }}</td>
-              <td class="py-2.5 px-3 text-right tabular-nums" :class="isArrears(b) ? 'text-rose-500 font-semibold' : ''">{{ fmtMoney(arrearsOf(b)) }}</td>
-              <td class="py-2.5 px-3">
-                <span class="badge" :class="statusClass(b)">{{ statusText(b) }}</span>
+              <td v-if="isVisible('paid')" class="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ fmtMoney(b.paid_amount) }}</td>
+              <td v-if="isVisible('arrears')" class="py-2.5 px-3 text-right tabular-nums" :class="isArrears(b) ? 'text-rose-500 font-semibold' : ''">{{ fmtMoney(arrearsOf(b)) }}</td>
+              <td v-if="isVisible('status')" class="py-2.5 px-3">
+                <div class="flex flex-col items-start gap-1">
+                  <span class="badge" :class="statusClass(b)">{{ statusText(b) }}</span>
+                  <span v-if="isCustomOrder(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">自定义单</span>
+                  <span v-if="isTransferredSource(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-amber-500/10 text-amber-600 dark:text-amber-300" :title="transferredSourceMessage(b)">已转移·止收</span>
+                </div>
               </td>
-              <td class="py-2.5 px-3 text-right whitespace-nowrap">
+              <TableActionColumn tag="td" padding="py-2.5 px-3" :sticky="stickyAction">
                 <button class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openDetail(b)">详情</button>
-                <button v-if="ledgerStore.canEdit('bills')" class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReading(b)">抄表</button>
+                <button v-if="ledgerStore.canEdit('bills') && !isTransferredSource(b) && !isCustomOrder(b)" class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReading(b)">抄表</button>
                 <button class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReceipt(b)">单据</button>
-                <button v-if="ledgerStore.canEdit('bills')" class="text-foreground hover:underline mr-2.5" @click="openEdit(b)">编辑</button>
-                <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400 hover:underline mr-2.5" @click="openPay(b)">收款</button>
-                <button v-if="ledgerStore.canFull('bills')" class="text-destructive hover:underline" @click="remove(b)">删除</button>
-              </td>
+                <button v-if="ledgerStore.canEdit('bills')" class="text-foreground hover:underline mr-2.5" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openEdit(b)">编辑</button>
+                <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400 hover:underline mr-2.5" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">收款</button>
+                <button v-if="ledgerStore.canFull('bills')" class="text-destructive hover:underline" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="remove(b)">删除</button>
+              </TableActionColumn>
             </tr>
           </tbody>
         </table>
-      </div>
+      </TableScroll>
 
       <!-- 手机端：卡片列表（紧凑版） -->
       <div class="md:hidden p-2 space-y-1.5">
@@ -141,7 +218,8 @@
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
-                <span class="text-sm font-semibold text-foreground">{{ b.room_no }}</span>
+                  <SelectionCheckbox :label="`选择 ${b.room_no} ${b.period} 账单`" :checked="isSelected(b.id)" @change="toggleSelected(b.id)" />
+                  <span class="text-sm font-semibold text-foreground">{{ b.room_no }}</span>
                 <span class="text-[11px] text-muted-foreground tabular-nums">{{ coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</span>
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
                 <span class="text-[11px] text-muted-foreground truncate">{{ b.tenant_name || '—' }}</span>
@@ -150,14 +228,19 @@
             <span class="badge shrink-0 !px-1.5 !py-0.5 text-[11px]" :class="statusClass(b)">{{ statusText(b) }}</span>
           </div>
 
+          <div v-if="isCustomOrder(b) || isTransferredSource(b)" class="flex flex-wrap items-center gap-1">
+            <span v-if="isCustomOrder(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">自定义单</span>
+            <span v-if="isTransferredSource(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-amber-500/10 text-amber-600 dark:text-amber-300" :title="transferredSourceMessage(b)">已转移·止收</span>
+          </div>
+
           <div class="text-[11px] text-muted-foreground tabular-nums rounded-md bg-muted/50 px-2 py-1.5">
             <div>
-              水 {{ waterReadingText(b, '→') }}
+              <template v-if="waterEnabled">水 {{ waterReadingText(b, '→') }}</template>
               <template v-if="elecEnabled"> 电 {{ meterReadingText(b, 'elec') }}</template>
               <template v-if="gasEnabled"> 气 {{ meterReadingText(b, 'gas') }}</template>
             </div>
             <div class="mt-0.5">
-              水费 {{ fmtMoney(b.water_fee) }} 元
+              <template v-if="waterEnabled">水费 {{ fmtMoney(b.water_fee) }} 元</template>
               <template v-if="elecEnabled"> · 电费 {{ fmtMoney(b.elec_fee) }} 元</template>
               <template v-if="gasEnabled"> · 燃气 {{ fmtMoney(b.gas_fee) }} 元</template>
               · 卫生 {{ fmtMoney(b.sanitation_fee) }} 元 · 管理 {{ fmtMoney(b.management_fee) }} 元
@@ -181,11 +264,11 @@
 
           <div class="flex items-center gap-4 pt-1.5 border-t border-border/60 text-xs">
             <button class="text-brand-600 dark:text-brand-300" @click="openDetail(b)">详情</button>
-            <button v-if="ledgerStore.canEdit('bills')" class="text-brand-600 dark:text-brand-300" @click="openReading(b)">抄表</button>
+            <button v-if="ledgerStore.canEdit('bills') && !isTransferredSource(b) && !isCustomOrder(b)" class="text-brand-600 dark:text-brand-300" @click="openReading(b)">抄表</button>
             <button class="text-brand-600 dark:text-brand-300" @click="openReceipt(b)">单据</button>
-            <button v-if="ledgerStore.canEdit('bills')" class="text-foreground" @click="openEdit(b)">编辑</button>
-            <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400" @click="openPay(b)">收款</button>
-            <button v-if="ledgerStore.canFull('bills')" class="text-destructive ml-auto" @click="remove(b)">删除</button>
+            <button v-if="ledgerStore.canEdit('bills')" class="text-foreground" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openEdit(b)">编辑</button>
+            <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">收款</button>
+            <button v-if="ledgerStore.canFull('bills')" class="text-destructive ml-auto" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="remove(b)">删除</button>
           </div>
         </div>
       </div>
@@ -195,7 +278,7 @@
 
     <!-- 编辑账单 -->
     <Modal v-model="showEdit" title="编辑账单" >
-      <form v-if="editForm" class="space-y-4" @submit.prevent="saveEdit">
+      <form v-if="editForm" class="space-y-4" novalidate @submit.prevent="saveEdit">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">账期</label>
@@ -217,6 +300,46 @@
             <input v-model="editForm.tenant_name" class="input-field" />
           </div>
         </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">覆盖起始日</label>
+            <DateField
+              v-model="editForm.coverage_start"
+              type="date"
+              class="w-full tabular-nums"
+              placeholder="选择覆盖起始日"
+              :disabled="(editForm.paid_amount || 0) > 0.005"
+              @change="onEditBillingBasisChange"
+            />
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">覆盖截止日</label>
+            <DateField
+              v-model="editForm.coverage_end"
+              type="date"
+              class="w-full tabular-nums"
+              placeholder="选择覆盖截止日"
+              :disabled="(editForm.paid_amount || 0) > 0.005"
+              @change="onEditBillingBasisChange"
+            />
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">计费方式</label>
+            <select v-model="editForm.calculation_mode" class="input-field" @change="onEditBillingBasisChange">
+              <option value="auto">自动（默认）</option>
+              <option value="daily_actual">按实际天数</option>
+              <option value="daily_30">按固定 30 天</option>
+              <option value="manual">手工金额</option>
+            </select>
+          </div>
+        </div>
+        <p v-if="(editForm.paid_amount || 0) > 0.005" class="text-[11px] text-amber-600 dark:text-amber-300 bg-amber-500/10 rounded-lg px-2.5 py-2">
+          已收款账单不能修改覆盖区间；仍可核对读数、费用与自定义项目。修改并保存前会再次确认。
+        </p>
+        <div v-if="editForm.calculation_mode === 'manual'">
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">最终金额（元）</label>
+          <input v-model.number="editForm.total_amount" type="number" :step="amountInputStep()" min="0" class="input-field" placeholder="留空按当前费用项求和" />
+        </div>
         <p v-if="editExcludedNames" class="text-[11px] text-muted-foreground bg-muted/60 rounded-lg px-2.5 py-2">
           本租户不参与：{{ editExcludedNames }}。这些项目按 0 结算，相关输入已停用；如需调整请到「租户管理」修改收费项目勾选（历史账单不受影响）。
           <template v-if="editDisabledNames">
@@ -225,12 +348,12 @@
         </p>
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">租金（元）</label>
-          <input v-model.number="editForm.rent" type="number" step="0.01" min="0" class="input-field" :disabled="feeExcluded('rent')" />
+          <input v-model.number="editForm.rent" type="number" :step="amountInputStep()" min="0" class="input-field" :disabled="feeExcluded('rent')" />
         </div>
         <div class="rounded-xl border border-border p-3.5 space-y-3">
           <p class="text-xs font-semibold text-muted-foreground">抄表（上月 / 本月读数与单价）</p>
           <!-- 水费单独成块：可切换按吨（抄表）/ 包月（固定金额），包月不看读数 -->
-          <div v-if="editForm" class="rounded-lg bg-muted/60 p-2.5">
+          <div v-if="editForm && waterEnabled" class="rounded-lg bg-muted/60 p-2.5">
             <div class="flex items-center justify-between mb-1.5 gap-2">
               <span class="text-sm font-medium text-foreground flex items-center gap-2">
                 水费
@@ -252,20 +375,20 @@
             </p>
             <label v-if="editForm.water_mode === 'monthly'" class="block">
               <span class="text-[11px] text-muted-foreground">包月金额（元/月）</span>
-              <input v-model.number="editForm.water_price" type="number" step="0.01" min="0" class="input-field !px-2 !py-1.5 text-right" />
+              <input v-model.number="editForm.water_price" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" />
             </label>
             <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">上月读数（吨）</span>
-                <input v-model.number="editForm.water_last" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm.water_last" type="number" :step="meterInputStep('water')" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">本月读数（吨）</span>
-                <input v-model.number="editForm.water_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm.water_now" type="number" :step="meterInputStep('water')" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">单价（元/吨）</span>
-                <input v-model.number="editForm.water_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm.water_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" />
               </label>
             </div>
             </template>
@@ -288,29 +411,29 @@
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">上月峰（度）</span>
-                  <input v-model.number="editForm.elec_peak_last" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_peak_last" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">本月峰（度）</span>
-                  <input v-model.number="editForm.elec_peak_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_peak_now" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">峰价（元/度）</span>
-                  <input v-model.number="editForm.elec_peak_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_peak_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">上月谷（度）</span>
-                  <input v-model.number="editForm.elec_valley_last" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_valley_last" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">本月谷（度）</span>
-                  <input v-model.number="editForm.elec_valley_now" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_valley_now" type="number" :step="meterInputStep('elec')" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
                 <label class="block">
                   <span class="text-[11px] text-muted-foreground">谷价（元/度）</span>
-                  <input v-model.number="editForm.elec_valley_price" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" />
+                  <input v-model.number="editForm.elec_valley_price" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" />
                 </label>
               </div>
             </div>
@@ -328,15 +451,15 @@
             <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">上月读数（{{ m.unit }}）</span>
-                <input v-model.number="editForm[m.lastKey]" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm[m.lastKey]" type="number" :step="meterInputStep(m.kind)" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">本月读数（{{ m.unit }}）</span>
-                <input v-model.number="editForm[m.nowKey]" type="number" step="1" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm[m.nowKey]" type="number" :step="meterInputStep(m.kind)" class="input-field !px-2 !py-1.5 text-right" />
               </label>
               <label class="block">
                 <span class="text-[11px] text-muted-foreground">单价（元/{{ m.unit }}）</span>
-                <input v-model.number="editForm[m.priceKey]" type="number" step="0.01" class="input-field !px-2 !py-1.5 text-right" />
+                <input v-model.number="editForm[m.priceKey]" type="number" :step="amountInputStep()" class="input-field !px-2 !py-1.5 text-right" />
               </label>
             </div>
           </div>
@@ -344,11 +467,11 @@
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">卫生费（元）</label>
-            <input v-model.number="editForm.sanitation_fee" type="number" step="0.01" min="0" class="input-field" :disabled="feeExcluded('sanitation')" />
+            <input v-model.number="editForm.sanitation_fee" type="number" :step="amountInputStep()" min="0" class="input-field" :disabled="feeExcluded('sanitation')" />
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">管理费／物业费（元）</label>
-            <input v-model.number="editForm.management_fee" type="number" step="0.01" min="0" class="input-field" :disabled="feeExcluded('management')" />
+            <input v-model.number="editForm.management_fee" type="number" :step="amountInputStep()" min="0" class="input-field" :disabled="feeExcluded('management')" />
           </div>
           <!-- 押金：只在首张账单上出现。不参与「排除项」（服务端也不受它影响），
                这里始终可编辑，方便手动把押金改掉或清零。 -->
@@ -360,15 +483,21 @@
               押金（元）
               <span class="font-normal text-[11px]">· 入住押金，只收一次，0 表示不收</span>
             </label>
-            <input v-model.number="editForm.deposit_fee" type="number" step="0.01" min="0" class="input-field" />
+            <input v-model.number="editForm.deposit_fee" type="number" :step="amountInputStep()" min="0" class="input-field" />
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">已收金额（元）</label>
-            <input v-model.number="editForm.paid_amount" type="number" step="0.01" min="0" class="input-field" />
+            <input v-model.number="editForm.paid_amount" type="number" :step="amountInputStep()" min="0" class="input-field" />
           </div>
         </div>
+        <BillExtraItemsEditor
+          ref="extraItemsEditorRef"
+          :model-value="editForm.extra_items"
+          :excluded-keys="editExcludedFeeKeys"
+          @update:model-value="onExtraItemsChange"
+        />
         <div class="rounded-xl bg-muted p-3 text-sm flex items-center justify-between">
-          <span class="text-muted-foreground">应付合计（服务端按同口径重算）</span>
+          <span class="text-muted-foreground">{{ editForm.calculation_mode === "manual" ? "最终金额（手工模式不重算）" : "应付合计（服务端按同口径重算）" }}</span>
           <strong class="text-foreground tabular-nums">{{ fmtMoney(previewTotal()) }} 元</strong>
         </div>
         <div>
@@ -381,7 +510,27 @@
         <p v-if="editError" class="text-sm text-destructive">{{ editError }}</p>
         <div class="flex gap-3 pt-1">
           <button type="button" class="btn-ghost flex-1" @click="showEdit = false">取消</button>
-          <button type="submit" class="btn-brand flex-1" :disabled="saving">{{ saving ? '保存中…' : '保存' }}</button>
+          <button type="submit" class="btn-brand flex-1" :disabled="saving || editPreviewLoading">{{ saving ? '保存中…' : (editPreviewLoading ? '计算中…' : '保存') }}</button>
+        </div>
+      </form>
+    </Modal>
+
+    <!-- 自定义订单仅允许修改标题与备注，金额、来源、账期与收款记录保持不可变 -->
+    <Modal v-model="showCustomOrderEdit" title="编辑自定义订单">
+      <form v-if="customOrderEditForm" class="space-y-3" novalidate @submit.prevent="saveCustomOrderEdit">
+        <p class="text-[11px] leading-relaxed text-muted-foreground">自定义订单仅可修改标题与备注；金额、来源、账期和收款记录不可更改。</p>
+        <label class="block min-w-0">
+          <span class="mb-1 block text-[11px] font-medium text-muted-foreground">订单标题 *</span>
+          <input v-model="customOrderEditForm.title" class="input-field text-base sm:text-sm" maxlength="120" required :disabled="saving" />
+        </label>
+        <label class="block min-w-0">
+          <span class="mb-1 block text-[11px] font-medium text-muted-foreground">备注</span>
+          <input v-model="customOrderEditForm.note" class="input-field text-base sm:text-sm" maxlength="500" placeholder="选填，如欠账构成或结算说明" :disabled="saving" />
+        </label>
+        <p v-if="customOrderEditError" class="text-[11px] text-destructive">{{ customOrderEditError }}</p>
+        <div class="flex gap-2 pt-1">
+          <button type="button" class="btn-ghost flex-1 !px-3 !py-2 text-[13px] sm:!px-4 sm:!py-2.5 sm:text-sm" :disabled="saving" @click="showCustomOrderEdit = false">取消</button>
+          <button type="submit" class="btn-brand flex-1 !px-3 !py-2 text-[13px] sm:!px-4 sm:!py-2.5 sm:text-sm" :disabled="saving">{{ saving ? '保存中…' : '保存' }}</button>
         </div>
       </form>
     </Modal>
@@ -391,7 +540,7 @@
 
     <!-- 收款：按项目缴（本期收哪些项目、各缴多少），生成收款流水 -->
     <Modal v-model="showPay" title="登记收款">
-      <form v-if="payBillRow" class="space-y-4" @submit.prevent="savePay">
+      <form v-if="payBillRow" class="space-y-4" novalidate @submit.prevent="savePay">
         <div class="rounded-xl bg-muted p-4 text-sm space-y-1.5">
           <div class="flex justify-between"><span class="text-muted-foreground">房号 / 租户</span><span class="font-semibold text-foreground">{{ payBillRow.room_no }} · {{ payBillRow.tenant_name || '—' }}</span></div>
           <div class="flex justify-between"><span class="text-muted-foreground">应付合计</span><span class="tabular-nums">{{ fmtMoney(payBillRow.total_amount) }} 元</span></div>
@@ -415,7 +564,7 @@
               </div>
               <input
                 v-if="it.checked"
-                v-model.number="it.payAmount" type="number" step="0.01" min="0.01"
+                v-model.number="it.payAmount" type="number" :step="amountInputStep()" :min="amountInputStep()"
                 class="input-field !py-1.5 !px-2 text-right w-[104px] shrink-0"
               />
               <span v-else class="text-[11px] tabular-nums shrink-0" :class="it.arrears > 0.005 ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'">
@@ -430,7 +579,7 @@
 
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本次收款合计（元）*</label>
-          <input v-model.number="payAmount" type="number" step="0.01" min="0.01" class="input-field" required />
+          <input v-model.number="payAmount" type="number" :step="amountInputStep()" :min="amountInputStep()" class="input-field" required />
           <p v-if="payItems.length" class="text-[11px] text-muted-foreground mt-1">勾选项目的金额合计应等于本次收款合计；收款会记入收款记录。</p>
           <div v-if="payRoundingHint" class="mt-2 rounded-lg border border-brand-500/20 bg-brand-500/10 px-3 py-2 text-xs leading-5 text-brand-700 dark:text-brand-200">
             {{ payRoundingHint }}
@@ -449,16 +598,16 @@
     </Modal>
 
     <!-- 批量导入（v1.0.0 引入，重构中模板块丢失导致按钮点开无弹窗，现恢复） -->
-    <Modal v-model="showImport" title="导入账单（CSV 模板）">
+    <Modal v-model="showImport" title="导入账单（CSV / XLSX 模板）">
       <div class="space-y-4">
         <p class="text-sm text-muted-foreground leading-relaxed">
-          请使用系统提供的模板填写后上传（.csv，≤2MB）。房号不存在将自动建房；同房同月已有账单将更新。
+          请使用系统提供的模板填写后上传（.csv 或 .xlsx，≤2MB）。XLSX 模板的月份单元格固定为 YYYY-MM 文本；CSV 仍支持 YYYY-MM、YYYY/MM、YYYY-M、YYYY-MM-DD、YYYY/M/D 或 Excel 日期序列号，留空默认当前月。房号不存在将自动建房；同房同月已有账单将更新。
         </p>
         <FilePick
-          accept=".csv"
+          accept=".csv,.xlsx"
           :disabled="importing"
-          :label="importFileName || '点击选择 CSV 文件'"
-          hint="仅支持 .csv（Excel/WPS 编辑后另存为 CSV），≤2MB"
+          :label="importFileName || '点击选择 CSV / XLSX 文件'"
+          hint="支持 .csv / .xlsx，≤2MB；推荐直接使用导出的 XLSX"
           @change="onPickImportFile"
         />
         <div v-if="importResult" class="rounded-xl border border-border p-4 text-sm space-y-2">
@@ -483,7 +632,7 @@
          「金额 / 缴费状态」裁掉（issue #3 现象①），这里放宽到 4xl。 -->
     <Modal v-model="showReceipt" title="收费单据" wide>
       <div v-if="receiptBill">
-        <RentalReceipt :bill="receiptBill" :property="receiptProperty" :items="receiptItems" />
+        <RentalReceipt :bill="receiptBill" :property="receiptProperty" :items="receiptItems" :settings="receiptSettings" />
         <div class="flex flex-wrap items-center justify-end gap-3 mt-4 print:hidden">
           <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span>单据纸张</span>
@@ -492,6 +641,7 @@
           <button class="btn-ghost" @click="showReceipt = false">关闭</button>
           <button class="btn-ghost" @click="copyReceiptText">📋 复制文本</button>
           <button class="btn-ghost" @click="downloadReceiptText">⬇ 导出 TXT</button>
+          <ReceiptShareButton :bill="receiptBill" :items="receiptItems" :property="receiptProperty" :settings="receiptSettings" />
           <button class="btn-brand" @click="printReceipt">🖨 打印 / 另存 PDF</button>
         </div>
       </div>
@@ -550,7 +700,7 @@
     </Modal>
 
     <!-- 账单详情：全部费用项目逐项列出，附收款流水 -->
-    <Modal v-model="showDetail" title="账单详情">
+    <Modal v-model="showDetail" title="账单详情" wide>
       <div v-if="detailBill">
         <BillDetail :bill="detailBill" :items="detailItems" :payments="detailPayments" :fee-items="feeItems" />
         <div class="flex justify-end mt-4">
@@ -573,7 +723,7 @@
       </div>
       <div class="max-w-3xl mx-auto py-5 space-y-6">
         <div v-for="(r, i) in batchBills" :key="i" class="receipt-page">
-          <RentalReceipt :bill="r.bill" :property="batchProperty" :items="r.items" />
+          <RentalReceipt :bill="r.bill" :property="batchProperty" :items="r.items" :settings="receiptSettingsForBill(r.bill)" />
         </div>
       </div>
     </div>
@@ -585,11 +735,12 @@
       confirm-type="danger"
       @confirm="confirmState.action?.()"
     />
+    <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DateField from '../components/DateField.vue'
@@ -597,14 +748,29 @@ import FilePick from '../components/FilePick.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import MeterReadingModal from '../components/MeterReadingModal.vue'
 import BillDetail from '../components/BillDetail.vue'
+import BillPdfModal from '../components/BillPdfModal.vue'
+import BillExtraItemsEditor from '../components/BillExtraItemsEditor.vue'
 import Modal from '../components/Modal.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ListActionBar from '../components/ListActionBar.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import TableActionColumn from '../components/TableActionColumn.vue'
+import { useTableSelection } from '../composables/useTableSelection'
 import Pagination from '../components/Pagination.vue'
+import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
+import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
+import TableScroll from '../components/TableScroll.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { useLedgerStore } from '../stores/ledger'
+import { useBusinessConfigStore } from '../stores/businessConfig'
+import { normalizeReceiptSettings, useReceiptStore } from '../stores/receipt'
 import RentalReceipt from '../components/RentalReceipt.vue'
 import ReceiptPaperPicker from '../components/ReceiptPaperPicker.vue'
+import ReceiptShareButton from '../components/ReceiptShareButton.vue'
 import { toast } from '../utils/toast'
-import { billToText, billsBundleToText, downloadTextFile, safeTextFilename } from '../utils/receipt-text'
+import { useResizableColumns } from '../composables/useResizableColumns'
+import { billToText, downloadTextFile, safeTextFilename } from '../utils/receipt-text'
+import { amountInputStep, formatMeterNumber, meterInputStep, meterUnitSuffix } from '../utils/meterDisplay'
 import { copyPlainText } from '../utils/clipboard'
 import { paymentRoundingLabel, roundPaymentAmount } from '../utils/payment'
 import {
@@ -616,15 +782,28 @@ import {
 } from '../utils/billing'
 import { billTypeLabel, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
 import {
-  arrearsOf, carryInOf, createBill, currentPeriod, deleteBill, downloadTemplate, exportBills, fmtMoney,
+  arrearsOf, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
   generateBills, getAllRooms, getBillDetail, getBillReceipts, getBills, getFeeItems, getRooms, importBills, isArrears,
-  payableOf, payBill, updateBill,
-  type Bill, type BillItemDetail, type FeeItem, type ImportResult, type PropertyMeta, type ReceiptEntry, type RoomView,
+  payableOf, payBill, payCustomOrder, previewBill, updateBill, updateCustomOrder,
+  type Bill, type BillExtraItemInput, type BillItemDetail, type FeeItem, type ImportResult, type PropertyMeta, type ReceiptEntry, type RoomView, type SortOrder,
 } from '../api/rental'
 
 const ledgerStore = useLedgerStore()
+const businessConfigStore = useBusinessConfigStore()
+const receiptStore = useReceiptStore()
 
 const bills = ref<Bill[]>([])
+const showBillPdf = ref(false)
+// 勾选统一走 useTableSelection（2026-12-10）：跨页保留、本页全选、半选态一致。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle: toggleSelected, toggleAllPage, clear: clearSelection } = useTableSelection(bills)
+
+function openBillPdf() {
+  if (!selectedIds.value.length) {
+    toast('请先勾选要生成 PDF 的账单')
+    return
+  }
+  showBillPdf.value = true
+}
 const allRooms = ref<RoomView[]>([])
 // 收费项目定义：账单编辑里把排除的 key 翻译成名称
 const feeItems = ref<FeeItem[]>([])
@@ -632,22 +811,16 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+const sortKey = ref('')
+const sortOrder = ref<SortOrder>('asc')
 const periodFrom = ref('')
 const periodTo = ref('')
 const billType = ref<'' | PayCycle>('')
 const status = ref('')
-// 小区/村组 + 房源下拉：房源选项随所选小区收窄（小区条件由服务端按房源反查）
-const filterCommunity = ref('')
-const filterRoomId = ref(0)
-const communityOptions = computed(() => [...new Set(allRooms.value.map((r) => r.community).filter(Boolean))])
-const roomOptions = computed(() =>
-  filterCommunity.value ? allRooms.value.filter((r) => r.community === filterCommunity.value) : allRooms.value,
-)
-
-function onCommunityChange() {
-  if (filterRoomId.value && !roomOptions.value.some((r) => r.id === filterRoomId.value)) filterRoomId.value = 0
-  load(1)
-}
+const cascade = ref<RoomCascadeValue>(emptyRoomCascade())
+const filterCommunity = computed(() => cascade.value.community)
+const filterRoomId = computed(() => cascade.value.roomId)
+watch(cascade, () => load(1), { deep: true })
 const keyword = ref('')
 const saving = ref(false)
 
@@ -657,15 +830,113 @@ const billingDefaults = ref<BillingDefaults>({ ...defaultBilling })
 // 表种启停（2026-10-30 粉丝反馈「用不到的功能能不能关掉（电表 燃气表）」）：
 // 关掉的表在账单列表的抄数/抄表费用列、编辑弹窗的输入块、手机卡片里都不再出现。
 // 历史账单金额是快照，照旧显示（这里只管「这一列还显不显示」）。
+const waterEnabled = computed(() => billingDefaults.value.waterEnabled)
 const elecEnabled = computed(() => billingDefaults.value.elecEnabled)
 const gasEnabled = computed(() => billingDefaults.value.gasEnabled)
 // 抄数/抄表费用两组表头的合并列数，必须跟着真实列数走（见模板里的说明）。
-const readingColCount = computed(() => 1 + (elecEnabled.value ? 1 : 0) + (gasEnabled.value ? 1 : 0))
-const readingFeeColCount = readingColCount
+const readingColCount = computed(() => {
+  let count = waterEnabled.value && isVisible('water_reading') ? 1 : 0
+  if (elecEnabled.value && isVisible('elec_reading')) count++
+  if (gasEnabled.value && isVisible('gas_reading')) count++
+  return count
+})
+const readingFeeColCount = computed(() => {
+  let count = waterEnabled.value && isVisible('water_fee') ? 1 : 0
+  if (elecEnabled.value && isVisible('elec_fee')) count++
+  if (gasEnabled.value && isVisible('gas_fee')) count++
+  return count
+})
+const billColumns = [
+  { key: 'period', label: '月份', defaultWidth: 110, minWidth: 90 },
+  { key: 'room', label: '房号', defaultWidth: 90, minWidth: 70 },
+  { key: 'tenant', label: '租户', defaultWidth: 130, minWidth: 90 },
+  { key: 'water_reading', label: '水表抄数', defaultWidth: 210, minWidth: 190 },
+  { key: 'elec_reading', label: '电表抄数', defaultWidth: 210, minWidth: 190 },
+  { key: 'gas_reading', label: '燃气抄数', defaultWidth: 210, minWidth: 190 },
+  { key: 'water_fee', label: '水费', defaultWidth: 100, minWidth: 80 },
+  { key: 'elec_fee', label: '电费', defaultWidth: 100, minWidth: 80 },
+  { key: 'gas_fee', label: '燃气费', defaultWidth: 100, minWidth: 80 },
+  { key: 'sanitation', label: '卫生费', defaultWidth: 100, minWidth: 85 },
+  { key: 'management', label: '管理/物业费', defaultWidth: 140, minWidth: 120 },
+  { key: 'deposit', label: '押金', defaultWidth: 100, minWidth: 85 },
+  { key: 'payable', label: '本月应缴', defaultWidth: 130, minWidth: 110 },
+  { key: 'paid', label: '已收', defaultWidth: 110, minWidth: 90 },
+  { key: 'arrears', label: '欠缴', defaultWidth: 110, minWidth: 90 },
+  { key: 'status', label: '状态', defaultWidth: 100, minWidth: 80 },
+  { key: 'operation', label: '操作', defaultWidth: 300, minWidth: 240, hideable: false },
+]
+const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('bills', billColumns, { actionColumnKey: 'operation' })
+const billSettingsColumns = computed(() => billColumns.filter((column) => {
+  if (column.key === 'water_reading' || column.key === 'water_fee') return waterEnabled.value
+  if (column.key === 'elec_reading' || column.key === 'elec_fee') return elecEnabled.value
+  if (column.key === 'gas_reading' || column.key === 'gas_fee') return gasEnabled.value
+  return true
+}))
+const visibleBillColumns = computed(() => billColumns.filter((column) => {
+  if (column.key === 'water_reading' || column.key === 'water_fee') return waterEnabled.value && isVisible(column.key)
+  if (column.key === 'elec_reading' || column.key === 'elec_fee') return elecEnabled.value
+  if (column.key === 'gas_reading' || column.key === 'gas_fee') return gasEnabled.value
+  return isVisible(column.key)
+}))
+const visibleBillColumnKeys = computed(() => visibleBillColumns.value.map((column) => column.key))
 
 const showEdit = ref(false)
 const editForm = ref<Bill | null>(null)
 const editError = ref('')
+const showCustomOrderEdit = ref(false)
+const customOrderEditForm = ref<{ id: number; title: string; note: string } | null>(null)
+const customOrderEditError = ref('')
+const editPreviewLoading = ref(false)
+const extraItemsEditorRef = ref<InstanceType<typeof BillExtraItemsEditor> | null>(null)
+const editOriginalSnapshot = ref('')
+const editOriginallyPaid = ref(false)
+const builtinBillFeeKeys = new Set(['rent', 'water', 'elec', 'gas', 'sanitation', 'management', 'deposit'])
+const editExcludedFeeKeys = computed(() => [...new Set([
+  ...(editForm.value?.excluded_fees ?? []),
+  ...(editForm.value?.disabled_fees ?? []),
+])])
+
+function customItemsFromDetail(items: BillItemDetail[] | undefined): BillExtraItemInput[] {
+  return (items ?? [])
+    .filter((item) => !builtinBillFeeKeys.has(item.key) && !item.key.startsWith('deposit:'))
+    .map((item) => ({
+      key: item.key,
+      name: item.name,
+      amount: item.amount,
+      detail: item.detail,
+      cycle: item.cycle,
+    }))
+}
+
+function extraItemsTotal(items: BillExtraItemInput[] | undefined): number {
+  if (!items) return 0
+  const excluded = new Set(editExcludedFeeKeys.value)
+  const total = items.reduce((sum, item, index) => {
+    const key = item.key?.trim() || `extra_${index + 1}`
+    if (excluded.has(key)) return sum
+    const amount = Number(item.amount)
+    if (!Number.isFinite(amount) || amount <= 0) return sum
+    return sum + Math.round(amount * 100) / 100
+  }, 0)
+  return Math.round(total * 100) / 100
+}
+
+function onExtraItemsChange(items: BillExtraItemInput[] | undefined) {
+  if (!editForm.value) return
+  const previousExtra = Number(editForm.value.extra_amount || 0)
+  const nextExtra = extraItemsTotal(items)
+  let nextError = ''
+  editForm.value.extra_items = items
+  editForm.value.extra_amount = nextExtra
+  // 手工金额模式仍以 total_amount 为最终应收。自定义项目变化时按差额同步，
+  // 既保留房东原先的手工调整，又避免明细变了、最终合计没变。
+  if (editForm.value.calculation_mode === 'manual') {
+    const nextTotal = Math.round((Number(editForm.value.total_amount || 0) + nextExtra - previousExtra) * 100) / 100
+    editForm.value.total_amount = nextTotal
+    if (nextTotal < 0) nextError = '自定义项目调整后最终金额为负，请手动调整最终金额'
+  }
+  editError.value = nextError
+}
 
 const showPay = ref(false)
 const payBillRow = ref<Bill | null>(null)
@@ -686,6 +957,12 @@ const showReceipt = ref(false)
 const receiptBill = ref<Bill | null>(null)
 const receiptItems = ref<BillItemDetail[]>([])
 const receiptProperty = ref<PropertyMeta>({ name: '', contact: '', note: '' })
+const receiptSettings = computed(() => receiptSettingsForBill(receiptBill.value))
+
+/** 单据、分享、文本与打印共用同一份生效设置：账单快照优先，旧单才继承用户设置。 */
+function receiptSettingsForBill(bill: Bill | null | undefined) {
+  return normalizeReceiptSettings(bill?.receipt_settings ?? receiptStore.settings)
+}
 
 // 账单详情：逐项列出费用项目（含自定义）的金额/已收/欠缴与收款流水
 const showDetail = ref(false)
@@ -714,6 +991,8 @@ const pageSum = computed(() => {
   let t = 0
   let a = 0
   for (const b of bills.value) {
+    // 已转移来源单只保留历史，欠缴由自定义订单承接；合计不能再算一次。
+    if (isTransferredSource(b)) continue
     // 应收与欠缴必须用**同一口径**（都含上期结转），否则会算出
     // 「欠缴 4900 > 应收 3600」这种不可能的显示——欠的钱不可能比应收还多。
     // 原先这里 t 用 total_amount、a 用 arrearsOf（基于 payable），两者基准不同。
@@ -736,6 +1015,9 @@ const billsFilterSummary = computed(() =>
     billsTypeText.value[billType.value] || null,
     billsStatusText[status.value] || '全部状态',
     filterCommunity.value || null,
+    cascade.value.building || null,
+    cascade.value.unit || null,
+    cascade.value.floor || null,
     filterRoomId.value ? (allRooms.value.find((r) => r.id === filterRoomId.value)?.room_no || '指定房源') : null,
     keyword.value ? `“${keyword.value}”` : null,
   ].filter(Boolean).join(' · '),
@@ -745,7 +1027,7 @@ const billsFilterSummary = computed(() =>
 const billsFilterCount = computed(() =>
   (periodFrom.value || periodTo.value ? 1 : 0) +
   (billType.value ? 1 : 0) + (status.value ? 1 : 0) + (keyword.value ? 1 : 0) +
-  (filterCommunity.value ? 1 : 0) + (filterRoomId.value ? 1 : 0))
+  roomCascadeFilterCount(cascade.value))
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 
@@ -766,6 +1048,37 @@ function cycleBadgeTitle(cycle: string | undefined | null, period: string, cover
 function applyFilters() {
   load(1)
   filterRef.value?.collapse()
+}
+
+function resetFilters() {
+  const cascadeChanged = roomCascadeFilterCount(cascade.value) > 0
+  periodFrom.value = ''
+  periodTo.value = ''
+  billType.value = ''
+  status.value = ''
+  keyword.value = ''
+  cascade.value = emptyRoomCascade()
+  if (!cascadeChanged) load(1)
+  filterRef.value?.collapse()
+}
+
+function toggleSort(key: string) {
+  if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  else {
+    sortKey.value = key
+    sortOrder.value = 'asc'
+  }
+  void load(1)
+}
+
+function sortAria(key: string) {
+  if (sortKey.value !== key) return 'none'
+  return sortOrder.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function sortMark(key: string) {
+  if (sortKey.value !== key) return '↕'
+  return sortOrder.value === 'asc' ? '↑' : '↓'
 }
 
 // meterBlocks 电/燃气抄表块（水费单独成块，因为可按吨/包月切换）。
@@ -842,6 +1155,7 @@ function waterPreview(f: Pick<Bill, 'water_mode' | 'water_last' | 'water_now' | 
 function previewTotal(): number {
   const f = editForm.value
   if (!f) return 0
+  if (f.calculation_mode === "manual") return Number(f.total_amount || 0)
   // 与服务端 recalc 同口径：被排除的项目按 0 计；押金不计入「排除项」——
   // 它是入住押金，服务端也不受 ExcludedFees 影响，必须原样加上，
   // 否则编辑账单时预览合计会比实际少一个押金。
@@ -852,7 +1166,7 @@ function previewTotal(): number {
     (feeExcluded('gas') ? 0 : previewFee(f.gas_last, f.gas_now, f.gas_price)) +
     (feeExcluded('sanitation') ? 0 : (f.sanitation_fee || 0)) +
     (feeExcluded('management') ? 0 : (f.management_fee || 0)) +
-    (f.deposit_fee || 0)
+    (f.deposit_fee || 0) + (f.extra_items !== undefined ? extraItemsTotal(f.extra_items) : (f.extra_amount || 0))
   return Math.round(t * 100) / 100
 }
 
@@ -879,21 +1193,21 @@ function onEditWaterModeChange() {
   f.water_price = configuredWaterAmount(f.water_mode === 'monthly' ? 'monthly' : 'meter')
 }
 
-function fmtRead(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+function fmtRead(v: number, meter: 'water' | 'elec' | 'gas' = 'water'): string {
+  return formatMeterNumber(v, meter)
 }
 
 // 抄表读数文案（带单位）：包月水费不看表读数，直接标"包月"；按吨显示 上月→本月 吨
 function waterReadingText(b: Bill, sep = ' → '): string {
   if (b.water_mode === 'monthly') return '包月'
-  return `${fmtRead(b.water_last)}${sep}${fmtRead(b.water_now)} ${meterUnit('water')}`
+  return `${fmtRead(b.water_last, 'water')}${sep}${fmtRead(b.water_now, 'water')}${meterUnitSuffix(meterUnit('water'))}`
 }
 
 // 电/燃气读数文案（带单位）：上月 → 本月
 function meterReadingText(b: Bill, which: 'elec' | 'gas'): string {
   const last = which === 'elec' ? b.elec_last : b.gas_last
   const now = which === 'elec' ? b.elec_now : b.gas_now
-  return `${fmtRead(last)} → ${fmtRead(now)} ${meterUnit(which)}`
+  return `${fmtRead(last, which)} → ${fmtRead(now, which)}${meterUnitSuffix(meterUnit(which))}`
 }
 
 function statusText(b: Bill) {
@@ -907,6 +1221,18 @@ function statusClass(b: Bill) {
   return 'bg-rose-500/10 text-rose-600 dark:text-rose-300'
 }
 
+function isCustomOrder(b: Bill): boolean {
+  return Boolean(b.is_custom_order) || Boolean(b.remark?.startsWith('【自定义订单】'))
+}
+
+function isTransferredSource(b: Bill): boolean {
+  return Boolean(b.copied_to_custom_order || b.custom_order_bill_id)
+}
+
+function transferredSourceMessage(b: Bill): string {
+  return `来源账单已转移至自定义订单 #${b.custom_order_bill_id || '—'}，仅保留历史并停止收款，不能编辑、收款或删除`
+}
+
 async function load(p = page.value) {
   loading.value = true
   try {
@@ -916,8 +1242,9 @@ async function load(p = page.value) {
       period_to: periodTo.value || undefined,
       bill_type: billType.value || undefined,
       status: status.value, keyword: keyword.value,
-      community: filterCommunity.value || undefined,
-      room_id: filterRoomId.value || undefined,
+      ...roomCascadeParams(cascade.value),
+      sort: sortKey.value || undefined,
+      order: sortKey.value ? sortOrder.value : undefined,
     })
     if (res.data?.code === 0) {
       bills.value = res.data.data.items || []
@@ -936,10 +1263,14 @@ async function loadRooms() {
 }
 
 function doExport() {
-  // 按页面上的账期筛选区间导出（2026-10-11：原先只取「起始或截止」其中一个，
-  // 用户选了 2026-10 ~ 2026-11 也只导出一个月的账，是"不能按时间段导出"的根因）。
-  // 两段都为空 → 导出全部月份。
-  exportBills(undefined, periodFrom.value || undefined, periodTo.value || undefined)
+  // 导出与列表使用同一套筛选条件；分页参数不参与，导出全部匹配账单。
+  exportBills(undefined, periodFrom.value || undefined, periodTo.value || undefined, {
+    bill_type: billType.value || undefined,
+    status: status.value || undefined,
+    keyword: keyword.value || undefined,
+    ...roomCascadeParams(cascade.value),
+    ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+  })
 }
 
 const confirmState = ref({ show: false, title: '', message: '', action: null as null | (() => Promise<void>) })
@@ -950,23 +1281,183 @@ const showReading = ref(false)
 const readingTarget = ref<Bill | null>(null)
 
 function openReading(b?: Bill) {
+  if (b && isTransferredSource(b)) {
+    toast(transferredSourceMessage(b), 'error')
+    return
+  }
+  if (b && isCustomOrder(b)) {
+    toast('自定义订单没有抄表读数，不能使用抄表入口', 'error')
+    return
+  }
   readingTarget.value = b ?? null
   showReading.value = true
 }
 
+function parseCustomOrderRemark(remark: string): { title: string; note: string } {
+  const body = remark.replace(/^【自定义订单】/, '')
+  const separator = body.indexOf('｜')
+  if (separator < 0) return { title: body, note: '' }
+  return { title: body.slice(0, separator), note: body.slice(separator + 1) }
+}
+
+function openCustomOrderEdit(b: Bill) {
+  const { title, note } = parseCustomOrderRemark(b.remark || '')
+  customOrderEditForm.value = { id: b.id, title, note }
+  customOrderEditError.value = ''
+  showCustomOrderEdit.value = true
+}
+
+async function saveCustomOrderEdit() {
+  const form = customOrderEditForm.value
+  if (!form || saving.value) return
+  if (!form.title.trim()) {
+    customOrderEditError.value = '请填写订单标题'
+    return
+  }
+  saving.value = true
+  customOrderEditError.value = ''
+  try {
+    const res = await updateCustomOrder(form.id, { title: form.title.trim(), note: form.note.trim() })
+    if (res.data?.code === 0) {
+      showCustomOrderEdit.value = false
+      await load(page.value)
+    } else {
+      customOrderEditError.value = res.data?.message || '保存失败'
+    }
+  } catch {
+    customOrderEditError.value = '保存失败，请重试'
+  } finally {
+    saving.value = false
+  }
+}
+
+function normalizeCoverageStartForEdit(value?: string | null): string {
+  const raw = (value || '').trim()
+  return /^\d{4}-\d{2}$/.test(raw) ? `${raw}-01` : raw
+}
+
+function normalizeCoverageEndForEdit(value?: string | null): string {
+  const raw = (value || '').trim()
+  const match = /^(\d{4})-(\d{2})$/.exec(raw)
+  if (!match) return raw
+  const year = Number(match[1])
+  const month = Number(match[2])
+  if (month < 1 || month > 12) return raw
+  const day = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  return `${raw}-${String(day).padStart(2, '0')}`
+}
+
 async function openEdit(b: Bill) {
-  editForm.value = { ...b, water_mode: b.water_mode === 'monthly' ? 'monthly' : 'meter' }
+  if (isTransferredSource(b)) {
+    toast(transferredSourceMessage(b), 'error')
+    return
+  }
+  if (isCustomOrder(b)) {
+    openCustomOrderEdit(b)
+    return
+  }
+  editPreviewLoading.value = true
   editError.value = ''
-  showEdit.value = true
+  try {
+    const res = await getBillDetail(b.id)
+    if (res.data?.code !== 0 || !res.data.data?.bill) {
+      toast(res.data?.message || '账单明细加载失败，请重试', 'error')
+      return
+    }
+    const bill = res.data.data.bill as Bill
+    const extraItems = customItemsFromDetail(res.data.data.items)
+    // 兼容历史账单只有 extra_amount、没有 bill_items 的情况：补一条可见的
+    // 占位自定义项，避免打开编辑后空数组把原金额直接清零。
+    if (extraItems.length === 0 && Number(bill.extra_amount || 0) > 0) {
+      extraItems.push({
+        key: 'legacy_extra',
+        name: '历史自定义费用',
+        amount: Number(bill.extra_amount || 0),
+        detail: '历史账单未留存费用明细，按原金额保留',
+        cycle: 'monthly',
+      })
+    }
+    editForm.value = {
+      ...b,
+      ...bill,
+      water_mode: bill.water_mode === 'monthly' ? 'monthly' : 'meter',
+      calculation_mode: bill.calculation_mode || 'auto',
+      extra_items: extraItems,
+    }
+    editForm.value.coverage_start = normalizeCoverageStartForEdit(editForm.value.coverage_start)
+    editForm.value.coverage_end = normalizeCoverageEndForEdit(editForm.value.coverage_end)
+    editForm.value.extra_amount = extraItemsTotal(extraItems)
+    editOriginalSnapshot.value = JSON.stringify(editForm.value)
+    editOriginallyPaid.value = (bill.paid_amount || 0) > 0.005
+    showEdit.value = true
+  } catch {
+    toast('账单明细加载失败，请重试', 'error')
+  } finally {
+    editPreviewLoading.value = false
+  }
+}
+
+async function onEditBillingBasisChange() {
+  const f = editForm.value
+  if (!f) return
+  const options: Parameters<typeof previewBill>[2] = {}
+  if (f.coverage_start) options.coverage_start = f.coverage_start
+  if (f.coverage_end) options.coverage_end = f.coverage_end
+  if (f.calculation_mode) options.calculation_mode = f.calculation_mode
+  if (f.extra_items !== undefined) options.extra_items = f.extra_items
+  editPreviewLoading.value = true
+  editError.value = ''
+  try {
+    const res = await previewBill(f.room_id, f.period, options)
+    if (res.data?.code === 0 && res.data.data?.bill) {
+      const bill = res.data.data.bill
+      f.coverage_start = bill.coverage_start
+      f.coverage_end = bill.coverage_end
+      f.calculation_mode = bill.calculation_mode || 'auto'
+      f.rent = bill.rent
+      f.sanitation_fee = bill.sanitation_fee
+      f.management_fee = bill.management_fee
+      f.deposit_fee = bill.deposit_fee
+      f.water_price = bill.water_price
+      f.extra_amount = bill.extra_amount
+      f.total_amount = bill.total_amount
+    } else {
+      editError.value = res.data?.message || '费用预览失败'
+    }
+  } catch {
+    editError.value = '费用预览失败，请重试'
+  } finally {
+    editPreviewLoading.value = false
+  }
 }
 
 async function saveEdit() {
   const f = editForm.value
-  if (!f) return
+  if (!f || saving.value) return
   if (!/^\d{4}-\d{2}$/.test(f.period)) {
     editError.value = '账期格式应为 YYYY-MM'
     return
   }
+  const extraError = extraItemsEditorRef.value?.validate()
+  if (extraError) {
+    editError.value = extraError
+    return
+  }
+  if (editOriginallyPaid.value && JSON.stringify(f) !== editOriginalSnapshot.value) {
+    confirmState.value = {
+      show: true,
+      title: '修改已收款账单',
+      message: '该账单已收款。修改自定义收取项目或其他费用会重算应付金额，并可能影响按项目收款记录；请确认已核对收款流水后再保存。',
+      action: persistEdit,
+    }
+    return
+  }
+  await persistEdit()
+}
+
+async function persistEdit() {
+  const f = editForm.value
+  if (!f || saving.value) return
   saving.value = true
   editError.value = ''
   try {
@@ -988,6 +1479,10 @@ async function saveEdit() {
 const payItems = ref<{ key: string; name: string; kind: string; amount: number; paid: number; arrears: number; detail: string; checked: boolean; payAmount: number }[]>([])
 
 async function openPay(b: Bill) {
+  if (isTransferredSource(b)) {
+    toast(transferredSourceMessage(b), 'error')
+    return
+  }
   payBillRow.value = { ...b }
   payAmount.value = 0
   payNote.value = ''
@@ -1026,6 +1521,10 @@ function fillAllArrears() {
 
 async function savePay() {
   const row = payBillRow.value
+  if (row && isTransferredSource(row)) {
+    payError.value = transferredSourceMessage(row)
+    return
+  }
   if (!row || payAmount.value <= 0) {
     payError.value = '收款金额必须大于 0'
     return
@@ -1048,15 +1547,31 @@ async function savePay() {
         return
       }
     }
-    const res = await payBill(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
+    // 自定义订单（合并欠账）必须走专用收款接口，普通 /bills/:id/pay 会返回
+    // 「自定义订单请使用合并欠账专用收款入口」，前端以前没接 → 点确定就报登记失败。
+    const res = isCustomOrder(row)
+      ? await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
+      : await payBill(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
     if (res.data?.code === 0) {
       showPay.value = false
       await load(page.value)
+    } else if (!isCustomOrder(row) && String(res.data?.message || '').includes('合并欠账专用收款入口')) {
+      // 兜底：列表没带 is_custom_order 标记时普通接口会提示走专用入口，这里自动改走专用接口。
+      const retry = await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
+      if (retry.data?.code === 0) {
+        showPay.value = false
+        await load(page.value)
+      } else {
+        payError.value = retry.data?.message || '登记失败'
+      }
     } else {
       payError.value = res.data?.message || '登记失败'
     }
-  } catch {
-    payError.value = '登记失败，请重试'
+  } catch (error) {
+    // 把服务端的真实原因显示出来（如「本次收款超过该项目欠缴金额」），
+    // 不再统一吞成「登记失败，请重试」让人无从下手。
+    const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
+    payError.value = message || '登记失败，请重试'
   } finally {
     saving.value = false
   }
@@ -1132,7 +1647,7 @@ async function doGenerate() {
 // 与打印/PDF 同源：明细直接用 bills/:id 的 items 出参，前端不重算金额。
 async function copyReceiptText() {
   if (!receiptBill.value) return
-  const ok = await copyPlainText(billToText(receiptBill.value, receiptItems.value, receiptProperty.value))
+  const ok = await copyPlainText(billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value))
   if (ok) toast('已复制单据文本，去聊天窗口粘贴即可')
   else toast('浏览器不允许直接复制，请用「导出 TXT」下载', 'error')
 }
@@ -1140,14 +1655,17 @@ function downloadReceiptText() {
   if (!receiptBill.value) return
   downloadTextFile(
     safeTextFilename('收费单据', receiptBill.value.period, receiptBill.value.room_no),
-    billToText(receiptBill.value, receiptItems.value, receiptProperty.value),
+    billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value),
   )
   toast('已导出文本单据')
 }
 function exportBatchText() {
   if (!batchBills.value.length) return
   const range = `${batchFrom.value || '全部'}~${batchTo.value || '全部'}`
-  downloadTextFile(`收费单据-${range}.txt`, billsBundleToText(batchProperty.value, batchBills.value))
+  const text = batchBills.value
+    .map((entry) => billToText(entry.bill, entry.items, batchProperty.value, receiptSettingsForBill(entry.bill)))
+    .join('\n\n' + '─'.repeat(24) + '\n\n')
+  downloadTextFile(`收费单据-${range}.txt`, text)
   toast(`已导出 ${batchBills.value.length} 张文本单据`)
 }
 
@@ -1222,7 +1740,7 @@ function printBatch() {
 async function doImport() {
   const file = importFile.value
   if (!file) {
-    importError.value = '请先选择 CSV 文件'
+    importError.value = '请先选择 CSV / XLSX 文件'
     return
   }
   importing.value = true
@@ -1245,6 +1763,31 @@ async function doImport() {
 }
 
 function remove(b: Bill) {
+  if (isTransferredSource(b)) {
+    toast(transferredSourceMessage(b), 'error')
+    return
+  }
+  if (isCustomOrder(b)) {
+    if (Number(b.paid_amount || 0) > 0.005) {
+      toast('已有收款记录的自定义订单不能删除', 'error')
+      return
+    }
+    confirmState.value = {
+      show: true,
+      title: '删除自定义订单',
+      message: `确定删除 ${b.period} ${b.room_no} 的自定义订单？删除后来源账单将恢复为可编辑、可收款状态；已有收款记录时不能删除。`,
+      action: async () => {
+        const res = await deleteCustomOrder(b.id)
+        if (res.data?.code !== 0) {
+          toast(res.data?.message || '删除失败', 'error')
+          return
+        }
+        toast('自定义订单已删除')
+        await load(page.value)
+      },
+    }
+    return
+  }
   confirmState.value = {
     show: true,
     title: '删除账单',
@@ -1269,6 +1812,6 @@ onMounted(async () => {
   } catch {
     feeItems.value = [] // 加载失败时排除项名称直接显示 key
   }
-  await Promise.all([loadRooms(), load(1)])
+  await Promise.all([businessConfigStore.load(), receiptStore.load(), loadRooms(), load(1)])
 })
 </script>

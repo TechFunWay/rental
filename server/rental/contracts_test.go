@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -241,5 +242,110 @@ func TestContractOwnershipIsolated(t *testing.T) {
 	env.r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("other user file = %d, want 404", rec.Code)
+	}
+}
+
+func TestContractResolveRejectsPathEscapes(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contracts")
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.pdf")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contractsDirOverride = root
+	t.Cleanup(func() { contractsDirOverride = "" })
+
+	insideFile := filepath.Join(root, "inside.pdf")
+	if err := os.WriteFile(insideFile, []byte("inside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relOutside, err := filepath.Rel(root, outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		ledger uint
+		rel    string
+	}{
+		{"legacy parent traversal", LegacySharedLedgerID, filepath.ToSlash(relOutside)},
+		{"ledger parent traversal", 2, "ledger-2/" + filepath.ToSlash(relOutside)},
+		{"absolute outside path", LegacySharedLedgerID, outsideFile},
+		{"absolute inside path", LegacySharedLedgerID, insideFile},
+		{"windows absolute path", LegacySharedLedgerID, `C:\outside\secret.pdf`},
+		{"windows parent traversal", LegacySharedLedgerID, `..\outside\secret.pdf`},
+		{"windows padded parent traversal", LegacySharedLedgerID, `.. /outside/secret.pdf`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if abs, found := contractResolve(tc.ledger, tc.rel); found || abs != "" {
+				t.Fatalf("contractResolve(%d, %q) = %q, %v; want rejected", tc.ledger, tc.rel, abs, found)
+			}
+		})
+	}
+}
+
+func TestContractResolveRejectsSymlinkEscape(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contracts")
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.pdf")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contractsDirOverride = root
+	t.Cleanup(func() { contractsDirOverride = "" })
+
+	if err := os.Symlink(outsideFile, filepath.Join(root, "linked.pdf")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(root, "escape")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"linked.pdf", "escape/secret.pdf"} {
+		if abs, found := contractResolve(LegacySharedLedgerID, rel); found || abs != "" {
+			t.Fatalf("contractResolve(%q) = %q, %v; want symlink escape rejected", rel, abs, found)
+		}
+	}
+}
+
+func TestContractResolveAcceptsControlledPaths(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "contracts")
+	legacyRel := filepath.ToSlash(filepath.Join("2026", "12", "09", "legacy.pdf"))
+	ledgerRel := filepath.ToSlash(filepath.Join("ledger-2", "2026", "12", "09", "ledger.pdf"))
+	for _, rel := range []string{legacyRel, ledgerRel} {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contractsDirOverride = root
+	t.Cleanup(func() { contractsDirOverride = "" })
+
+	if _, found := contractResolve(LegacySharedLedgerID, legacyRel); !found {
+		t.Fatal("legacy shared-ledger path should resolve")
+	}
+	if _, found := contractResolve(2, ledgerRel); !found {
+		t.Fatal("ledger path should resolve")
+	}
+	if _, found := contractResolve(LegacySharedLedgerID, ledgerRel); found {
+		t.Fatal("cross-ledger path must not resolve through legacy fallback")
+	}
+	if _, found := contractResolve(2, legacyRel); found {
+		t.Fatal("non-zero ledger must not resolve legacy shared path")
 	}
 }

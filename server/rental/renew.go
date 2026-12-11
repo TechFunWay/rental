@@ -23,12 +23,15 @@
 package rental
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 
 	"smallgo/server/apps"
+	"smallgo/server/audit"
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/response"
 
 	"github.com/gin-gonic/gin"
@@ -37,9 +40,9 @@ import (
 
 // LeaseRenewal 一次续租的留痕。
 //
-// 金额是**快照**：RentBefore/RentAfter 记录续租当时房源的默认月租金
-// （租金挂在 rooms.default_rent 上，改它只影响之后新开的账单，历史账单
-// 已按开票快照固化，不受影响——与仓储里其它快照口径一致）。
+// 金额是**快照**：RentBefore/RentAfter 记录续租当时该租户的生效月租金
+// （租户覆盖优先，未覆盖时继承房源默认）。续租调租金只写租户覆盖，不再修改
+// 房源默认模板；历史账单已按开票快照固化，不受影响。
 type LeaseRenewal struct {
 	ID          uint      `gorm:"primarykey" json:"id"`
 	UserID      uint      `gorm:"index" json:"-"`                                          // 经办人，仅溯源
@@ -92,6 +95,22 @@ type renewRequest struct {
 	ToEndDate string   `json:"to_end_date"`
 	Rent      *float64 `json:"rent"`
 	Note      string   `json:"note"`
+}
+
+const tenantRenewalAuditAction = "rental.tenant.renew"
+
+func auditTenantRenewalChange(db *gorm.DB, c *gin.Context, record LeaseRenewal, before, after Tenant, result, message string) {
+	detail := tenantBillingAuditDetail{
+		TenantID: record.TenantID, LedgerID: record.LedgerID,
+		Before: auditTenantBillingSnapshot(before), After: auditTenantBillingSnapshot(after),
+		Result: result, Message: message, RenewalID: record.ID, Months: record.Months,
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		logger.Error("rental: 序列化续租审计详情失败 tenant=%d renewal=%d: %v", record.TenantID, record.ID, err)
+		raw = []byte(`{"result":"failed","message":"audit detail encode failed"}`)
+	}
+	audit.Log(db, c, tenantRenewalAuditAction, "tenant", record.TenantID, string(raw))
 }
 
 // addMonthsClamp 在 base 上加 n 个月；日号超过目标月天数时取该月最后一天
@@ -167,6 +186,7 @@ func handleTenantRenew(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "已退租的租户不能续租，请先恢复在租状态")
 			return
 		}
+		before := *tenant
 		var req renewRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			response.ErrorBadRequest(c, "参数格式错误")
@@ -221,7 +241,7 @@ func handleTenantRenew(db *gorm.DB) gin.HandlerFunc {
 		if !okRoom {
 			return
 		}
-		rentBefore := room.DefaultRent
+		rentBefore := effectiveTenantRent(tenant, room)
 		rentAfter := rentBefore
 		if req.Rent != nil {
 			rentAfter = round2(*req.Rent)
@@ -241,24 +261,36 @@ func handleTenantRenew(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		// 租户到期日与留痕同一事务：不能出现「到期日改了但没记录」的半截状态。
-		err := db.Transaction(func(tx *gorm.DB) error {
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
 			tenant.LeaseEndDate = record.ToEndDate
-			if err := tx.Save(tenant).Error; err != nil {
-				return err
-			}
 			if req.Rent != nil {
-				// 改租金只动房源默认月租：历史账单是开票快照，不会被追改。
-				room.DefaultRent = rentAfter
-				if err := tx.Model(room).Update("default_rent", rentAfter).Error; err != nil {
+				// 调租金是租户/租约行为：只覆盖这个租户，不能连带改掉同房其他
+				// 租户与房源默认模板。
+				tenant.RentOverride = &rentAfter
+			}
+			// 续租调租金会改变在租租户的覆盖，必须在同一立即事务内复检，
+			// 不能沿用事务外读到的其他租户快照。
+			if req.Rent != nil {
+				if err := validateTenantBillingOverrideConflicts(tx, room, *tenant); err != nil {
 					return err
 				}
+			}
+			if err := tx.Save(tenant).Error; err != nil {
+				return err
 			}
 			return tx.Create(&record).Error
 		})
 		if err != nil {
+			if isTenantBillingConflict(err) {
+				auditTenantRenewalChange(db, c, record, before, *tenant, "failed", err.Error())
+				response.ErrorBadRequest(c, err.Error())
+				return
+			}
+			auditTenantRenewalChange(db, c, record, before, *tenant, "failed", err.Error())
 			response.ErrorInternal(c, "续租失败，请重试")
 			return
 		}
+		auditTenantRenewalChange(db, c, record, before, *tenant, "success", "")
 
 		response.Success(c, gin.H{"renewal": record, "tenant": tenant})
 	}

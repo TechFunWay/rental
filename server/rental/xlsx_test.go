@@ -1,0 +1,233 @@
+package rental
+
+import (
+	"archive/zip"
+	"bytes"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestWriteXLSXMonthCellIsText(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	rows := [][]string{{"房号", "租户名", "月份"}, {"101", "张三", "2026-11"}}
+	writeXLSX(c, "test.xlsx", rows)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != xlsxMimeType {
+		t.Fatalf("content-type = %q, want %q", got, xlsxMimeType)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(recorder.Body.Bytes()), int64(recorder.Body.Len()))
+	if err != nil {
+		t.Fatalf("open xlsx zip: %v", err)
+	}
+	var sheet string
+	for _, f := range zr.File {
+		if f.Name == "xl/worksheets/sheet1.xml" {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(r)
+			_ = r.Close()
+			sheet = buf.String()
+			break
+		}
+	}
+	if sheet == "" {
+		t.Fatal("sheet1.xml missing")
+	}
+	if !strings.Contains(sheet, `<c r="C2" t="inlineStr" s="1">`) {
+		t.Fatalf("month cell is not explicit inline text: %s", sheet)
+	}
+	if !strings.Contains(sheet, `<t xml:space="preserve">2026-11</t>`) {
+		t.Fatalf("month value missing: %s", sheet)
+	}
+}
+
+func TestReadXLSXSharedStringsAndSparseCells(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	parts := map[string]string{
+		"xl/sharedStrings.xml":     `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>房号</t></si><si><t>2026-11</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row></sheetData></worksheet>`,
+	}
+	for name, content := range parts {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte(content))
+	}
+	_ = zw.Close()
+	records, err := readXLSXRecords(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || len(records[0]) != 3 || records[0][0] != "房号" || records[0][1] != "" || records[0][2] != "2026-11" {
+		t.Fatalf("records = %#v", records)
+	}
+}
+
+func TestBillsExportXLSXUsesYYYYMMText(t *testing.T) {
+	env := setupEnv(t)
+	room := seedBillRequestRoom(t, env, "XLSX-EXP", 300, 10, 0)
+	createBillFor(t, env, room.ID, "2026-11")
+	w := env.do(http.MethodGet, "/api/rental/export?format=xlsx", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export = %d %s", w.Code, w.Body.String())
+	}
+	records, err := readXLSXRecords(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("read exported xlsx: %v", err)
+	}
+	if len(records) < 2 {
+		t.Fatalf("exported rows = %d", len(records))
+	}
+	monthRE := regexp.MustCompile(`^\d{4}-\d{2}$`)
+	for _, row := range records[1:] {
+		if len(row) > 2 && row[0] == "XLSX-EXP" {
+			if row[2] != "2026-11" || !monthRE.MatchString(row[2]) {
+				t.Fatalf("month = %q, want 2026-11 text", row[2])
+			}
+			return
+		}
+	}
+	t.Fatal("exported room not found")
+}
+
+func TestImportXLSXRoundTrip(t *testing.T) {
+	env := setupEnv(t)
+	env.seedRoom("XLSX-IMP", 300, 0)
+	rows := [][]string{
+		billColumns,
+		{"XLSX-IMP", "导入租户", "2026-11", "300", "0", "0", "0", "0", "0", "0", "0", "0", "0", "10", "0", "0", "", "按吨", "月付"},
+	}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	writeXLSX(c, "import.xlsx", rows)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "import.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(recorder.Body.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/rental/import", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+env.token)
+	w := httptest.NewRecorder()
+	env.r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("import xlsx = %d %s", w.Code, w.Body.String())
+	}
+	bill := env.fetchBill("2026-11", "XLSX-IMP")
+	if num(bill["total_amount"]) != 310 {
+		t.Fatalf("total = %v, want 310", bill["total_amount"])
+	}
+}
+
+func TestReadXLSXRejectsOversizedColumn(t *testing.T) {
+	sheet := `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="XFE1" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>`
+	raw := makeXLSXTestArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+	if _, err := readXLSXRecords(bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "列数超过限制") {
+		t.Fatalf("oversized column error = %v", err)
+	}
+}
+
+func TestReadXLSXRejectsInvalidCellRefs(t *testing.T) {
+	for _, ref := range []string{"A0", "A", "1A", "A1B2", "$A$1", "A999999999999999999999"} {
+		t.Run(ref, func(t *testing.T) {
+			sheet := `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c r="` + ref + `"><v>1</v></c></row></sheetData></worksheet>`
+			raw := makeXLSXTestArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+			if _, err := readXLSXRecords(bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "单元格引用") {
+				t.Fatalf("ref %q error = %v", ref, err)
+			}
+		})
+	}
+}
+
+func TestReadXLSXRejectsTooManyRows(t *testing.T) {
+	sheet := `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+		strings.Repeat("<row/>", xlsxMaxRows+1) + `</sheetData></worksheet>`
+	raw := makeXLSXTestArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+	if _, err := readXLSXRecords(bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "行数超过限制") {
+		t.Fatalf("row limit error = %v", err)
+	}
+}
+
+func TestReadXLSXRejectsSparseCellExpansion(t *testing.T) {
+	row := `<row><c r="` + xlsxCellRef(1, xlsxMaxColumns-1) + `"><v>0</v></c></row>`
+	sheet := `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+		strings.Repeat(row, xlsxMaxCells/xlsxMaxColumns+2) + `</sheetData></worksheet>`
+	raw := makeXLSXTestArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+	if _, err := readXLSXRecords(bytes.NewReader(raw)); err == nil || !strings.Contains(err.Error(), "单元格总数超过限制") {
+		t.Fatalf("cell limit error = %v", err)
+	}
+}
+
+func TestReadXLSXRejectsDecompressionLimit(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	payload, err := zw.Create("xl/media/payload.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 1<<20)
+	remaining := xlsxMaxUncompressedBytes + 1
+	for remaining > 0 {
+		n := int64(len(chunk))
+		if n > remaining {
+			n = remaining
+		}
+		if _, err := payload.Write(chunk[:int(n)]); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= n
+	}
+	sheet, err := zw.Create("xl/worksheets/sheet1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sheet.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if int64(buf.Len()) > xlsxMaxArchiveBytes {
+		t.Fatalf("test archive = %d bytes, exceeds compressed limit", buf.Len())
+	}
+	if _, err := readXLSXRecords(bytes.NewReader(buf.Bytes())); err == nil || !strings.Contains(err.Error(), "解压后总大小超过限制") {
+		t.Fatalf("decompression limit error = %v", err)
+	}
+}
+
+func makeXLSXTestArchive(t *testing.T, parts map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range parts {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}

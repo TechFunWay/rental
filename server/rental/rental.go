@@ -34,6 +34,15 @@ const (
 	waterModeMonthly = "monthly" // 包月：水费 = 每月固定金额
 )
 
+// 逐单计费方式：auto 保持原有锚点/周期口径；daily_actual 按实际天数折算；
+// daily_30 按固定 30 天/月折算；manual 的最终金额由房东显式填写，recalc 不覆盖。
+const (
+	calculationModeAuto        = "auto"
+	calculationModeDailyActual = "daily_actual"
+	calculationModeDaily30     = "daily_30"
+	calculationModeManual      = "manual"
+)
+
 // 租户级"跟随全局默认"哨兵值：缴费日与提前提醒天数用 -1 表示未设置，
 // 由 effectiveRoomBilling 回退到偏好设置里的全局默认。
 const tenantFollowGlobal = -1
@@ -86,8 +95,10 @@ type Room struct {
 	Building             string   `json:"building"`
 	Unit                 string   `json:"unit"`
 	Floor                string   `json:"floor"`
-	Tags                 []string `gorm:"serializer:json" json:"tags"` // 标签（如 物业代管/临街/精装），自定义分组用
-	ApplyToken           string   `gorm:"index;size:64" json:"-"`      // 租客登记链接 token（公开页 /apply/<token>），json:- 防泄漏
+	HouseType            string   `gorm:"column:house_type;size:16;index" json:"house_type"` // estate 小区/住宅，rural 乡村/自建房
+	HouseStyle           string   `gorm:"column:house_style;size:16" json:"-"`               // Deprecated: 旧字段仅保留用于迁移兼容
+	Tags                 []string `gorm:"serializer:json" json:"tags"`                       // 标签（如 物业代管/临街/精装），自定义分组用
+	ApplyToken           string   `gorm:"index;size:64" json:"-"`                            // 租客登记链接 token（公开页 /apply/<token>），json:- 防泄漏
 	DefaultRent          float64  `gorm:"default:0" json:"default_rent"`
 	DefaultSanitationFee float64  `gorm:"default:0" json:"default_sanitation_fee"`
 	DefaultManagementFee float64  `gorm:"default:0" json:"default_management_fee"`
@@ -223,12 +234,23 @@ type Tenant struct {
 	//
 	// 取值 1-28（与 PayDay 同口径，避开大小月不存在 29-31 号的问题）；
 	// 登记租户时若填了入住日期、而这里还是默认 1，会自动取入住日的「日」作为锚点。
-	BillingAnchorDay int       `gorm:"default:1" json:"billing_anchor_day"`
-	ExcludedFees     []string  `gorm:"serializer:json" json:"excluded_fees"` // 不参与计费的项目 key（空=全部参与）
-	Active           bool      `gorm:"default:true" json:"active"`
-	Notes            string    `json:"notes"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	BillingAnchorDay int      `gorm:"default:1" json:"billing_anchor_day"`
+	ExcludedFees     []string `gorm:"serializer:json" json:"excluded_fees"` // 不参与计费的项目 key（空=全部参与）
+	// 租户级计费覆盖：nil = 继承房源默认；显式 0 = 本租户免费。指针用于区分
+	// “未设置”和“明确为 0”，旧客户端不传字段时保持原值。
+	RentOverride            *float64 `gorm:"default:null" json:"rent_override"`
+	SanitationFeeOverride   *float64 `gorm:"default:null" json:"sanitation_fee_override"`
+	ManagementFeeOverride   *float64 `gorm:"default:null" json:"management_fee_override"`
+	ElecPriceOverride       *float64 `gorm:"default:null" json:"elec_price_override"`
+	GasPriceOverride        *float64 `gorm:"default:null" json:"gas_price_override"`
+	ElecPeakPriceOverride   *float64 `gorm:"default:null" json:"elec_peak_price_override"`
+	ElecValleyPriceOverride *float64 `gorm:"default:null" json:"elec_valley_price_override"`
+	// ReceiptSettings 为租户级收据偏好；nil = 继承当前操作人的用户级设置。
+	ReceiptSettings *ReceiptSettings `gorm:"serializer:json" json:"receipt_settings"`
+	Active          bool             `gorm:"default:true" json:"active"`
+	Notes           string           `json:"notes"`
+	CreatedAt       time.Time        `json:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at"`
 }
 
 // Bill 月度账单（核心实体）。租户名、单价在开票时快照到行内，
@@ -249,6 +271,15 @@ type DepositItem struct {
 	Name   string  `json:"name"`
 	Amount float64 `json:"amount"`
 	Note   string  `json:"note,omitempty"`
+}
+
+// BillTenantContact 账单里的居住人联系快照。身份证号只保存脱敏文本，
+// 完整证件号仍留在受权限保护的租户档案中，绝不进入单据/分享/列表证据字段。
+type BillTenantContact struct {
+	TenantID     uint   `json:"tenant_id"`
+	Name         string `json:"name"`
+	Phone        string `json:"phone"`
+	IDCardMasked string `json:"id_card_masked"`
 }
 
 // depositItemsTotal 押金明细合计。
@@ -289,17 +320,29 @@ func normalizeDepositItems(items []DepositItem) []DepositItem {
 }
 
 type Bill struct {
-	ID            uint   `gorm:"primarykey" json:"id"`
-	UserID        uint   `gorm:"index" json:"-"`
-	LedgerID      uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	RoomID        uint   `gorm:"index" json:"room_id"`
-	Period        string `gorm:"not null;index" json:"period"` // YYYY-MM
-	CoverageStart string `json:"coverage_start"`
-	CoverageEnd   string `json:"coverage_end"`
+	ID     uint `gorm:"primarykey" json:"id"`
+	UserID uint `gorm:"index" json:"-"`
+	// IssuerName / RoomLabel 是开票时的展示快照：账号显示名或房源位置后续修改，
+	// 不应改变已经开出的单据。空值表示历史数据，读取时保持旧版展示。
+	IssuerName string `gorm:"size:80;default:''" json:"issuer_name"`
+	RoomLabel  string `gorm:"size:255;default:''" json:"room_label"`
+	// TenantID 记录本账单实际采用的租户；老账单/合住无法唯一归属时为 0。
+	TenantID uint `gorm:"index" json:"tenant_id"`
+	// ReceiptSettings 是开票时的收据偏好快照；nil 表示历史账单继续沿用当前用户设置。
+	ReceiptSettings *ReceiptSettings `gorm:"serializer:json" json:"receipt_settings"`
+	// SkipCustomFees 仅用于建账过程：首期「入住账单」只收租金+押金时跳过自定义费用汇总。
+	SkipCustomFees bool   `gorm:"-" json:"-"`
+	LedgerID       uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	RoomID         uint   `gorm:"index" json:"room_id"`
+	Period         string `gorm:"not null;index" json:"period"` // YYYY-MM
+	CoverageStart  string `json:"coverage_start"`
+	CoverageEnd    string `json:"coverage_end"`
 	// BillingAnchorDay 出账日锚点快照（0=老数据未知）。首期短周期后续接周期时
 	// 需要知道原锚点，不能从 CoverageStart 的“日”反推（首期起点是入住日）。
 	BillingAnchorDay int     `gorm:"default:0" json:"billing_anchor_day"`
+	CalculationMode  string  `gorm:"size:20;default:'auto'" json:"calculation_mode"`
 	RoomNo           string  `gorm:"not null" json:"room_no"`
+	Community        string  `gorm:"-" json:"community"`
 	TenantName       string  `json:"tenant_name"`
 	Rent             float64 `json:"rent"`
 	WaterLast        float64 `json:"water_last"`
@@ -367,19 +410,26 @@ type Bill struct {
 	// 因此那些查询无需改动也不会算错。
 	//
 	// 两列都是开票快照，默认 0；结转关闭时 Payable 恒等于 TotalAmount。
-	CarryIn    float64    `gorm:"default:0" json:"carry_in"`
-	Payable    float64    `gorm:"default:0" json:"payable"`
-	PaidAmount float64    `gorm:"default:0" json:"paid_amount"`
-	Status     string     `gorm:"default:unpaid" json:"status"` // paid / partial / unpaid
-	ReceiptNo  string     `json:"receipt_no"`
-	Remark     string     `json:"remark"`
-	PaidAt     *time.Time `json:"paid_at"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	CarryIn    float64 `gorm:"default:0" json:"carry_in"`
+	Payable    float64 `gorm:"default:0" json:"payable"`
+	PaidAmount float64 `gorm:"default:0" json:"paid_amount"`
+	Status     string  `gorm:"default:unpaid" json:"status"` // paid / partial / unpaid
+	ReceiptNo  string  `json:"receipt_no"`
+	Remark     string  `json:"remark"`
+	Statement  string  `gorm:"type:text" json:"statement,omitempty"`
+	// TenantContacts 是开票时的居住人联系快照；列表接口会清空，详情与单据按需返回。
+	TenantContacts []BillTenantContact `gorm:"serializer:json" json:"tenant_contacts,omitempty"`
+	// 自定义订单转移标识仅用于响应，不写账单主表。
+	CopiedToCustomOrder bool       `gorm:"-" json:"copied_to_custom_order,omitempty"`
+	CustomOrderBillID   uint       `gorm:"-" json:"custom_order_bill_id,omitempty"`
+	IsCustomOrder       bool       `gorm:"-" json:"is_custom_order,omitempty"`
+	PaidAt              *time.Time `json:"paid_at"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 func init() {
-	database.RegisterModels(&Room{}, &Tenant{}, &Bill{})
+	database.RegisterModels(&Room{}, &Tenant{}, &Bill{}, &BusinessConfig{})
 
 	// 首次启动的站点标题种子：让实例开箱显示"租房管理"而非框架默认标题。
 	// 只在 system_configs 中没有 site_title 记录时写入，不覆盖用户已改的标题。
@@ -688,6 +738,14 @@ func init() {
 		Upgrade: migrateBillCarryover,
 	})
 
+	// 0.9.32：通用业务配置。表由 AutoMigrate 创建，这里幂等补齐默认配置，
+	// 迁移旧版读数/金额小数位 schema，并同步升级配置名称与说明。
+	database.Upgrades = append(database.Upgrades, database.Upgrade{
+		Version: "0.9.32",
+		Name:    "rental_business_configs_seed",
+		Upgrade: seedBusinessConfigs,
+	})
+
 	registerConfigs()
 
 	// 删号守卫（0.5.2 新模型）：数据归属台账，所以「有数据的账号」不能一删了之。
@@ -727,7 +785,11 @@ func init() {
 		// 空的无主台账一并清掉：个人台账只属于本人；共同台账能走到这里说明
 		// 守卫已经确认它没有数据（有数据或自己是管理者的都被拦下了）。
 		q := db.Where("owner_user_id = ?", userID)
-		if ids := businessDataLedgerIDs(db); len(ids) > 0 {
+		ids, err := businessDataLedgerIDs(db)
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
 			q = q.Where("id NOT IN ?", ids)
 		}
 		if err := q.Delete(&Ledger{}).Error; err != nil {
@@ -766,20 +828,30 @@ func init() {
 			usersAdmin.Use(user.RequireAdminPerm(db, user.AdminPermUsers))
 			backupAdmin := admin.Group("")
 			backupAdmin.Use(user.RequireAdminPerm(db, user.AdminPermBackup))
+			configsAdmin := admin.Group("")
+			configsAdmin.Use(user.RequireAdminPerm(db, user.AdminPermConfigs))
 			setupLedgerAdminRoutes(usersAdmin, db)
 			setupBackupUploadRoutes(backupAdmin, db)
+			setupBusinessConfigAdminRoutes(configsAdmin, db)
 			// 备份发邮件（Gitee issue IKW41H 需求 8）：把备份当附件发到管理员已绑定邮箱。
 			setupBackupEmailRoutes(backupAdmin, db)
 			// 房东入驻申请的审核队列（平台管理员）
 			setupLandlordReviewRoutes(usersAdmin, db)
 		},
 		// Migrate 在框架迁移阶段调用一次：把 db 注入给缴费提醒的调度任务
-		// 与通知渠道层（QQ 网关等）。
+		// 与通知渠道层（QQ 网关等），并幂等升级业务配置与房源类型。
 		//
 		// 台账不再需要「启动时保证某行存在」：个人台账在注册钩子里建
 		// （ensurePersonalLedger），共同台账由用户自己建；历史库由 0.5.2
-		// 升级补齐。这里只做依赖注入。
+		// 升级补齐。业务配置即使已有 0.9.32 升级记录，也会在每次启动时
+		// 做一次 schema 检查，保证开发版或手工恢复的旧配置能继续升级。
 		Migrate: func(db *gorm.DB) error {
+			if err := migrateRoomHouseTypes(db); err != nil {
+				return err
+			}
+			if err := seedBusinessConfigs(db); err != nil {
+				return err
+			}
 			appDB = db
 			notify.SetDB(db)
 			return nil
@@ -821,14 +893,19 @@ func setupRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	setupCustomMeterRoutes(scoped, db)
 	setupMeterPhotoRoutes(scoped, db)
 	setupBillRoutes(scoped, db)
+	setupCustomOrderRoutes(scoped, db)
 	setupDataRoutes(scoped, db)
 	setupStatsRoutes(scoped, db)
 	setupFeeRoutes(scoped, db)
 	setupVacancyRoutes(scoped, db)
+	// 收据字段是当前用户的个人偏好，不依赖台账权限；租户已在 scoped 层被拒绝。
+	setupReceiptRoutes(scoped, db)
 	// 共享计费默认值：设置升为系统级后，员工在偏好设置里看不到计费默认组，
 	// 开票/抄表弹窗的"跟随全局默认"改走这个接口。
 	// 共享计费默认值：开票/收款弹窗的"跟随全局默认"走这个接口，归账单模块。
 	scoped.GET("/rental/billing-defaults", requireModule(db, ModuleBills, PermView), handleBillingDefaults(db))
+	// 通用业务配置：任一模块可看的登录用户均可读取，租户已在 scoped 层被拒绝。
+	setupBusinessConfigRoutes(scoped, db)
 	// 通知渠道是个人提醒配置，任一模块可看即允许绑自己的渠道。
 	notify.SetupRoutes(scoped, db, requireAnyView(db))
 }
@@ -848,6 +925,7 @@ func registerConfigs() {
 	// 收这一项」，与单价、周期同属「算钱」的口径（2026-10-30 粉丝反馈）。
 	registerMeterConfigs()
 	registerReceiptConfigs()
+	registerReceiptSettingsConfig()
 	registerRegisterConfigs()
 	registerReferralConfigs()
 	// 自动出账单（Gitee issue IKW41H 需求 4）：缴费日到了自动开单，默认关闭。
@@ -946,13 +1024,13 @@ func registerReceiptConfigs() {
 	// 2026-10-16 改为域名自动沿用，见 applications.go 的 gatewayDirectHost）。
 	// 飞牛统一网关会先校验 NAS 登录态再转发，没有 NAS 账号的租客打不开网关路径，
 	// 所以登记链接必须走应用自己的直连地址。留空 = 自动：网关域上沿用房东的
-	// 请求 Host（IP 或 DDNS 域名都照用）配服务端口与网关前缀，直连端口上用
+	// 请求 Host（IP 或 DDNS 域名都照用）配服务端口，直连端口上用
 	// 当前访问地址。房东用内网 IP 访问、或要用与桌面不同的公网地址时，
 	// 这里填租客能访问的地址（域名:端口 / 端口映射 / 内网穿透）。
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: applyBaseConfigKey, Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeString,
 		Default: "", Group: "rental", Label: "租客登记链接基址",
-		Description: "租客登记链接用哪个域名开头。留空自动推导：网关域上沿用你当前访问飞牛的地址（DDNS 域名会自动用上），端口换成应用端口。注意：飞牛 fn Connect 分享出来的应用域名同样要先登录飞牛账号，租客点开只会提示 invalid token，那种情况要把公网直连地址填到这里，如 http://zufang.example.com:8910（飞牛包会自动补 /app/techfunway-rental）",
+		Description: "租客登记链接用哪个域名开头。留空自动推导：网关域上沿用你当前访问飞牛的地址（DDNS 域名会自动用上），端口换成应用端口，并使用不带网关前缀的直连路径。注意：飞牛 fn Connect 分享出来的应用域名同样要先登录飞牛账号，租客点开只会提示 invalid token，那种情况要把公网直连地址填到这里，如 http://zufang.example.com:8910",
 	})
 
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{

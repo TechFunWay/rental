@@ -146,3 +146,50 @@ func prorateFixedFees(b *Bill, fullStart, fullEnd, actualStart, actualEnd string
 	}
 	return true
 }
+
+// applyDailyProration 按逐单选择的天数口径折算固定费。显式传入的费用是最终值，
+// 优先级高于房间默认，因此 req 中对应的指针非 nil 时不用默认值重新折算。
+func applyDailyProration(db *gorm.DB, room *Room, bill *Bill, req *billRequest) {
+	if room == nil || req == nil {
+		return
+	}
+	mode := normalizeCalculationMode(bill.CalculationMode)
+	if mode != calculationModeDailyActual && mode != calculationModeDaily30 {
+		return
+	}
+	months := cycleMonths(bill.PayCycle)
+	anchor := bill.BillingAnchorDay
+	if anchor <= 0 {
+		anchor = anchorDayFromDate(coverageStartOf(*bill))
+	}
+	fullStart, fullEnd := coverageRange(bill.Period, anchor, months)
+	actualDays := coverageDays(bill.CoverageStart, bill.CoverageEnd)
+	denominator := coverageDays(fullStart, fullEnd)
+	if mode == calculationModeDaily30 {
+		denominator = 30 * months
+	}
+	if actualDays <= 0 || denominator <= 0 {
+		return
+	}
+	ratio := float64(actualDays) / float64(denominator)
+	fixedMonths := months
+	if !bill.CycleBilling && !fixedItemDue(db, room, bill.Period) {
+		fixedMonths = 0
+	}
+	if req.Rent == nil {
+		bill.Rent = round2(room.DefaultRent * float64(fixedMonths) * ratio)
+	}
+	if req.SanitationFee == nil {
+		bill.SanitationFee = round2(room.DefaultSanitationFee * float64(fixedMonths) * ratio)
+	}
+	if req.ManagementFee == nil {
+		bill.ManagementFee = round2(room.DefaultManagementFee * float64(fixedMonths) * ratio)
+	}
+	if req.WaterPrice == nil && normalizeWaterMode(bill.WaterMode) == waterModeMonthly {
+		waterMonths := 1
+		if bill.CycleBilling {
+			waterMonths = months
+		}
+		bill.WaterPrice = round2(waterAmountForMode(db, room, waterModeMonthly) * float64(waterMonths) * ratio)
+	}
+}

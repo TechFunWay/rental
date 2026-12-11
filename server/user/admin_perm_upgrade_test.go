@@ -55,6 +55,46 @@ func TestUpgradeLadderPromotesLegacyAdmins(t *testing.T) {
 	}
 }
 
+// TestUpgradeLadderPromotesExistingAdmins0915 覆盖已用过新版、但账号仍是普通管理员
+// 的存量安装：升级到 0.9.15 时一次性提升，之后新建的普通管理员不受影响。
+func TestUpgradeLadderPromotesExistingAdmins0915(t *testing.T) {
+	env := setupPermEnv(t)
+	existingAdmin := env.makeUser("existing-admin", RoleAdmin, false, []string{AdminPermBackup})
+	normal := env.makeUser("existing-user", RoleUser, false, nil)
+	if err := env.db.Create(&database.UpgradeRecord{Version: "0.9.14", Name: "旧版基线"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RunUpgrades(env.db, "0.9.15", database.Upgrades); err != nil {
+		t.Fatalf("升级阶梯执行失败: %v", err)
+	}
+	var admin database.User
+	if err := env.db.First(&admin, existingAdmin.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !admin.IsSuper {
+		t.Fatal("已有管理员应自动升级为超级管理员")
+	}
+	var user database.User
+	if err := env.db.First(&user, normal.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if user.IsSuper || user.Role != RoleUser {
+		t.Fatalf("普通用户不应被提升: %#v", user)
+	}
+	var records int64
+	env.db.Model(&database.UpgradeRecord{}).Where("version = ? AND name = ?", "0.9.15", "现有管理员升级为超级管理员").Count(&records)
+	if records != 1 {
+		t.Fatalf("0.9.15 迁移应记录一次，实得 %d", records)
+	}
+	if err := database.RunUpgrades(env.db, "0.9.15", database.Upgrades); err != nil {
+		t.Fatalf("重复启动失败: %v", err)
+	}
+	env.db.Model(&database.UpgradeRecord{}).Where("version = ? AND name = ?", "0.9.15", "现有管理员升级为超级管理员").Count(&records)
+	if records != 1 {
+		t.Fatalf("重复启动后迁移记录应保持一次，实得 %d", records)
+	}
+}
+
 // TestFirstUserCannotRegisterAsTenant 空实例首个账号必须是超管，不能注册成租户。
 func TestFirstUserCannotRegisterAsTenant(t *testing.T) {
 	env := setupPermEnv(t)

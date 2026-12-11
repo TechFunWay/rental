@@ -10,23 +10,18 @@
             class="ml-1 px-1.5 rounded-full text-[11px] bg-amber-500/15 text-amber-600 dark:text-amber-300 tabular-nums"
           >{{ roomApplyPending }}</span>
         </button>
-        <button class="btn-ghost" @click="exportRooms">导出房源</button>
-        <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="showImport = true">导入</button>
-        <button v-if="ledgerStore.canEdit('rooms')" class="btn-brand" @click="openCreate">＋ 新增房源</button>
       </template>
     </PageHeader>
 
     <!-- 筛选：桌面平铺，手机收成一行摘要 -->
     <FilterPanel ref="filterRef" :summary="roomsFilterSummary" :active-count="roomsFilterCount">
       <div class="flex flex-wrap items-center gap-3">
-        <input v-model="keyword" class="input-field flex-1 min-w-[200px] !py-2" placeholder="搜索房号 / 小区 / 标签 / 租户…" @keyup.enter="applyFilters" />
-        <select v-model="filterCommunity" class="input-field !py-2 !w-auto max-w-[150px]" @change="onCommunityChange">
-          <option value="">全部小区</option>
-          <option v-for="c in communityFilterOptions" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <select v-model="filterBuilding" class="input-field !py-2 !w-auto max-w-[130px]" @change="load(1)">
-          <option value="">全部楼栋</option>
-          <option v-for="b in buildingFilterOptions" :key="b" :value="b">{{ b }}</option>
+        <input v-model="keyword" class="input-field flex-1 min-w-[200px] !py-2" placeholder="搜索房号 / 区域 / 标签 / 租户…" @keyup.enter="applyFilters" />
+        <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
+        <select v-model="filterHouseType" class="input-field !py-2 !w-auto max-w-[150px]" @change="load(1)">
+          <option value="">全部类型</option>
+          <option value="estate">小区住宅</option>
+          <option value="rural">自建房 / 民房</option>
         </select>
         <select v-model="filterTag" class="input-field !py-2 !w-auto max-w-[130px]" @change="load(1)">
           <option value="">全部标签</option>
@@ -38,53 +33,137 @@
           <option value="vacant">空闲</option>
         </select>
         <button class="btn-brand !py-2" @click="applyFilters">搜索</button>
+        <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
       </div>
     </FilterPanel>
 
     <!-- 房源列表 -->
-    <div class="surface rounded-2xl overflow-hidden">
+    <div class="surface rounded-2xl overflow-visible">
+      <!-- 功能按钮行：表格卡片顶部（与用户参照的中后台布局一致），手机端同一行同样可见 -->
+      <ListActionBar>
+        <button v-if="ledgerStore.canEdit('rooms')" class="btn-brand" @click="openCreate">＋ 新增房源</button>
+        <button class="btn-ghost" @click="exportRooms">导出房源{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="showImport = true">导入</button>
+        <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          已选 {{ selectedCount }} 套
+          <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
+        </span>
+        <template #extra>
+          <TableColumnSettings
+            class="hidden md:inline-flex"
+            :columns="roomColumns"
+            :visible="isVisible"
+            :toggle="toggleColumn"
+            :reset="resetColumns"
+            :reset-widths="resetWidths"
+            :sticky-action="stickyAction"
+            :toggle-sticky-action="toggleStickyAction"
+            show-sticky-toggle
+          />
+        </template>
+      </ListActionBar>
       <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="rooms.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         暂无房源，点击右上角「新增房源」或「导入」批量建档。
       </div>
       <template v-else>
       <!-- 桌面端：表格 -->
-      <div class="hidden md:block overflow-x-auto">
-        <table class="w-full text-sm">
+      <TableScroll class="hidden md:block" label="房源列表横向滚动区域">
+        <table ref="tableRef" class="w-full text-sm min-w-[1500px] table-fixed" :class="{ 'sticky-table': stickyAction }" :style="tableStyle(visibleRoomColumnKeys, 44)">
+          <colgroup>
+            <col style="width: 44px" />
+            <col v-for="column in visibleRoomColumns" :key="column.key" :style="{ width: `${widths[column.key]}px` }" />
+          </colgroup>
           <thead>
-            <tr class="text-left text-muted-foreground border-b border-border bg-muted/40">
-              <th class="py-3 px-4 font-medium">位置</th>
-              <th class="py-3 px-4 font-medium text-right">月租金（元）</th>
-              <th class="py-3 px-4 font-medium text-right">卫生费（元/月）</th>
+            <tr class="text-left text-muted-foreground border-b border-border bg-muted/40 whitespace-nowrap">
+              <th class="w-11 px-3 py-3 text-center font-medium">
+                <SelectionCheckbox label="选择本页全部房源" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+              </th>
+              <th v-if="isVisible('location')" class="relative py-3 px-4 font-medium" :aria-sort="sortAria('room_no')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">位置<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整位置列宽" @pointerdown="startResize($event, 'location')" @keydown="resizeKeydown($event, 'location')" @dblclick.stop="resetColumn('location')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('building')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                楼栋
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整楼栋列宽" @pointerdown="startResize($event, 'building')" @keydown="resizeKeydown($event, 'building')" @dblclick.stop="resetColumn('building')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('unit')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                单元
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整单元列宽" @pointerdown="startResize($event, 'unit')" @keydown="resizeKeydown($event, 'unit')" @dblclick.stop="resetColumn('unit')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('floor')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                楼层
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整楼层列宽" @pointerdown="startResize($event, 'floor')" @keydown="resizeKeydown($event, 'floor')" @dblclick.stop="resetColumn('floor')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('rent')" class="relative py-3 px-4 font-medium text-right" :aria-sort="sortAria('default_rent')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('default_rent')">月租金（元）<span class="text-[10px]">{{ sortMark('default_rent') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整月租金列宽" @pointerdown="startResize($event, 'rent')" @keydown="resizeKeydown($event, 'rent')" @dblclick.stop="resetColumn('rent')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('sanitation')" class="relative py-3 px-4 font-medium text-right" :aria-sort="sortAria('default_sanitation_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('default_sanitation_fee')">卫生费（元/月）<span class="text-[10px]">{{ sortMark('default_sanitation_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整卫生费列宽" @pointerdown="startResize($event, 'sanitation')" @keydown="resizeKeydown($event, 'sanitation')" @dblclick.stop="resetColumn('sanitation')" @click.stop></span>
+              </th>
               <!-- 房东口语里把这项叫「物业费」，与账单收费项目「管理费」是同一项 -->
-              <th class="py-3 px-4 font-medium text-right whitespace-nowrap">管理费／物业费（元/月）</th>
-              <th class="py-3 px-4 font-medium">电/燃气单价</th>
-              <th class="py-3 px-4 font-medium">计费与缴费（随租户）</th>
-              <th class="py-3 px-4 font-medium">在租租户</th>
-              <th class="py-3 px-4 font-medium text-right">操作</th>
+              <th v-if="isVisible('management')" class="relative py-3 px-4 font-medium text-right whitespace-nowrap" :aria-sort="sortAria('default_management_fee')">
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('default_management_fee')">管理费／物业费（元/月）<span class="text-[10px]">{{ sortMark('default_management_fee') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整管理费列宽" @pointerdown="startResize($event, 'management')" @keydown="resizeKeydown($event, 'management')" @dblclick.stop="resetColumn('management')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('price')" class="relative py-3 px-4 font-medium">
+                电/燃气单价
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整电燃气单价列宽" @pointerdown="startResize($event, 'price')" @keydown="resizeKeydown($event, 'price')" @dblclick.stop="resetColumn('price')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('meters')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                抄表底数
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整抄表底数列宽" @pointerdown="startResize($event, 'meters')" @keydown="resizeKeydown($event, 'meters')" @dblclick.stop="resetColumn('meters')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('billing')" class="relative py-3 px-4 font-medium">
+                计费与缴费（随租户）
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整计费与缴费列宽" @pointerdown="startResize($event, 'billing')" @keydown="resizeKeydown($event, 'billing')" @dblclick.stop="resetColumn('billing')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('tenants')" class="relative py-3 px-4 font-medium">
+                在租租户
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整在租租户列宽" @pointerdown="startResize($event, 'tenants')" @keydown="resizeKeydown($event, 'tenants')" @dblclick.stop="resetColumn('tenants')" @click.stop></span>
+              </th>
+              <TableActionColumn
+                v-if="isVisible('operation')"
+                tag="th"
+                label="操作"
+                :sticky="stickyAction"
+                resizable
+                @resize="startResize($event, 'operation')"
+                @resize-keydown="resizeKeydown($event, 'operation')"
+                @reset-width="resetColumn('operation')"
+              />
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="r in rooms" :key="r.id" class="hover:bg-muted/30 transition-colors">
-              <td class="py-3 px-4">
+            <tr v-for="r in rooms" :key="r.id" class="hover:bg-muted/30 transition-colors" :class="isSelected(r.id) ? 'bg-brand-500/[0.06]' : ''">
+              <td class="px-3 py-3 text-center">
+                <SelectionCheckbox :label="`选择 ${r.room_no} 房源`" :checked="isSelected(r.id)" @change="toggle(r.id)" />
+              </td>
+              <td v-if="isVisible('location')" class="py-3 px-4">
                 <div class="font-semibold text-foreground">
                   {{ r.room_no }}
                   <span v-if="r.photo_count" class="text-[11px] font-normal text-muted-foreground">📷 {{ r.photo_count }}</span>
+                  <span class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] font-normal bg-muted text-muted-foreground">{{ houseTypeLabel(houseTypeOf(r)) }}</span>
                 </div>
                 <div class="text-xs text-muted-foreground">{{ locationText(r) }}</div>
                 <div v-if="r.tags?.length || roomReferralText(r) || r.landlord_name" class="flex flex-wrap gap-1 mt-1">
                   <span v-for="t in r.tags" :key="t" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ t }}</span>
                   <span v-if="roomReferralText(r)" class="badge !px-1.5 !py-0.5 text-[11px] bg-amber-500/10 text-amber-600 dark:text-amber-300">{{ roomReferralText(r) }}</span>
                 <span v-if="r.landlord_name" class="badge !px-1.5 !py-0.5 text-[11px] bg-muted text-muted-foreground">房东 {{ r.landlord_name }}</span>
-                  <span v-if="r.landlord_name" class="badge !px-1.5 !py-0.5 text-[11px] bg-muted text-muted-foreground">房东 {{ r.landlord_name }}</span>
                 </div>
               </td>
-              <td class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_rent) }}</td>
-              <td class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_sanitation_fee) }}</td>
-              <td class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_management_fee) }}</td>
-              <td class="py-3 px-4 text-muted-foreground text-xs whitespace-nowrap">{{ priceText(r) }}</td>
-              <td class="py-3 px-4 text-muted-foreground text-xs">{{ roomBillingSummary(r.billing) }}</td>
-              <td class="py-3 px-4">
+              <td v-if="isVisible('building')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ r.building || '—' }}</td>
+              <td v-if="isVisible('unit')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ r.unit || '—' }}</td>
+              <td v-if="isVisible('floor')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ r.floor || '—' }}</td>
+              <td v-if="isVisible('rent')" class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_rent) }}</td>
+              <td v-if="isVisible('sanitation')" class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_sanitation_fee) }}</td>
+              <td v-if="isVisible('management')" class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(r.default_management_fee) }}</td>
+              <td v-if="isVisible('price')" class="py-3 px-4 text-muted-foreground text-xs whitespace-nowrap">{{ priceText(r) }}</td>
+              <td v-if="isVisible('meters')" class="py-3 px-4 text-muted-foreground text-xs whitespace-nowrap" :title="meterBaseText(r)">{{ meterBaseText(r) }}</td>
+              <td v-if="isVisible('billing')" class="py-3 px-4 text-muted-foreground text-xs">{{ roomBillingSummary(r.billing) }}</td>
+              <td v-if="isVisible('tenants')" class="py-3 px-4">
                 <template v-if="r.current_tenants.length">
                   <span class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 mr-1">
                     {{ r.current_tenants.map((t) => t.name).join('、') }}
@@ -92,26 +171,33 @@
                 </template>
                 <span v-else class="badge bg-muted text-muted-foreground">空闲</span>
               </td>
-              <td class="py-3 px-4 text-right whitespace-nowrap">
+              <TableActionColumn v-if="isVisible('operation')" tag="td" :sticky="stickyAction">
                 <button class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openDetail(r)">详情</button>
                 <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openApplyLink(r)">登记链接</button>
                 <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openEdit(r)">编辑</button>
                 <button v-if="ledgerStore.canFull('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openMove(r)">移动</button>
                 <button v-if="ledgerStore.canFull('rooms')" class="text-destructive hover:underline" @click="remove(r)">删除</button>
-              </td>
+              </TableActionColumn>
             </tr>
           </tbody>
         </table>
-      </div>
+      </TableScroll>
 
       <!-- 手机端：卡片列表 -->
       <div class="md:hidden p-2 space-y-1.5">
-        <div v-for="r in rooms" :key="r.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
+        <div v-for="r in rooms" :key="r.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5" :class="isSelected(r.id) ? 'ring-1 ring-brand-500/40' : ''">
+          <div class="flex items-start gap-2">
+            <SelectionCheckbox class="mt-0.5" :label="`选择 ${r.room_no} 房源`" :checked="isSelected(r.id)" @change="toggle(r.id)" />
+            <div class="min-w-0 flex-1">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <span class="text-sm font-semibold text-foreground">{{ r.room_no }}</span>
               <span v-if="r.photo_count" class="text-[11px] text-muted-foreground ml-1.5">📷 {{ r.photo_count }}</span>
+              <span class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] bg-muted text-muted-foreground">{{ houseTypeLabel(houseTypeOf(r)) }}</span>
               <span class="text-[11px] text-muted-foreground ml-1.5">{{ locationText(r) }}</span>
+              <div v-if="r.building || r.unit || r.floor" class="text-[11px] text-muted-foreground">
+                楼栋 {{ r.building || '—' }} · 单元 {{ r.unit || '—' }} · 楼层 {{ r.floor || '—' }}
+              </div>
               <div v-if="r.tags?.length || roomReferralText(r) || r.landlord_name" class="flex flex-wrap gap-1 mt-1">
                 <span v-for="t in r.tags" :key="t" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ t }}</span>
                 <span v-if="roomReferralText(r)" class="badge !px-1.5 !py-0.5 text-[11px] bg-amber-500/10 text-amber-600 dark:text-amber-300">{{ roomReferralText(r) }}</span>
@@ -128,6 +214,7 @@
             租金 {{ fmtMoney(r.default_rent) }} 元 · 卫生 {{ fmtMoney(r.default_sanitation_fee) }} 元/月 · 管理 {{ fmtMoney(r.default_management_fee) }} 元/月
             <div class="mt-0.5">单价 {{ priceText(r) }}</div>
             <div class="mt-0.5">计费 {{ roomBillingSummary(r.billing) }}</div>
+            <div class="mt-0.5">抄表底数 {{ meterBaseText(r) }}</div>
           </div>
 
           <div class="flex items-center gap-3 pt-0.5 border-t border-border/60 text-xs">
@@ -137,6 +224,8 @@
             <button v-if="ledgerStore.canFull('rooms')" class="text-brand-600 dark:text-brand-300" @click="openMove(r)">移动</button>
             <button v-if="ledgerStore.canFull('rooms')" class="text-destructive ml-auto" @click="remove(r)">删除</button>
           </div>
+            </div>
+          </div>
         </div>
       </div>
       </template>
@@ -145,53 +234,52 @@
 
     <!-- 新增/编辑弹窗 -->
     <Modal v-model="showModal" :title="editing ? '编辑房源' : '新增房源'">
-      <form class="space-y-4" @submit.prevent="save">
+      <form class="space-y-4" novalidate @submit.prevent="save">
         <div>
-          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">房源形态</label>
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">房源类型</label>
           <div class="flex items-center gap-1.5">
             <button type="button" class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-              :class="houseStyle === 'estate' ? 'bg-brand-500/10 border-brand-500/40 text-brand-600 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'"
-              @click="setHouseStyle('estate')">小区住宅</button>
+              :class="houseType === 'estate' ? 'bg-brand-500/10 border-brand-500/40 text-brand-600 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'"
+              @click="setHouseType('estate')">小区住宅</button>
             <button type="button" class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-              :class="houseStyle === 'rural' ? 'bg-brand-500/10 border-brand-500/40 text-brand-600 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'"
-              @click="setHouseStyle('rural')">自建房 / 民房</button>
+              :class="houseType === 'rural' ? 'bg-brand-500/10 border-brand-500/40 text-brand-600 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'"
+              @click="setHouseType('rural')">自建房 / 民房</button>
           </div>
         </div>
         <div>
-          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">{{ houseStyle === 'rural' ? '村组 / 地址' : '小区' }}</label>
-          <input v-model="form.community" class="input-field" list="community-options" :placeholder="houseStyle === 'rural' ? '如 双联村，可留空' : '选择或输入，单小区可留空'" />
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">所在区域</label>
+          <input v-model="form.community" class="input-field" list="community-options" :placeholder="houseType === 'rural' ? '如 双联村 / XX路XX号，可留空' : '如 阳光小区，可留空'" />
+          <p class="text-[11px] text-muted-foreground mt-1">按房源类型填写小区名或村组/地址。</p>
           <datalist id="community-options">
             <option v-for="c in communityOptions" :key="c" :value="c" />
           </datalist>
         </div>
-        <div class="grid gap-3" :class="houseStyle === 'rural' ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'">
-          <template v-if="houseStyle === 'estate'">
-            <div>
-              <label class="text-xs font-semibold text-muted-foreground block mb-1.5">楼栋</label>
-              <input v-model="form.building" class="input-field" list="building-options" placeholder="如 1栋" />
-              <datalist id="building-options">
-                <option v-for="b in buildingOptions" :key="b" :value="b" />
-              </datalist>
-            </div>
-            <div>
-              <label class="text-xs font-semibold text-muted-foreground block mb-1.5">单元</label>
-              <input v-model="form.unit" class="input-field" list="unit-options" placeholder="如 1单元" />
-              <datalist id="unit-options">
-                <option v-for="u in unitOptions" :key="u" :value="u" />
-              </datalist>
-            </div>
-            <div>
-              <label class="text-xs font-semibold text-muted-foreground block mb-1.5">楼层</label>
-              <input v-model="form.floor" class="input-field" list="floor-options" placeholder="如 3" />
-              <datalist id="floor-options">
-                <option v-for="f in floorOptions" :key="f" :value="f" />
-              </datalist>
-            </div>
-          </template>
+        <div class="grid gap-3 sm:grid-cols-2">
           <div>
-            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">{{ houseStyle === 'rural' ? '房号 / 称呼 *' : '房号 *' }}</label>
-            <input v-model="form.room_no" class="input-field" :placeholder="houseStyle === 'rural' ? '如 主屋 / 东厢房 / 1号院' : '如 101'" required />
-            <p class="text-[11px] text-muted-foreground mt-1">{{ houseStyle === 'rural' ? '同一村组/地址内不能重复' : '同一小区同一楼栋单元内房号不能重复' }}</p>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">楼栋（选填）</label>
+            <input v-model="form.building" class="input-field" list="building-options" placeholder="如 1栋" />
+            <datalist id="building-options">
+              <option v-for="b in buildingOptions" :key="b" :value="b" />
+            </datalist>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">单元（选填）</label>
+            <input v-model="form.unit" class="input-field" list="unit-options" placeholder="如 1单元" />
+            <datalist id="unit-options">
+              <option v-for="u in unitOptions" :key="u" :value="u" />
+            </datalist>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">楼层（选填）</label>
+            <input v-model="form.floor" class="input-field" list="floor-options" placeholder="如 3" />
+            <datalist id="floor-options">
+              <option v-for="f in floorOptions" :key="f" :value="f" />
+            </datalist>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">房号 *</label>
+            <input v-model="form.room_no" class="input-field" placeholder="如 101 / 主屋 / 1号院" required />
+            <p class="text-[11px] text-muted-foreground mt-1">同一所在区域内不能重复</p>
           </div>
         </div>
         <!-- 定位地址与面积（2026-10-20 粉丝需求）：地图搜不到的老房/民房靠一段文字
@@ -205,7 +293,7 @@
             <span class="text-[11px] text-muted-foreground">定位地址</span>
             <input
               v-model="form.address" class="input-field !py-2 mt-1" maxlength="200"
-              :placeholder="houseStyle === 'rural' ? '如 双联村村委东侧第二排第三间' : '如 幸福路 88 号 3 栋东单元（导航到小区门口，进门左转）'"
+              :placeholder="houseType === 'rural' ? '如 双联村村委东侧第二排第三间' : '如 幸福路 88 号 3 栋东单元（导航到小区门口，进门左转）'"
             />
             <p class="text-[11px] text-muted-foreground mt-1">楼栋/房号之外的位置补充，方便租客找、也方便打印在合同上。</p>
           </label>
@@ -220,7 +308,7 @@
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">标签</label>
           <TagInput v-model="formTags" :suggestions="tagSuggestions" placeholder="如 物业代管 / 临街 / 精装，回车添加" />
-          <p class="text-[11px] text-muted-foreground mt-1">自由打标，方便按标签分组和筛选房源（如物业按小区分组管理）。</p>
+          <p class="text-[11px] text-muted-foreground mt-1">自由打标，方便按标签分组和筛选房源（如物业按区域分组管理）。</p>
         </div>
         <!-- 房东信息（选填）：房东本人的姓名与电话，方便中介/村委核实与带看。
              免登录房源登记通过审核时，登记人的姓名电话会自动写到这里。 -->
@@ -265,7 +353,7 @@
                 {{ form.referral_mode === 'percent' ? '月租金的百分比（%）' : '金额（元）' }}
               </span>
               <input
-                v-model.number="form.referral_value" type="number" step="0.01" min="0"
+                v-model.number="form.referral_value" type="number" :step="form.referral_mode === 'percent' ? '0.1' : amountInputStep()" min="0"
                 class="input-field !py-2 mt-1"
                 :placeholder="form.referral_mode === 'percent' ? '如 50' : '如 300'"
               />
@@ -286,15 +374,15 @@
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">月租金（元）</label>
-            <input v-model.number="form.default_rent" type="number" step="0.01" min="0" class="input-field" />
+            <input v-model.number="form.default_rent" type="number" :step="amountInputStep()" min="0" class="input-field" />
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">卫生费（元/月）</label>
-            <input v-model.number="form.default_sanitation_fee" type="number" step="0.01" min="0" class="input-field" />
+            <input v-model.number="form.default_sanitation_fee" type="number" :step="amountInputStep()" min="0" class="input-field" />
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">管理费／物业费（元/月）</label>
-            <input v-model.number="form.default_management_fee" type="number" step="0.01" min="0" class="input-field" />
+            <input v-model.number="form.default_management_fee" type="number" :step="amountInputStep()" min="0" class="input-field" />
           </div>
         </div>
         <div class="rounded-xl border border-border p-3.5 space-y-3">
@@ -303,11 +391,11 @@
           <div class="grid grid-cols-2 gap-3">
             <div v-if="elecEnabled">
               <label class="text-xs text-muted-foreground block mb-1.5">电（元/度）</label>
-              <input v-model.number="form.elec_price" type="number" step="0.01" min="0" class="input-field !py-2" :disabled="form.elec_tou" />
+              <input v-model.number="form.elec_price" type="number" :step="amountInputStep()" min="0" class="input-field !py-2" :disabled="form.elec_tou" />
             </div>
             <div v-if="gasEnabled">
               <label class="text-xs text-muted-foreground block mb-1.5">燃气（元/方）</label>
-              <input v-model.number="form.gas_price" type="number" step="0.01" min="0" class="input-field !py-2" />
+              <input v-model.number="form.gas_price" type="number" :step="amountInputStep()" min="0" class="input-field !py-2" />
             </div>
           </div>
           <!-- 峰谷分时：只在电表启用时才有意义（关掉电表就没有电费可算） -->
@@ -322,11 +410,11 @@
             <div v-if="form.elec_tou" class="grid grid-cols-2 gap-3">
               <div>
                 <label class="text-xs text-muted-foreground block mb-1.5">峰价（元/度，0=默认）</label>
-                <input v-model.number="form.elec_peak_price" type="number" step="0.01" min="0" class="input-field !py-2" />
+                <input v-model.number="form.elec_peak_price" type="number" :step="amountInputStep()" min="0" class="input-field !py-2" />
               </div>
               <div>
                 <label class="text-xs text-muted-foreground block mb-1.5">谷价（元/度，0=默认）</label>
-                <input v-model.number="form.elec_valley_price" type="number" step="0.01" min="0" class="input-field !py-2" />
+                <input v-model.number="form.elec_valley_price" type="number" :step="amountInputStep()" min="0" class="input-field !py-2" />
               </div>
             </div>
           </template>
@@ -342,28 +430,28 @@
         <div class="rounded-xl border border-border p-3.5 space-y-3">
           <p class="text-xs font-semibold text-muted-foreground">抄表底数（首次开账前的表读数）</p>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div>
+            <div v-if="waterEnabled">
               <label class="text-xs text-muted-foreground block mb-1.5">水表（吨）</label>
-              <input v-model.number="form.initial_water" type="number" step="1" min="0" class="input-field !py-2" />
+              <input v-model.number="form.initial_water" type="number" :step="meterInputStep('water')" min="0" class="input-field !py-2" />
             </div>
             <div v-if="elecEnabled">
               <label class="text-xs text-muted-foreground block mb-1.5">电表（度）</label>
-              <input v-model.number="form.initial_elec" type="number" step="1" min="0" class="input-field !py-2" :disabled="form.elec_tou" />
+              <input v-model.number="form.initial_elec" type="number" :step="meterInputStep('elec')" min="0" class="input-field !py-2" :disabled="form.elec_tou" />
             </div>
             <div v-if="gasEnabled">
               <label class="text-xs text-muted-foreground block mb-1.5">燃气表（方）</label>
-              <input v-model.number="form.initial_gas" type="number" step="1" min="0" class="input-field !py-2" />
+              <input v-model.number="form.initial_gas" type="number" :step="meterInputStep('gas')" min="0" class="input-field !py-2" />
             </div>
           </div>
           <!-- 峰谷底数：只在电表启用且开启峰谷时才有意义 -->
           <div v-if="elecEnabled && form.elec_tou" class="grid grid-cols-2 gap-3">
             <div>
               <label class="text-xs text-muted-foreground block mb-1.5">峰表底数（度）</label>
-              <input v-model.number="form.initial_elec_peak" type="number" step="1" min="0" class="input-field !py-2" />
+              <input v-model.number="form.initial_elec_peak" type="number" :step="meterInputStep('elec')" min="0" class="input-field !py-2" />
             </div>
             <div>
               <label class="text-xs text-muted-foreground block mb-1.5">谷表底数（度）</label>
-              <input v-model.number="form.initial_elec_valley" type="number" step="1" min="0" class="input-field !py-2" />
+              <input v-model.number="form.initial_elec_valley" type="number" :step="meterInputStep('elec')" min="0" class="input-field !py-2" />
             </div>
           </div>
         </div>
@@ -480,7 +568,7 @@
     <Modal v-model="showImport" title="导入房源（CSV 模板）">
       <div class="space-y-4">
         <p class="text-sm text-muted-foreground leading-relaxed">
-          下载模板填写后上传（.csv，≤2MB）。同小区同房号已存在时更新（只覆盖填了值的列，不会清空旧数据），不会重复建档。
+          下载模板填写后上传（.csv，≤2MB）。同区域同房号已存在时更新（只覆盖填了值的列，不会清空旧数据），不会重复建档。
         </p>
         <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="downloadRoomTemplate">⬇ 下载导入模板</button>
         <FilePick
@@ -536,13 +624,23 @@ import FilterPanel from '../components/FilterPanel.vue'
 import TagInput from '../components/TagInput.vue'
 import Modal from '../components/Modal.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ListActionBar from '../components/ListActionBar.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import TableActionColumn from '../components/TableActionColumn.vue'
+import { useTableSelection } from '../composables/useTableSelection'
 import Pagination from '../components/Pagination.vue'
+import TableScroll from '../components/TableScroll.vue'
+import TableColumnSettings from '../components/TableColumnSettings.vue'
 import RoomDetailModal from '../components/RoomDetailModal.vue'
+import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
+import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
+import { amountInputStep, meterInputStep } from '../utils/meterDisplay'
 import RoomApplyLinkModal from '../components/RoomApplyLinkModal.vue'
 import RoomApplicationsModal from '../components/RoomApplicationsModal.vue'
 import RoomMoveModal from '../components/RoomMoveModal.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
+import { useResizableColumns } from '../composables/useResizableColumns'
 import { resolveApplyLinkScope } from '../utils/net'
 import { getPublicConfigs } from '../api/config'
 import { parseReferralSettings, referralAmount, roomReferralText, type ReferralMode, type ReferralSettings } from '../utils/referral'
@@ -551,57 +649,115 @@ import {
   type BillingDefaults,
 } from '../utils/billing'
 import {
-  createRoom, deleteRoom, downloadRoomTemplate, exportRooms, fetchRoomApplyQRCodeBlob, fmtMoney,
+  createRoom, deleteRoom, downloadRoomTemplate, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney,
   getAllRooms, getRoomApplyLink, roomApplyQRCodeDownloadUrl,
   getRoomApplications, getRooms, importRooms, updateRoom,
-  type ImportResult, type Room, type RoomApplyLink, type RoomView,
+  type HouseType, type ImportResult, type Room, type RoomApplyLink, type RoomView, type SortOrder,
 } from '../api/rental'
 
 const ledgerStore = useLedgerStore()
 const rooms = ref<RoomView[]>([])
+// 列表勾选（2026-12-10 用户要求所有数据列表都支持勾选）：跨页保留，导出/批量操作按勾选取。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle, toggleAllPage, clear: clearSelection } = useTableSelection(rooms)
 const allRooms = ref<RoomView[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
+const sortKey = ref('')
+const sortOrder = ref<SortOrder>('asc')
+const roomColumns = [
+  { key: 'location', label: '位置', defaultWidth: 220, minWidth: 150 },
+  { key: 'building', label: '楼栋', defaultWidth: 100, minWidth: 80 },
+  { key: 'unit', label: '单元', defaultWidth: 100, minWidth: 80 },
+  { key: 'floor', label: '楼层', defaultWidth: 90, minWidth: 70 },
+  { key: 'rent', label: '月租金', defaultWidth: 120, minWidth: 95 },
+  { key: 'sanitation', label: '卫生费', defaultWidth: 120, minWidth: 100 },
+  { key: 'management', label: '管理/物业费', defaultWidth: 160, minWidth: 130 },
+  { key: 'price', label: '电/燃气单价', defaultWidth: 220, minWidth: 160 },
+  { key: 'meters', label: '抄表底数', defaultWidth: 200, minWidth: 150 },
+  { key: 'billing', label: '计费与缴费', defaultWidth: 220, minWidth: 160 },
+  { key: 'tenants', label: '在租租户', defaultWidth: 160, minWidth: 120 },
+  { key: 'operation', label: '操作', defaultWidth: 300, minWidth: 240, hideable: false },
+]
+const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('rooms', roomColumns, { actionColumnKey: 'operation' })
+const visibleRoomColumns = computed(() => roomColumns.filter((column) => isVisible(column.key)))
+const visibleRoomColumnKeys = computed(() => visibleRoomColumns.value.map((column) => column.key))
 const keyword = ref('')
 const status = ref('')
-// 筛选下拉：小区/村组 + 楼栋（楼栋选项随所选小区收窄；与表单里的
-// communityOptions 区分开，那一份是新增/编辑弹窗 datalist 用的）
-const filterCommunity = ref('')
-const filterBuilding = ref('')
+const cascade = ref<RoomCascadeValue>(emptyRoomCascade())
+const filterCommunity = computed(() => cascade.value.community)
+const filterBuilding = computed(() => cascade.value.building)
+const filterRoomId = computed(() => cascade.value.roomId)
 const filterTag = ref('')
-const communityFilterOptions = computed(() => [...new Set(allRooms.value.map((r) => r.community).filter(Boolean))])
-const buildingFilterOptions = computed(() => {
-  const pool = filterCommunity.value ? allRooms.value.filter((r) => r.community === filterCommunity.value) : allRooms.value
-  return [...new Set(pool.map((r) => r.building).filter(Boolean))]
-})
+const filterHouseType = ref<'' | HouseType>('')
+watch(cascade, () => load(1), { deep: true })
 // 标签筛选候选与表单建议（同源：全部房源的已用标签）
 const tagFilterOptions = computed(() => [...new Set(allRooms.value.flatMap((r) => r.tags ?? []))].sort())
-const tagSuggestions = tagFilterOptions
+  const tagSuggestions = tagFilterOptions
 
-function onCommunityChange() {
-  if (filterBuilding.value && !buildingFilterOptions.value.includes(filterBuilding.value)) filterBuilding.value = ''
-  load(1)
-}
+  function houseTypeOf(r: Pick<RoomView, 'house_type' | 'building' | 'unit' | 'floor'>): HouseType {
+    if (r.house_type === 'estate' || r.house_type === 'rural') return r.house_type
+    return !r.building && !r.unit && !r.floor ? 'rural' : 'estate'
+  }
+
+  function houseTypeLabel(style: HouseType): string {
+    return style === 'rural' ? '自建房 / 民房' : '小区住宅'
+  }
 
 // 手机端筛选摘要行与非默认条件数（徽标）
 const roomsFilterSummary = computed(() =>
   [
     keyword.value ? `“${keyword.value}”` : '未搜索',
-    filterCommunity.value || '全部小区',
+    filterHouseType.value ? houseTypeLabel(filterHouseType.value) : '全部类型',
+    filterCommunity.value || '全部区域',
     filterBuilding.value || '全部楼栋',
+    cascade.value.unit || '全部单元',
+    cascade.value.floor || '全部楼层',
+    filterRoomId.value ? (allRooms.value.find((room) => room.id === filterRoomId.value)?.room_no || '指定房源') : '全部房源',
     filterTag.value ? `#${filterTag.value}` : '全部标签',
     status.value === 'occupied' ? '在租' : status.value === 'vacant' ? '空闲' : '全部状态',
   ].join(' · '),
 )
-const roomsFilterCount = computed(() => (keyword.value ? 1 : 0) + (filterCommunity.value ? 1 : 0) + (filterBuilding.value ? 1 : 0) + (filterTag.value ? 1 : 0) + (status.value ? 1 : 0))
+const roomsFilterCount = computed(() => (keyword.value ? 1 : 0) + (filterHouseType.value ? 1 : 0) + roomCascadeFilterCount(cascade.value) + (filterTag.value ? 1 : 0) + (status.value ? 1 : 0))
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 
 function applyFilters() {
+  clearSelection()
   load(1)
   filterRef.value?.collapse()
+}
+
+function resetFilters() {
+  clearSelection()
+  const cascadeChanged = roomCascadeFilterCount(cascade.value) > 0
+  keyword.value = ''
+  filterHouseType.value = ''
+  filterTag.value = ''
+  status.value = ''
+  cascade.value = emptyRoomCascade()
+  if (!cascadeChanged) load(1)
+  filterRef.value?.collapse()
+}
+
+function toggleSort(key: string) {
+  if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  else {
+    sortKey.value = key
+    sortOrder.value = 'asc'
+  }
+  void load(1)
+}
+
+function sortAria(key: string) {
+  if (sortKey.value !== key) return 'none'
+  return sortOrder.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function sortMark(key: string) {
+  if (sortKey.value !== key) return '↕'
+  return sortOrder.value === 'asc' ? '↑' : '↓'
 }
 
 const showModal = ref(false)
@@ -610,17 +766,13 @@ const saving = ref(false)
 const formError = ref('')
 const form = ref<Partial<Room>>({})
 
-// 房源形态：小区住宅（楼栋/单元/楼层）/ 自建房·民房（村组地址 + 房屋称呼）。
-// 只是录入辅助、不落库——两种形态提交的字段完全一致。编辑时按「楼栋/单元/楼层
-// 是否全空」推断形态（数据模型里没存这个标记），因此只填了小区+房号的普通住宅
-// 也会以民房形态打开；这只是文案与可见字段的差别，不影响数据。
-//
-// 切换形态**不再立刻清空**三列（2026-10-11 审计：误点一下「自建房/民房」就会
-// 丢掉已输入的楼栋单元楼层）。清空改到提交前按最终形态处理，避免隐藏字段带旧值。
-const houseStyle = ref<'estate' | 'rural'>('estate')
+// 房源类型：小区住宅 / 自建房·民房。位置字段始终显示且选填，房号必填。
+// 新数据以 house_type 为准；旧数据没有该字段时按楼栋/单元/楼层是否全空推断。
+const houseType = ref<'estate' | 'rural'>('estate')
 
-function setHouseStyle(s: 'estate' | 'rural') {
-  houseStyle.value = s
+function setHouseType(s: 'estate' | 'rural') {
+  houseType.value = s
+  if (form.value) form.value.house_type = s
 }
 
 // 全局默认（偏好设置 → 租房设置）：单价与"随租户"计费设置的提示文案
@@ -628,12 +780,25 @@ const billingDefaults = ref<BillingDefaults>({ ...defaultBilling })
 
 // 表种启停（2026-10-30 粉丝反馈「用不到的功能能不能关掉（电表 燃气表）」）：
 // 关掉的表在房源表单与列表单价列里都不出现。
+const waterEnabled = computed(() => billingDefaults.value.waterEnabled)
 const elecEnabled = computed(() => billingDefaults.value.elecEnabled)
 const gasEnabled = computed(() => billingDefaults.value.gasEnabled)
 
 // 单价列文案：电/燃气取房源覆盖价，未覆盖时用全局默认价，都带单位。
 // 峰谷分时房按「峰/谷」两个价展示；关掉的表种不列（只用电表或只用燃气表的
 // 房东不该看到另一项）。
+// 抄表底数（首次开账前的表读数）：水/电/燃气三表 + 峰谷分时房的峰谷底数。
+// 表单里填了这些值，列表此前看不到（2026-12-10 用户反馈「水的信息列表没有」）。
+function meterBaseText(r: RoomView): string {
+  const parts: string[] = []
+  if (waterEnabled.value) parts.push(`水 ${numText(r.initial_water || 0)}`)
+  parts.push(`电 ${numText(r.initial_elec || 0)}`, `燃气 ${numText(r.initial_gas || 0)}`)
+  if (r.elec_tou) {
+    parts.push(`峰 ${numText(r.initial_elec_peak || 0)}/谷 ${numText(r.initial_elec_valley || 0)}`)
+  }
+  return parts.join(' · ')
+}
+
 function priceText(r: RoomView): string {
   const parts: string[] = []
   if (elecEnabled.value) {
@@ -655,8 +820,9 @@ function priceText(r: RoomView): string {
 
 function openCreate() {
   editing.value = null
-  houseStyle.value = 'estate'
+  houseType.value = 'estate'
   form.value = {
+    house_type: 'estate',
     community: '', room_no: '', building: '', unit: '', floor: '',
     default_rent: 0, default_sanitation_fee: 0, default_management_fee: 0,
     elec_price: 0, gas_price: 0,
@@ -808,7 +974,7 @@ async function copyApplyLink() {
   }
 }
 
-// 位置描述：小区 楼栋 单元 N层（空值跳过）
+// 位置描述：区域 楼栋 单元 N层（空值跳过）
 function locationText(r: RoomView): string {
   const parts = [r.community, r.building, r.unit, r.floor ? r.floor + '层' : '']
   const text = parts.filter(Boolean).join(' ')
@@ -822,7 +988,7 @@ const unitOptions = computed(() => [...new Set(allRooms.value.map((r) => r.unit)
 const floorOptions = computed(() => [...new Set(allRooms.value.map((r) => r.floor).filter(Boolean))])
 
 async function loadAllRooms() {
-  // 跨页拉全：服务端 pageSize 硬上限 100，写死 100 会让第 101 间房以后的小区
+  // 跨页拉全：服务端 pageSize 硬上限 100，写死 100 会让第 101 间房以后的区域
   // 从筛选下拉里消失（2026-10-11 审计）。
   allRooms.value = await getAllRooms()
 }
@@ -907,8 +1073,9 @@ function openMove(r: RoomView) {
 function openEdit(r: RoomView) {
   editing.value = r
   form.value = { ...r }
-  // 楼栋/单元/楼层全空按民房形态打开（自建房录入后再编辑时口径不变）
-  houseStyle.value = !r.building && !r.unit && !r.floor ? 'rural' : 'estate'
+  // 新数据按 house_type 回显；旧数据没有字段时沿用楼栋/单元/楼层推断规则。
+  houseType.value = houseTypeOf(r)
+  form.value.house_type = houseType.value
   formError.value = ''
   showModal.value = true
 }
@@ -918,8 +1085,11 @@ async function load(p = page.value) {
   try {
     const res = await getRooms({
       page: p, pageSize, keyword: keyword.value, status: status.value,
-      community: filterCommunity.value || undefined, building: filterBuilding.value || undefined,
+      house_type: filterHouseType.value || undefined,
+      ...roomCascadeParams(cascade.value),
       tag: filterTag.value || undefined,
+      sort: sortKey.value || undefined,
+      order: sortKey.value ? sortOrder.value : undefined,
     })
     if (res.data?.code === 0) {
       rooms.value = res.data.data.items || []
@@ -931,6 +1101,18 @@ async function load(p = page.value) {
   }
 }
 
+// 导出房源：勾选了行就只导勾选的（与租户页同一口径），未勾选按筛选导全部。
+function exportRooms() {
+  exportRoomsApi({
+    keyword: keyword.value || undefined,
+    status: status.value || undefined,
+    house_type: filterHouseType.value || undefined,
+    tag: filterTag.value || undefined,
+    ...roomCascadeParams(cascade.value),
+    ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+  })
+}
+
 async function save() {
   if (!form.value.room_no?.trim()) {
     formError.value = '房号不能为空'
@@ -939,15 +1121,9 @@ async function save() {
   saving.value = true
   formError.value = ''
   try {
-    // 民房形态下这三列在界面上是隐藏的：提交前清空，避免带着用户早先输入、
-    // 现在看不见的旧值入库（清空动作从「切换形态时」挪到「提交前」，误点不再丢数据）。
-    if (houseStyle.value === 'rural') {
-      form.value.building = ''
-      form.value.unit = ''
-      form.value.floor = ''
-    }
     // 水费与缴费设置在租户上，房源只提交位置、默认费用、电/燃气单价与抄表底数。
     const payload: Partial<Room> = {
+      house_type: houseType.value,
       community: form.value.community,
       room_no: form.value.room_no,
       building: form.value.building,

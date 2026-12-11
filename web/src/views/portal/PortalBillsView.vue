@@ -6,9 +6,8 @@
     <div class="grid grid-cols-4 gap-2 lg:gap-4">
       <div v-for="s in stats" :key="s.label" class="surface rounded-2xl p-3 lg:p-5 min-w-0">
         <div class="text-[11px] lg:text-xs text-muted-foreground truncate">{{ s.label }}</div>
-        <!-- 不用 truncate：金额是关键数据，被悄悄截成「1,00…」等于显示不全。
-             改为紧凑金额（整数不带 .00）+ 手机端收小字号，实测四列放得下。 -->
-        <div class="mt-1 text-[13px] lg:text-2xl font-bold tabular-nums whitespace-nowrap" :class="s.cls">{{ s.value }}</div>
+        <!-- 金额按业务配置的小数位完整显示，不截断；窄屏允许换行避免横向溢出。 -->
+        <div class="mt-1 text-[13px] lg:text-2xl font-bold tabular-nums leading-tight break-words" :class="s.cls">{{ s.value }}</div>
       </div>
     </div>
 
@@ -23,34 +22,47 @@
       <template v-else>
         <!-- 桌面表格 -->
         <div class="surface rounded-2xl overflow-hidden hidden md:block">
+          <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
+            <span class="text-xs text-muted-foreground">共 {{ total }} 条</span>
+            <TableColumnSettings
+              class="hidden md:inline-flex"
+              :columns="portalBillColumns"
+              :visible="isVisible"
+              :toggle="toggleColumn"
+              :reset="resetColumns"
+              :sticky-action="stickyAction"
+              :toggle-sticky-action="toggleStickyAction"
+              show-sticky-toggle
+            />
+          </div>
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
               <thead class="bg-muted/50">
                 <tr class="text-left text-xs text-muted-foreground">
-                  <th class="py-3 px-4 font-semibold">账期</th>
-                  <th class="py-3 px-4 font-semibold">房号</th>
-                  <th class="py-3 px-4 font-semibold text-right">应缴</th>
-                  <th class="py-3 px-4 font-semibold text-right">已缴</th>
-                  <th class="py-3 px-4 font-semibold text-right">欠缴</th>
-                  <th class="py-3 px-4 font-semibold">状态</th>
-                  <th class="py-3 px-4 font-semibold">备注</th>
-                  <th class="py-3 px-4 font-semibold text-right">操作</th>
+                  <th v-if="isVisible('period')" class="py-3 px-4 font-semibold">账期</th>
+                  <th v-if="isVisible('room')" class="py-3 px-4 font-semibold">房号</th>
+                  <th v-if="isVisible('total')" class="py-3 px-4 font-semibold text-right">应缴</th>
+                  <th v-if="isVisible('paid')" class="py-3 px-4 font-semibold text-right">已缴</th>
+                  <th v-if="isVisible('arrears')" class="py-3 px-4 font-semibold text-right">欠缴</th>
+                  <th v-if="isVisible('status')" class="py-3 px-4 font-semibold">状态</th>
+                  <th v-if="isVisible('remark')" class="py-3 px-4 font-semibold">备注</th>
+                  <th class="py-3 px-4 font-semibold text-right" :class="{ 'sticky-action-column': stickyAction }">操作</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border">
                 <tr v-for="b in bills" :key="b.id" class="hover:bg-muted/40 transition-colors">
-                  <td class="py-3 px-4 font-medium text-foreground tabular-nums">{{ b.period }}</td>
-                  <td class="py-3 px-4 text-muted-foreground">{{ b.room_no || '—' }}</td>
-                  <td class="py-3 px-4 text-right tabular-nums">{{ fmtMoney(b.total_amount) }}</td>
-                  <td class="py-3 px-4 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ fmtMoney(b.paid_amount) }}</td>
-                  <td class="py-3 px-4 text-right tabular-nums" :class="arrearsOf(b) > 0 ? 'text-rose-500 font-semibold' : 'text-muted-foreground'">
-                    {{ arrearsOf(b) > 0 ? fmtMoney(arrearsOf(b)) : '—' }}
+                  <td v-if="isVisible('period')" class="py-3 px-4 font-medium text-foreground tabular-nums">{{ b.period }}</td>
+                  <td v-if="isVisible('room')" class="py-3 px-4 text-muted-foreground">{{ b.room_no || '—' }}</td>
+                  <td v-if="isVisible('total')" class="py-3 px-4 text-right tabular-nums">{{ formatMoney(b.total_amount) }}</td>
+                  <td v-if="isVisible('paid')" class="py-3 px-4 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ formatMoney(b.paid_amount) }}</td>
+                  <td v-if="isVisible('arrears')" class="py-3 px-4 text-right tabular-nums" :class="arrearsOf(b) > 0 ? 'text-rose-500 font-semibold' : 'text-muted-foreground'">
+                    {{ arrearsOf(b) > 0 ? formatMoney(arrearsOf(b)) : '—' }}
                   </td>
-                  <td class="py-3 px-4">
+                  <td v-if="isVisible('status')" class="py-3 px-4">
                     <span class="badge" :class="statusClass(b.status)">{{ statusLabel(b.status) }}</span>
                   </td>
-                  <td class="py-3 px-4 text-muted-foreground text-xs max-w-[200px] truncate">{{ b.remark || '—' }}</td>
-                  <td class="py-3 px-4 text-right">
+                  <td v-if="isVisible('remark')" class="py-3 px-4 text-muted-foreground text-xs max-w-[200px] truncate">{{ b.remark || '—' }}</td>
+                  <td class="py-3 px-4 text-right" :class="{ 'sticky-action-column': stickyAction }">
                     <button class="text-brand-600 dark:text-brand-300 font-semibold text-xs hover:underline" @click="openDetail(b)">明细 / 单据</button>
                   </td>
                 </tr>
@@ -74,19 +86,19 @@
             </div>
             <div class="flex items-center justify-between gap-3 text-xs">
               <span class="text-muted-foreground truncate">{{ b.room_no || '—' }}</span>
-              <span class="text-foreground tabular-nums shrink-0">应缴 {{ fmtMoney(b.total_amount) }}</span>
+              <span class="text-foreground tabular-nums shrink-0">应缴 {{ formatMoney(b.total_amount) }}</span>
             </div>
             <div class="flex items-center justify-between gap-3 text-[11px]">
               <span class="text-muted-foreground truncate">{{ b.remark || '查看明细与单据' }}</span>
               <span
                 class="tabular-nums shrink-0"
                 :class="arrearsOf(b) > 0 ? 'text-rose-500 font-semibold' : 'text-emerald-600 dark:text-emerald-400'"
-              >{{ arrearsOf(b) > 0 ? `欠 ${fmtMoney(arrearsOf(b))}` : '已缴清' }}</span>
+              >{{ arrearsOf(b) > 0 ? `欠 ${formatMoney(arrearsOf(b))}` : '已缴清' }}</span>
             </div>
           </button>
         </div>
 
-        <Pagination :page="page" :page-size="pageSize" :total="total" @update:page="changePage" />
+        <Pagination :page="page" :page-size="pageSize" :total="total" @change="changePage" />
       </template>
     </template>
 
@@ -103,11 +115,11 @@
           >
             <div class="flex items-center justify-between gap-3">
               <span class="text-xs font-semibold text-foreground truncate">{{ it.name }}</span>
-              <span class="text-xs font-semibold tabular-nums shrink-0">{{ fmtMoney(it.amount) }}</span>
+              <span class="text-xs font-semibold tabular-nums shrink-0">{{ formatMoney(it.amount) }}</span>
             </div>
             <div class="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
               <span class="truncate">{{ it.detail || it.cycle || '—' }}</span>
-              <span class="tabular-nums shrink-0">已缴 {{ fmtMoney(it.paid) }}</span>
+              <span class="tabular-nums shrink-0">已缴 {{ formatMoney(it.paid) }}</span>
             </div>
           </div>
         </div>
@@ -126,10 +138,10 @@
               <tr v-for="it in detail.items" :key="it.key">
                 <td class="py-2.5 px-3 text-foreground">{{ it.name }}</td>
                 <td class="py-2.5 px-3 text-muted-foreground text-xs">{{ it.detail || it.cycle || '—' }}</td>
-                <td class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(it.amount) }}</td>
-                <td class="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ fmtMoney(it.paid) }}</td>
+                <td class="py-2.5 px-3 text-right tabular-nums">{{ formatMoney(it.amount) }}</td>
+                <td class="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">{{ formatMoney(it.paid) }}</td>
                 <td class="py-2.5 px-3 text-right tabular-nums" :class="it.arrears > 0 ? 'text-rose-500' : 'text-muted-foreground'">
-                  {{ it.arrears > 0 ? fmtMoney(it.arrears) : '—' }}
+                  {{ it.arrears > 0 ? formatMoney(it.arrears) : '—' }}
                 </td>
               </tr>
             </tbody>
@@ -139,22 +151,36 @@
         <div class="rounded-xl border border-border p-3 space-y-1.5 text-xs">
           <div class="flex items-center justify-between gap-3">
             <span class="text-muted-foreground">应缴合计</span>
-            <span class="text-foreground font-semibold tabular-nums">{{ fmtMoney(detail.bill.total_amount) }} 元</span>
+            <span class="text-foreground font-semibold tabular-nums">{{ formatMoney(detail.bill.total_amount) }} 元</span>
           </div>
           <div class="flex items-center justify-between gap-3">
             <span class="text-muted-foreground">已缴</span>
-            <span class="text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">{{ fmtMoney(detail.bill.paid_amount) }} 元</span>
+            <span class="text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">{{ formatMoney(detail.bill.paid_amount) }} 元</span>
           </div>
           <div class="flex items-center justify-between gap-3">
             <span class="text-muted-foreground">欠缴</span>
             <span
               class="font-semibold tabular-nums"
               :class="arrearsOf(detail.bill) > 0 ? 'text-rose-500' : 'text-muted-foreground'"
-            >{{ arrearsOf(detail.bill) > 0 ? `${fmtMoney(arrearsOf(detail.bill))} 元` : '已缴清' }}</span>
+            >{{ arrearsOf(detail.bill) > 0 ? `${formatMoney(arrearsOf(detail.bill))} 元` : '已缴清' }}</span>
           </div>
           <div v-if="detail.bill.remark" class="pt-1.5 border-t border-border/60 text-muted-foreground">
             备注：{{ detail.bill.remark }}
           </div>
+        </div>
+
+        <div v-if="detail.bill.tenant_contacts?.length" class="rounded-xl border border-border p-3 space-y-1.5 text-xs">
+          <div class="font-semibold text-muted-foreground">居住人联系信息</div>
+          <div v-for="(contact, index) in detail.bill.tenant_contacts" :key="`${contact.tenant_id}-${index}`" class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="font-semibold text-foreground">{{ contact.name || '—' }}</span>
+            <span v-if="contact.phone" class="text-muted-foreground">电话：{{ contact.phone }}</span>
+            <span v-if="maskedID(contact.id_card_masked)" class="text-muted-foreground tabular-nums">证件号：{{ maskedID(contact.id_card_masked) }}</span>
+          </div>
+        </div>
+
+        <div v-if="detail.bill.statement" class="rounded-xl border border-border bg-muted/30 p-3 text-xs text-foreground">
+          <div class="font-semibold text-muted-foreground mb-1">书面声明</div>
+          <p class="whitespace-pre-line break-words">{{ detail.bill.statement }}</p>
         </div>
 
         <!-- 收款记录 -->
@@ -166,7 +192,7 @@
             class="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-2 text-xs"
           >
             <span class="text-muted-foreground truncate">{{ fmtTime(p.paid_at) }}<template v-if="p.note"> · {{ p.note }}</template></span>
-            <span class="text-foreground font-semibold tabular-nums shrink-0">{{ fmtMoney(p.amount) }} 元</span>
+            <span class="text-foreground font-semibold tabular-nums shrink-0">{{ formatMoney(p.amount) }} 元</span>
           </div>
         </div>
 
@@ -181,7 +207,7 @@
          保证租户看到的单据与房东打印的完全一致（同一组件、同一份后端数据）。 -->
     <Modal v-model="showReceipt" title="收费单据" wide>
       <div v-if="receipt">
-        <RentalReceipt :bill="receipt.bill" :property="receipt.property" :items="receipt.items" />
+        <RentalReceipt :bill="receipt.bill" :property="receipt.property" :items="receipt.items" :settings="receiptSettings" />
         <div class="flex flex-wrap items-center justify-end gap-3 mt-4 print:hidden">
           <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span>单据纸张</span>
@@ -199,6 +225,7 @@
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Pagination from '../../components/Pagination.vue'
+import TableColumnSettings from '../../components/TableColumnSettings.vue'
 import Modal from '../../components/Modal.vue'
 import RentalReceipt from '../../components/RentalReceipt.vue'
 import ReceiptPaperPicker from '../../components/ReceiptPaperPicker.vue'
@@ -211,6 +238,10 @@ import {
 } from '../../api/tenant'
 import { toast } from '../../utils/toast'
 import { serverErrorMessage } from '../../utils/apiError'
+import { safeMaskedIDCard } from '../../utils/receipt-text'
+import { normalizeReceiptSettings } from '../../stores/receipt'
+import { formatMoney } from '../../utils/meterDisplay'
+import { useResizableColumns } from '../../composables/useResizableColumns'
 import {
   applyReceiptPaper,
   loadCustomPaper,
@@ -228,6 +259,18 @@ const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
 
+const portalBillColumns = [
+  { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
+  { key: 'room', label: '房号', defaultWidth: 90, minWidth: 70 },
+  { key: 'total', label: '应缴', defaultWidth: 110, minWidth: 90 },
+  { key: 'paid', label: '已缴', defaultWidth: 110, minWidth: 90 },
+  { key: 'arrears', label: '欠缴', defaultWidth: 110, minWidth: 90 },
+  { key: 'status', label: '状态', defaultWidth: 100, minWidth: 80 },
+  { key: 'remark', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'operation', label: '操作', defaultWidth: 150, minWidth: 120, hideable: false },
+]
+const { isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction } = useResizableColumns('portal-bills', portalBillColumns)
+
 const showDetail = ref(false)
 const detailLoading = ref(false)
 const detail = ref<PortalReceipt | null>(null)
@@ -238,6 +281,8 @@ const showReceipt = ref(false)
 const receipt = ref<PortalReceipt | null>(null)
 const receiptPaper = ref<ReceiptPaper>(loadReceiptPaper())
 const customPaper = ref<CustomPaper>(loadCustomPaper())
+const receiptSettings = computed(() => normalizeReceiptSettings(receipt.value?.bill.receipt_settings))
+const maskedID = safeMaskedIDCard
 
 const stats = computed(() => {
   const unpaid = bills.value.filter((b) => arrearsOf(b) > 0)
@@ -246,8 +291,8 @@ const stats = computed(() => {
   return [
     { label: '账单数', value: String(total.value), cls: 'text-foreground' },
     { label: '欠缴笔数', value: String(unpaid.length), cls: unpaid.length ? 'text-rose-500' : 'text-foreground' },
-    { label: '欠缴合计', value: fmtMoneyCompact(due), cls: due > 0 ? 'text-rose-500' : 'text-foreground' },
-    { label: '已缴合计', value: fmtMoneyCompact(paid), cls: 'text-emerald-600 dark:text-emerald-400' },
+    { label: '欠缴合计', value: formatMoney(due), cls: due > 0 ? 'text-rose-500' : 'text-foreground' },
+    { label: '已缴合计', value: formatMoney(paid), cls: 'text-emerald-600 dark:text-emerald-400' },
   ]
 })
 
@@ -344,22 +389,6 @@ function statusClass(s: string): string {
   if (s === 'paid') return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
   if (s === 'partial') return 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
   return 'bg-rose-500/10 text-rose-600 dark:text-rose-300'
-}
-
-function fmtMoney(v: number): string {
-  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-/**
- * 统计卡里的金额：整数不带小数（1000 → 「1,000」而不是「1,000.00」）。
- * 统计卡只有 ~57px 文本宽，带两位小数会被压到溢出/截断；概览数字也不需要
- * 分位精度（明细与单据里仍是完整两位小数）。
- */
-function fmtMoneyCompact(v: number): string {
-  const n = Number(v || 0)
-  return Number.isInteger(n)
-    ? n.toLocaleString('zh-CN')
-    : n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function fmtTime(raw: string): string {

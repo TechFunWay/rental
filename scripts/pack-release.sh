@@ -14,6 +14,15 @@ mkdir -p "$REL"
 STAGE="$REL/rental-windows-amd64"
 mkdir -p "$STAGE"
 cp "$ROOT/server/rental-windows-amd64.exe" "$STAGE/rental.exe"
+cp "$ROOT/scripts/windows/启动.bat" "$ROOT/scripts/windows/setup.bat" "$ROOT/scripts/windows/停止.bat" "$ROOT/scripts/windows/使用说明.txt" "$STAGE/"
+python3 - "$STAGE" <<'PY'
+from pathlib import Path
+import sys
+for name in ['启动.bat', 'setup.bat', '停止.bat']:
+    p = Path(sys.argv[1]) / name
+    data = p.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+    p.write_bytes(data)
+PY
 cp -r "$ROOT/server/static/dist" "$STAGE/www"
 cd "$REL"
 zip -qr rental-windows-amd64.zip rental-windows-amd64
@@ -24,6 +33,7 @@ STAGE="$REL/rental-linux-amd64"
 mkdir -p "$STAGE"
 cp "$ROOT/server/rental-linux-amd64" "$STAGE/rental"
 chmod +x "$STAGE/rental"
+cp "$ROOT/scripts/unix/"*.sh "$STAGE/"
 cp -r "$ROOT/server/static/dist" "$STAGE/www"
 COPYFILE_DISABLE=1 tar czf rental-linux-amd64.tar.gz rental-linux-amd64
 rm -rf "$STAGE"
