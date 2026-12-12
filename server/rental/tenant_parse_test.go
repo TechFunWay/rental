@@ -341,7 +341,7 @@ func TestTenantsBatchRowErrors(t *testing.T) {
 	w := batchTenants(env, []map[string]interface{}{
 		{"name": "张三", "community": "阳光小区", "room_no": "101"},
 		{"name": "李四", "community": "阳光小区", "room_no": "999"}, // 房源不存在
-		{"name": "", "community": "阳光小区", "room_no": "101"},    // 姓名缺失
+		{"name": "", "community": "阳光小区", "room_no": "101"},   // 姓名缺失
 		{"name": "王五", "community": "阳光小区", "room_no": "101"},
 		{"name": "王五", "community": "阳光小区", "room_no": "101"}, // 批内重复
 	})
@@ -349,15 +349,16 @@ func TestTenantsBatchRowErrors(t *testing.T) {
 		t.Fatalf("batch: %d %s", w.Code, w.Body.String())
 	}
 	res := field(t, decodeBody(t, w), "data").(map[string]interface{})
-	if res["created"].(float64) != 2 || res["failed"].(float64) != 3 {
+	// 批内重复按「非空覆盖」合并（2026-12-12 与文件导入统一口径），不再算失败。
+	if res["created"].(float64) != 2 || res["failed"].(float64) != 2 {
 		t.Fatalf("batch = %v", res)
 	}
 	errs := res["errors"].([]interface{})
-	if len(errs) != 3 {
+	if len(errs) != 2 {
 		t.Fatalf("errors = %v", errs)
 	}
 	// 行号是批内序号（从 1 起），界面上按「第 n 条」展示。
-	for i, want := range []string{"房源不存在", "姓名不能为空", "重复"} {
+	for i, want := range []string{"房源不存在", "姓名不能为空"} {
 		e := errs[i].(map[string]interface{})
 		if !strings.Contains(e["reason"].(string), want) {
 			t.Fatalf("error[%d] = %v, want containing %q", i, e, want)

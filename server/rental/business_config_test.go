@@ -434,8 +434,8 @@ func TestBusinessConfigValueUpdateAndAudit(t *testing.T) {
 	}
 
 	admin = businessConfigDataArray(t, env.do(http.MethodGet, "/api/admin/rental/business-configs", nil))
-	if len(admin) != 8 {
-		t.Fatalf("admin configs after fixtures = %d, want 8", len(admin))
+	if len(admin) != 9 {
+		t.Fatalf("admin configs after fixtures = %d, want 9", len(admin))
 	}
 	textView := findBusinessConfigView(t, admin, "custom_text")
 	if textView["value"] != "hello" || textView["value_raw"] != "hello" || textView["enabled"] != false {

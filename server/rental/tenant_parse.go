@@ -559,7 +559,7 @@ func handleTenantsBatch(db *gorm.DB) gin.HandlerFunc {
 
 		for i, item := range req.Items {
 			lineNo := i + 1 // 批内序号，从 1 起（界面按「第 n 条」展示）
-			created, reason := importTenantRow(db, c, tenantBatchRow(&item), seen, lineNo)
+			created, reason := importTenantRow(db, c, tenantBatchRow(&item), seen, lineNo, false, "")
 			switch {
 			case reason != "":
 				result.Failed++

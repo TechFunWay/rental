@@ -47,11 +47,14 @@ const (
 	// 抄表记录「到期优先」排序开关（2026-12-11 用户定调用业务配置控制）。
 	// 关闭（默认）= 现行为（账期倒序）；开启后按租约到期日升序、未填到期日的排最后。
 	meterDueFirstBusinessConfigKey = "meter_due_first"
-	firstBillModeCombined          = "combined"
-	firstBillModeMoveIn            = "move_in"
-	meterKindWater                 = "water"
-	meterKindElectric              = "electric"
-	meterKindGas                   = "gas"
+	// 账单列表「到期优先」（2026-12-11 issue #16 作者确认场景：按租约到期催缴）。
+	// 关闭（默认）= 原行为（账期倒序）；开启后按租约到期日从近到远，未填到期日排最后。
+	billDueFirstBusinessConfigKey = "bill_due_first"
+	firstBillModeCombined         = "combined"
+	firstBillModeMoveIn           = "move_in"
+	meterKindWater                = "water"
+	meterKindElectric             = "electric"
+	meterKindGas                  = "gas"
 
 	defaultMeterDisplayBusinessConfigName        = "抄表账单/抄表记录：读数与金额格式"
 	defaultMeterDisplayBusinessConfigDescription = "影响抄表账单/抄表记录菜单、录入、列表、导出及打印/PDF 中的读数与金额显示格式"
@@ -63,6 +66,8 @@ const (
 	defaultFirstBillModeConfigOptions     = `{"options":[{"label":"合并开一张（保持现状：租金+押金+水电等一起）","value":"combined"},{"label":"首期只收租金+押金（入住账单，水电从下期收）","value":"move_in"}]}`
 	defaultMeterDueFirstConfigName        = "抄表记录：按租约到期优先排序"
 	defaultMeterDueFirstConfigDescription = "关闭时保持现状（账期从新到旧）。开启后抄表记录先按租约到期日从近到远排，未填到期日的排在最后，便于先抄要到期/要出账的房间。"
+	defaultBillDueFirstConfigName         = "账单列表：按租约到期优先（催缴视图）"
+	defaultBillDueFirstConfigDescription  = "关闭时保持现状（账期从新到旧）。开启后账单先按租约到期日从近到远排，并显示「到期时间」列，便于按到期顺序催缴；未填到期日的排在最后。"
 )
 
 var (
@@ -173,7 +178,34 @@ func seedBusinessConfigs(db *gorm.DB) error {
 	if err := seedFirstBillModeConfig(db); err != nil {
 		return err
 	}
-	return seedMeterDueFirstConfig(db)
+	if err := seedMeterDueFirstConfig(db); err != nil {
+		return err
+	}
+	return seedBillDueFirstConfig(db)
+}
+
+// seedBillDueFirstConfig 幂等补种「账单按租约到期优先」开关。
+func seedBillDueFirstConfig(db *gorm.DB) error {
+	var current BusinessConfig
+	err := db.Where("`key` = ?", billDueFirstBusinessConfigKey).First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return db.Create(&BusinessConfig{
+			Name:        defaultBillDueFirstConfigName,
+			Key:         billDueFirstBusinessConfigKey,
+			Type:        businessConfigTypeSwitch,
+			Value:       "false",
+			Description: defaultBillDueFirstConfigDescription,
+			Enabled:     true,
+			Sort:        21,
+		}).Error
+	}
+	return err
+}
+
+// billDueFirstEnabled 是否启用账单列表「到期优先」。
+func billDueFirstEnabled(db *gorm.DB) bool {
+	raw, ok := businessConfigRawValue(db, billDueFirstBusinessConfigKey)
+	return ok && strings.TrimSpace(raw) == "true"
 }
 
 // seedMeterDueFirstConfig 幂等补种「抄表记录到期优先」开关。

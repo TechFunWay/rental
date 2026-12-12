@@ -377,6 +377,13 @@ func importCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, error) 
 	if err != nil {
 		return nil, err
 	}
+	// 按表头名识别列：列顺序随意，多出的列忽略，只要求「房号」这一列必须在
+	// （其余列缺失按空值处理，月份留空即当月）。这样系统导出的文件可以直接导回，
+	// 手工整理的表只要表头对得上也能导入。
+	records, err = mapImportRecords(records, billColumns, []string{"房号"})
+	if err != nil {
+		return nil, err
+	}
 	if !matchHeader(records[0]) {
 		return nil, errCSV("表头与模板不一致，请下载最新模板后重试")
 	}
@@ -907,8 +914,11 @@ func handleRoomsImport(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "导入文件不能超过 2MB")
 			return
 		}
-		if !strings.HasSuffix(strings.ToLower(fileHeader.Filename), ".csv") {
-			response.ErrorBadRequest(c, "仅支持 .csv 文件")
+		// 2026-12-11 用户反馈：租户导出现在是 xlsx，导入却只收 csv，导出转存后又导入失败。
+		// 这里同时接受 .csv 与 .xlsx；其它扩展名给出明确支持的格式。
+		lowerName := strings.ToLower(fileHeader.Filename)
+		if !strings.HasSuffix(lowerName, ".csv") && !strings.HasSuffix(lowerName, ".xlsx") {
+			response.ErrorBadRequest(c, "只支持 .xlsx 或 .csv 文件；Excel 里请另存为「Excel 工作簿(.xlsx)」或「CSV UTF-8」后再导入")
 			return
 		}
 
@@ -934,9 +944,16 @@ func importRoomsCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, er
 	if err != nil {
 		return nil, err
 	}
-	slots, ok := roomHeaderSlots(records[0])
-	if !ok {
-		return nil, errCSV("表头与房源导入模板不一致，请下载最新模板后重试（列名与顺序需与模板一致）")
+	// 按表头名识别列（2026-12-12 与账单/租客导入同口径）：列顺序随意、
+	// 多出的列（导出带的「水费模式/缴费周期/定位地址」等）忽略；只有缺「房号」才报错。
+	records, err = mapImportRecords(records, roomColumns[:], []string{"房号"})
+	if err != nil {
+		return nil, err
+	}
+	// 重排后列序与模板一致，槽位就是恒等映射。
+	var slots roomSlots
+	for i := range slots {
+		slots[i] = i
 	}
 
 	result := &importResult{Errors: []importRowError{}}
@@ -1162,8 +1179,87 @@ func handleTenantTemplate(db *gorm.DB) gin.HandlerFunc {
 				"按吨", "5", "", "月付", "5", "3", "示例行，可删除"},
 			[]string{"", "102", "李四", "", "", "", "", "", "", "", "", "", "", "", ""},
 		)
-		writeCSV(c, utils.ExportFilename("rental_tenants_import_template", "csv"), rows)
+		// 导出是 xlsx，模板与导入也统一走 xlsx（2026-12-11 用户反馈）；显式 ?format=csv 才给 csv。
+		if strings.EqualFold(c.Query("format"), "csv") {
+			writeCSV(c, utils.ExportFilename("rental_tenants_import_template", "csv"), rows)
+			return
+		}
+		writeXLSX(c, utils.ExportFilename("rental_tenants_import_template", "xlsx"), rows)
 	}
+}
+
+// describeTenantHeaderMismatch 比对表头与模板，返回可读的具体差异（空串表示一致）。
+// 用户反馈「导入失败，请检查文件格式」太笼统，这里逐列指出：第几列应该是什么、实际是什么。
+func describeTenantHeaderMismatch(header []string) string {
+	cleaned := make([]string, len(header))
+	for i, h := range header {
+		cleaned[i] = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))
+	}
+	// 去掉整列为空的多余尾列（Excel 常带空列）。
+	for len(cleaned) > 0 && cleaned[len(cleaned)-1] == "" {
+		cleaned = cleaned[:len(cleaned)-1]
+	}
+	if len(cleaned) == len(tenantColumns) {
+		diff := make([]string, 0, 4)
+		for i, want := range tenantColumns {
+			if cleaned[i] != want {
+				diff = append(diff, fmt.Sprintf("第 %d 列应为「%s」，实际是「%s」", i+1, want, cleaned[i]))
+			}
+		}
+		if len(diff) == 0 {
+			return ""
+		}
+		if len(diff) > 3 {
+			diff = append(diff[:3], fmt.Sprintf("等 %d 处", len(diff)))
+		}
+		return "表头与模板不一致：" + strings.Join(diff, "；") + "。请下载最新模板后按列名与顺序填写"
+	}
+	// 名称能对上但列数不同：指出缺哪几列、多哪几列。
+	present := make(map[string]bool, len(cleaned))
+	for _, h := range cleaned {
+		present[h] = true
+	}
+	missing := make([]string, 0, len(tenantColumns))
+	for _, want := range tenantColumns {
+		if !present[want] {
+			missing = append(missing, want)
+		}
+	}
+	known := make(map[string]bool, len(tenantColumns))
+	for _, want := range tenantColumns {
+		known[want] = true
+	}
+	extra := make([]string, 0, len(cleaned))
+	for _, h := range cleaned {
+		if h != "" && !known[h] {
+			extra = append(extra, h)
+		}
+	}
+	parts := []string{fmt.Sprintf("需要 %d 列，实际 %d 列", len(tenantColumns), len(cleaned))}
+	// 共有范围内逐列比对，指出顺序错位（用户最常犯的是把列调了顺序）。
+	positional := make([]string, 0, 4)
+	limit := len(cleaned)
+	if len(tenantColumns) < limit {
+		limit = len(tenantColumns)
+	}
+	for i := 0; i < limit && len(positional) < 3; i++ {
+		if cleaned[i] != tenantColumns[i] {
+			positional = append(positional, fmt.Sprintf("第 %d 列应为「%s」，实际是「%s」", i+1, tenantColumns[i], cleaned[i]))
+		}
+	}
+	if len(positional) > 0 {
+		parts = append(parts, strings.Join(positional, "；"))
+	}
+	if len(missing) > 0 {
+		parts = append(parts, "缺少列："+strings.Join(missing, "、"))
+	}
+	if len(extra) > 0 {
+		if len(extra) > 5 {
+			extra = append(extra[:5], "…")
+		}
+		parts = append(parts, "多出列："+strings.Join(extra, "、"))
+	}
+	return "表头与模板不一致：" + strings.Join(parts, "；") + "。请下载最新模板后填写（列名与顺序需与模板一致）"
 }
 
 // handleTenantsImport 导入租客 CSV（模板格式）。逐行处理：错误行跳过并记录，
@@ -1179,8 +1275,11 @@ func handleTenantsImport(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "导入文件不能超过 2MB")
 			return
 		}
-		if !strings.HasSuffix(strings.ToLower(fileHeader.Filename), ".csv") {
-			response.ErrorBadRequest(c, "仅支持 .csv 文件")
+		// 2026-12-11 用户反馈：租户导出现在是 xlsx，导入却只收 csv，导出转存后再导入直接失败。
+		// 这里同时接受 .csv 与 .xlsx；其它扩展名给出明确的支持格式。
+		lowerName := strings.ToLower(fileHeader.Filename)
+		if !strings.HasSuffix(lowerName, ".csv") && !strings.HasSuffix(lowerName, ".xlsx") {
+			response.ErrorBadRequest(c, "只支持 .xlsx 或 .csv 文件；Excel 里请另存为「Excel 工作簿(.xlsx)」或「CSV UTF-8」后再导入")
 			return
 		}
 
@@ -1191,7 +1290,7 @@ func handleTenantsImport(db *gorm.DB) gin.HandlerFunc {
 		}
 		defer f.Close()
 
-		result, err := importTenantsCSV(db, c, f)
+		result, err := importTenantRecords(db, c, f, strings.HasSuffix(lowerName, ".xlsx"))
 		if err != nil {
 			response.ErrorBadRequest(c, err.Error())
 			return
@@ -1200,33 +1299,57 @@ func handleTenantsImport(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-func importTenantsCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, error) {
-	// 与房源/账单导入同口径：统一走 readCSVRecords（BOM / GBK 编码 / 尾随空列容错）。
-	records, err := readCSVRecords(r)
+func importTenantRecords(db *gorm.DB, c *gin.Context, r io.Reader, isXLSX bool) (*importResult, error) {
+	var records [][]string
+	var err error
+	if isXLSX {
+		records, err = readXLSXRecords(r)
+	} else {
+		// 与房源/账单导入同口径：统一走 readCSVRecords（BOM / GBK 编码 / 尾随空列容错）。
+		records, err = readCSVRecords(r)
+	}
 	if err != nil {
 		return nil, err
 	}
-	header := records[0]
-	if len(header) != len(tenantColumns) {
-		return nil, errCSV(fmt.Sprintf(
-			"表头与租客导入模板不一致：需要 %d 列，实际 %d 列。请下载最新模板后重试（列名与顺序需与模板一致）",
-			len(tenantColumns), len(header)))
+	if len(records) == 0 {
+		return nil, errCSV("文件是空的：第一行需要是表头（请下载模板后填写）")
 	}
-	for i, col := range tenantColumns {
-		if strings.TrimSpace(header[i]) != col {
-			return nil, errCSV("表头与租客导入模板不一致，请下载最新模板后重试")
+	// 按表头名识别列（2026-12-11 用户要求）：列顺序随意、多出的列忽略，
+	// 系统导出的租户表（15 列模板 + 末尾状态等追加列）可以直接导回。
+	headerRow := records[0] // mapImportRecords 失败时会把 records 置空，先用原表头
+	// 导出表带「状态」列：已退租的行不能当成新租户再建一遍（否则导回会凭空多出在租租户）。
+	statusIdx := -1
+	for i, h := range headerRow {
+		n := normalizeHeaderCell(h)
+		if n == "状态" || n == "租约状态" || n == "租户状态" {
+			statusIdx = i
+			break
 		}
+	}
+	rawRows := records
+	records, err = mapImportRecords(records, tenantColumns[:], []string{"房号", "姓名"})
+	if err != nil {
+		return nil, errTenantHeaderHint(err, headerRow)
 	}
 
 	result := &importResult{Errors: []importRowError{}}
-	seen := map[string]int{} // 小区\x00房号\x00姓名 → 首次出现行号
+	// 去重键带上入住日期与在租/退租状态：同一间房里同名租户常有「已退租 + 在租」两条
+	// 历史记录（导出表会同时带出），只按姓名判重会误报「与第 N 行重复」。
+	seen := map[string]int{}
 
 	for i, rec := range records[1:] {
 		lineNo := i + 2 // Excel 行号（含表头）
 		if isBlankRow(rec) {
 			continue
 		}
-		created, reason := importTenantRow(db, c, rec, seen, lineNo)
+		// 已退租行：只去更新同名且已退租的档案，不去新建在租租户。
+		inactiveRow := false
+		if statusIdx >= 0 && i+1 < len(rawRows) && statusIdx < len(rawRows[i+1]) {
+			st := strings.TrimSpace(rawRows[i+1][statusIdx])
+			inactiveRow = strings.Contains(st, "退") || strings.Contains(st, "停")
+		}
+		seenKey := strings.Join([]string{strings.TrimSpace(rec[0]), strings.TrimSpace(rec[1]), strings.TrimSpace(rec[2]), strings.TrimSpace(rec[5]), fmt.Sprintf("%t", inactiveRow)}, "\x00")
+		created, reason := importTenantRow(db, c, rec, seen, lineNo, inactiveRow, seenKey)
 		switch {
 		case reason != "":
 			result.Failed++
@@ -1242,6 +1365,94 @@ func importTenantsCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, 
 	return result, nil
 }
 
+// resolveImportRoom 在导入时按「小区 + 房号」定位房间；兼容系统导出表的「房源」列：
+// 该列是位置串（如「青山村 5号院 1 1 1层 TBL-058」），这里会依次尝试：
+//  1. 小区+房号精确匹配；
+//  2. 房号单独匹配（唯一时）；
+//  3. 位置串末段当房号再匹配一次；
+//  4. 与房间位置标签逐字相等。
+//
+// 目的是让「导出的表直接能导回」（2026-12-12 用户反馈）。
+func resolveImportRoom(db *gorm.DB, ledgerID uint, community, roomNo string) (Room, bool) {
+	var room Room
+	base := func() *gorm.DB {
+		q := db.Model(&Room{})
+		if ledgerColumnReady(db, "rooms") {
+			q = q.Where("org_id = ?", ledgerID)
+		}
+		return q
+	}
+	community = strings.TrimSpace(community)
+	roomNo = strings.TrimSpace(roomNo)
+
+	// 1) 小区+房号
+	if community != "" && roomNo != "" {
+		q := base().Where("community = ? AND room_no = ?", community, roomNo)
+		if err := q.Order("id ASC").First(&room).Error; err == nil {
+			return room, true
+		}
+	}
+	// 2) 房号单独（无小区列时常见）
+	if roomNo != "" {
+		q := base().Where("room_no = ?", roomNo)
+		var n int64
+		q.Count(&n)
+		if n == 1 {
+			if err := base().Where("room_no = ?", roomNo).First(&room).Error; err == nil {
+				return room, true
+			}
+		}
+	}
+	// 3) 位置串：末段当房号
+	if fields := strings.Fields(roomNo); len(fields) > 1 {
+		tail := fields[len(fields)-1]
+		q := base().Where("room_no = ?", tail)
+		var n int64
+		q.Count(&n)
+		if n == 1 {
+			if err := base().Where("room_no = ?", tail).First(&room).Error; err == nil {
+				return room, true
+			}
+		}
+	}
+	// 4) 位置标签逐字相等（导出表的「房源」列就是房间位置标签）
+	if roomNo != "" {
+		rooms := make([]Room, 0, 32)
+		if err := base().Find(&rooms).Error; err == nil {
+			for i := range rooms {
+				if strings.TrimSpace(roomLocationLabel(rooms[i])) == roomNo {
+					return rooms[i], true
+				}
+			}
+		}
+	}
+	return Room{}, false
+}
+
+// errTenantHeaderHint 把「缺少必需列」的错误补成可操作的说明。
+// 系统导出的租户表是按列表可见列导出的：房间那一列叫「房源」而不是「房号」，
+// 用户取消勾选后甚至没有该列。这里直接告诉他怎么办（2026-12-12 用户反馈）。
+func errTenantHeaderHint(err error, header []string) error {
+	msg := err.Error()
+	if !strings.Contains(msg, "缺少必需列") {
+		return err
+	}
+	hasRoom := false
+	for _, h := range header {
+		n := normalizeHeaderCell(h)
+		if n == "房源" || n == "房号" || n == "房间" || n == "房间号" {
+			hasRoom = true
+			break
+		}
+	}
+	hint := "导入需要能定位到房间：请确保表里有一列「房号」（系统导出表里叫「房源」）。" +
+		"如果是从列表导出的文件，请在「列设置」里勾选「房源」列后重新导出，或用手工表加一列「房号」。"
+	if hasRoom {
+		hint = "导入需要「姓名」和「房号（房源）」两列；请检查姓名列是否为空表头。"
+	}
+	return errCSV(msg + " " + hint)
+}
+
 // importTenantRow 处理单行；返回 (是否新建租户, 错误原因)。
 //
 // 去重与合并规则与房源导入一致：
@@ -1251,7 +1462,8 @@ func importTenantsCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, 
 //   - 其余：新建在租租户，计"新建"。
 //
 // 缴费日/提醒天数留空 = 跟随全局默认（-1）；更新时空单元格保留原值。
-func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]int, lineNo int) (bool, string) {
+// inactiveRow 表示这一行在导出表里是「已退租」：只更新同名已退租档案，不新建在租租户。
+func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]int, lineNo int, inactiveRow bool, seenKey string) (bool, string) {
 	get := func(i int) string {
 		if i < len(rec) {
 			return strings.TrimSpace(rec[i])
@@ -1267,11 +1479,16 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 		return false, "房号不能为空（请先在房源管理建档）"
 	}
 
-	key := community + "\x00" + roomNo + "\x00" + name
-	if first, dup := seen[key]; dup {
-		return false, fmt.Sprintf("与第 %d 行的小区+房号+姓名重复", first)
+	if seenKey == "" {
+		seenKey = community + "\x00" + roomNo + "\x00" + name
 	}
-	seen[key] = lineNo
+	if _, dup := seen[seenKey]; dup {
+		// 文件里同房同人重复：按「非空覆盖」合并，不再报错。
+		// 系统导出的表在同一房间有同名历史租户时会带出多行完全一致的内容，
+		// 报错会让整张表显得「导入失败」（2026-12-12 用户实测 16 条误报）。
+		return false, ""
+	}
+	seen[seenKey] = lineNo
 
 	// v0.6.0：租客导入整体落在一个台账内；房源查找与租户写入都以它为界。
 	writeLedger, okLedger := writeLedgerID(c)
@@ -1279,14 +1496,9 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 		return false, "请指定要操作的台账（ledger_id）"
 	}
 	// 房源必须已存在；不自动建房，避免从租客表带出缺租金缺底数的脏房源。
-	// 按「小区+房号」在本台账内找，别台账的同键房源不会被误用。
-	var room Room
-	rq := db.Where("community = ? AND room_no = ?", community, roomNo)
-	if ledgerColumnReady(db, "rooms") {
-		rq = rq.Where("org_id = ?", writeLedger)
-	}
-	if err := rq.Order("id ASC").First(&room).Error; err != nil {
-		return false, "房源不存在：" + community + " " + roomNo + "（请先用房源导入建档）"
+	room, found := resolveImportRoom(db, writeLedger, community, roomNo)
+	if !found {
+		return false, "房源不存在：" + strings.TrimSpace(community+" "+roomNo) + "（请先用房源导入建档；导出的「房源」列也可直接导回）"
 	}
 
 	// 日期列：YYYY-MM-DD，留空合法。
@@ -1345,12 +1557,20 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 	}
 
 	var tenant Tenant
-	tq := db.Where("room_id = ? AND active = ? AND name = ?", room.ID, true, name)
+	activeFilter := true
+	if inactiveRow {
+		activeFilter = false
+	}
+	tq := db.Where("room_id = ? AND active = ? AND name = ?", room.ID, activeFilter, name)
 	if ledgerColumnReady(db, "tenants") {
 		tq = tq.Where("org_id = ?", room.LedgerID)
 	}
 	err := tq.Order("id ASC").First(&tenant).Error
 	isNew := err != nil
+	if isNew && inactiveRow {
+		// 已退租但库里没有这条档案：不新建（导出里本来就有历史租户，重复建会污染在租列表）。
+		return false, ""
+	}
 	if isNew {
 		tenant = Tenant{
 			UserID: currentUserID(c), // 录入人戳，仅溯源

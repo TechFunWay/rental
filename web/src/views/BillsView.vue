@@ -89,6 +89,7 @@
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房号<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房号列宽" @pointerdown="startResize($event, 'room')" @keydown="resizeKeydown($event, 'room')" @dblclick.stop="resetColumn('room')" @click.stop></span>
               </th>
+              <th v-if="billDueFirst && isVisible('lease_end_date')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom whitespace-nowrap">到期时间</th>
               <th v-if="isVisible('tenant')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom" :aria-sort="sortAria('tenant_name')">
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('tenant_name')">租户<span class="text-[10px]">{{ sortMark('tenant_name') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整租户列宽" @pointerdown="startResize($event, 'tenant')" @keydown="resizeKeydown($event, 'tenant')" @dblclick.stop="resetColumn('tenant')" @click.stop></span>
@@ -167,6 +168,7 @@
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
               </td>
               <td v-if="isVisible('room')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
+              <td v-if="billDueFirst && isVisible('lease_end_date')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ b.lease_end_date || '—' }}</td>
               <td v-if="isVisible('tenant')" class="py-2.5 px-3 text-foreground whitespace-nowrap max-w-[120px] truncate" :title="b.tenant_name">{{ b.tenant_name || '—' }}</td>
               <td v-if="waterEnabled && isVisible('water_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ waterReadingText(b) }}</td>
               <td v-if="elecEnabled && isVisible('elec_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ meterReadingText(b, 'elec') }}</td>
@@ -227,6 +229,9 @@
             </div>
             <span class="badge shrink-0 !px-1.5 !py-0.5 text-[11px]" :class="statusClass(b)">{{ statusText(b) }}</span>
           </div>
+
+          <!-- 到期优先（催缴视图）：手机端也显示租约到期日 -->
+          <div v-if="billDueFirst && b.lease_end_date" class="text-[11px] text-muted-foreground">租约到期 {{ b.lease_end_date }}</div>
 
           <div v-if="isCustomOrder(b) || isTransferredSource(b)" class="flex flex-wrap items-center gap-1">
             <span v-if="isCustomOrder(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">自定义单</span>
@@ -849,6 +854,7 @@ const readingFeeColCount = computed(() => {
 const billColumns = [
   { key: 'period', label: '月份', defaultWidth: 110, minWidth: 90 },
   { key: 'room', label: '房号', defaultWidth: 90, minWidth: 70 },
+  { key: 'lease_end_date', label: '到期时间', defaultWidth: 110, minWidth: 90 },
   { key: 'tenant', label: '租户', defaultWidth: 130, minWidth: 90 },
   { key: 'water_reading', label: '水表抄数', defaultWidth: 210, minWidth: 190 },
   { key: 'elec_reading', label: '电表抄数', defaultWidth: 210, minWidth: 190 },
@@ -866,7 +872,9 @@ const billColumns = [
   { key: 'operation', label: '操作', defaultWidth: 300, minWidth: 240, hideable: false },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('bills', billColumns, { actionColumnKey: 'operation' })
+const billDueFirst = computed(() => businessConfigStore.value<boolean>('bill_due_first', false) === true)
 const billSettingsColumns = computed(() => billColumns.filter((column) => {
+  if (column.key === 'lease_end_date') return billDueFirst.value
   if (column.key === 'water_reading' || column.key === 'water_fee') return waterEnabled.value
   if (column.key === 'elec_reading' || column.key === 'elec_fee') return elecEnabled.value
   if (column.key === 'gas_reading' || column.key === 'gas_fee') return gasEnabled.value

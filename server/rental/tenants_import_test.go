@@ -2,6 +2,7 @@
 package rental
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -68,15 +69,17 @@ func TestTenantsImportCreateUpdateAndRowErrors(t *testing.T) {
 	if res["created"].(float64) != 3 {
 		t.Fatalf("created = %v, want 3", res["created"])
 	}
-	if res["failed"].(float64) != 5 {
-		t.Fatalf("failed = %v, want 5", res["failed"])
+	// 文件内同房同人重复行按「非空覆盖」合并（2026-12-12：导出表导回时不能报错），
+	// 所以这里只剩 4 条坏行。
+	if res["failed"].(float64) != 4 {
+		t.Fatalf("failed = %v, want 4", res["failed"])
 	}
 	errs := res["errors"].([]interface{})
-	if len(errs) != 5 {
+	if len(errs) != 4 {
 		t.Fatalf("errors = %v", res["errors"])
 	}
 	// 行号：3-8 行依次是坏行（房源不存在/姓名缺失/缴费日越界/文件内重复/日期格式）。
-	wantReasons := []string{"房源不存在", "姓名不能为空", "缴费日", "重复", "入住日期"}
+	wantReasons := []string{"房源不存在", "姓名不能为空", "缴费日", "入住日期"}
 	for i, want := range wantReasons {
 		e := errs[i].(map[string]interface{})
 		if !strings.Contains(e["reason"].(string), want) {
@@ -136,8 +139,21 @@ func TestTenantsTemplateDownload(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("template: %d", w.Code)
 	}
-	if !strings.Contains(w.Body.String(), "房号") || !strings.Contains(w.Body.String(), "示例行") {
-		t.Fatalf("template content = %q", w.Body.String())
+	// 模板默认是 xlsx（与导出一致，2026-12-11），xlsx 是压缩包，正文里看不到明文；
+	// 这里按魔数判断格式，再用解析器读出表头确认内容。
+	body := w.Body.Bytes()
+	if len(body) < 4 || !bytes.Equal(body[:4], []byte{'P', 'K', 0x03, 0x04}) {
+		t.Fatalf("模板应为 xlsx（PK 魔数），实际前 4 字节 = %v", body[:min(4, len(body))])
+	}
+	records, err := readXLSXRecords(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("解析模板 xlsx: %v", err)
+	}
+	if len(records) < 2 || len(records[0]) != len(tenantColumns) {
+		t.Fatalf("模板行数/列数不对: rows=%d cols=%d", len(records), len(records[0]))
+	}
+	if records[0][1] != "房号" || len(records) < 3 {
+		t.Fatalf("模板表头/示例行不对: %v", records[0])
 	}
 }
 

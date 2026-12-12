@@ -102,6 +102,12 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 		// （逗号分隔、按列表顺序），导出表头与内容和列表完全一致；不带该参数时
 		// 仍是「导入模板 15 列 + 只读 4 列」的回导兼容格式，老调用方不受影响。
 		listColumns := parseTenantExportColumns(c.Query("columns"))
+		// 身份列强制保留（2026-12-12 用户反馈「导出的表导不回去」）：
+		// 列表导出跟随可见列，但把「姓名」和「房源」列取消勾选后文件就认不出是谁、住哪间，
+		// 导入必然失败。这里始终补上这两列（已勾选则保持原位置），保证导出→导入闭环。
+		if len(listColumns) > 0 {
+			listColumns = ensureTenantExportIdentityColumns(listColumns)
+		}
 		var rows [][]string
 		if len(listColumns) > 0 {
 			rows = [][]string{tenantExportListHeader(listColumns)}
@@ -224,6 +230,22 @@ var tenantExportListHeaders = map[string]string{
 	"deposit": "押金（元）", "active": "状态", "notes": "备注",
 }
 
+// ensureTenantExportIdentityColumns 保证「姓名」「房源」两列一定被导出。
+// 列表导出的列由用户勾选决定，但这两列是回导时定位「谁、住哪间」的最小信息，
+// 缺了就必然导不回去，所以即使没勾也补在末尾（2026-12-12）。
+func ensureTenantExportIdentityColumns(cols []string) []string {
+	has := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		has[c] = true
+	}
+	out := append([]string{}, cols...)
+	for _, must := range []string{"name", "room"} {
+		if !has[must] {
+			out = append(out, must)
+		}
+	}
+	return out
+}
 func parseTenantExportColumns(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

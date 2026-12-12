@@ -498,6 +498,8 @@ export interface Bill {
   custom_order_bill_id?: number
   /** 是否为由多张历史未结单合并而成的自定义订单 */
   is_custom_order?: boolean
+  /** 该房在租租户的租约到期日（账单列表「到期优先」催缴视图显示用） */
+  lease_end_date?: string
 }
 
 /** 自定义订单/合并欠账：复制多张历史未结单后生成一张新账单。 */
