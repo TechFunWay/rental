@@ -126,6 +126,14 @@ async function handleLogin() {
 async function enterAfterAuth(token?: string, user?: any) {
   if (token) authStore.setToken(token)
   if (user) authStore.setUser(user)
+  // 从「加入共同台账」邀请链接来的：登录后回到该页继续加入（2026-12-12 方案A）。
+  // 放在所有分支之前，普通用户/租户/待审核都适用。
+  let pendingJoin = ''
+  try { pendingJoin = localStorage.getItem('rental.pending_join_token') || '' } catch { /* 忽略隐私模式 */ }
+  if (pendingJoin && !authStore.isPendingUser && !authStore.isTenant) {
+    router.push(`/join/${pendingJoin}`)
+    return
+  }
   // 租户**先判**、且不拉台账列表：租户不是任何台账的成员，/rental/ledgers/mine
   // 对租户账密登录一律 403（denyTenantRole 默认拒绝），拉了只会在租客浏览器控制台
   // 留一条红色请求。直接按「已关联 / 待关联」去门户，与注册页 enterAfterAuth、

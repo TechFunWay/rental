@@ -320,10 +320,16 @@
               <span>是管理员</span>
             </label>
           </div>
-          <label v-if="permIsAdmin" class="flex items-center gap-1.5 text-xs pt-1 border-t border-border">
-            <input v-model="permIsSuper" type="checkbox" class="rounded" />
-            <span>设为超级管理员（拥有全部权限，且能管理其他管理员）</span>
-          </label>
+          <div v-if="permIsAdmin" class="pt-1 border-t border-border space-y-1">
+            <label class="flex items-center gap-1.5 text-xs">
+              <input v-model="permIsSuper" type="checkbox" class="rounded" />
+              <span>设为超级管理员（拥有全部权限，且能管理其他管理员）</span>
+            </label>
+            <!-- 2026-12-12 用户明确：超级管理员只能有一个，设为他人后原超管自动降为管理员 -->
+            <p class="text-[11px] text-muted-foreground pl-5">
+              系统只保留一个超级管理员：勾选后原超级管理员会自动降为管理员并清空其细分权限。
+            </p>
+          </div>
         </div>
 
         <div v-if="permIsAdmin && !permIsSuper" class="rounded-xl border border-border p-3 space-y-2">
