@@ -124,6 +124,14 @@ func handleSetSuper(db *gorm.DB) gin.HandlerFunc {
 				if target.Role != RoleAdmin {
 					return errors.New("请先把该用户设为管理员，再提升为超级管理员")
 				}
+				// 超级管理员唯一（2026-12-12 用户明确「超级管理员只能一个」）：
+				// 提升新人时，把原来的超管降为普通管理员并清空其细分权限，
+				// 保证系统里任何时刻只有一个超管。
+				if err := tx.Model(&database.User{}).
+					Where("id <> ? AND is_super = ?", target.ID, true).
+					Updates(map[string]interface{}{"is_super": false, "admin_perms": "[]"}).Error; err != nil {
+					return err
+				}
 				return tx.Model(&database.User{}).Where("id = ?", target.ID).
 					Update("is_super", true).Error
 			}

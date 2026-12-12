@@ -21,6 +21,19 @@
           <p class="mt-1.5 text-xs text-muted-foreground">
             对方接受后才算成员；新成员默认只有查看权限，可在下面按人调整。
           </p>
+
+          <!-- 邀请链接：对方没注册也能先打开链接，登录/注册后一键加入（2026-12-12 方案A） -->
+          <div class="mt-3 pt-3 border-t border-border/60 space-y-1.5">
+            <div class="text-xs font-semibold text-foreground">邀请链接</div>
+            <div class="flex items-center gap-2">
+              <input :value="inviteLink" readonly class="input-field flex-1 !text-xs" placeholder="生成中…" />
+              <button type="button" class="btn-ghost !px-3 !py-1.5 text-xs shrink-0" :disabled="linkBusy || !inviteLink" @click="copyLink">复制</button>
+              <button type="button" class="btn-ghost !px-3 !py-1.5 text-xs shrink-0" :disabled="linkBusy" @click="resetLink">重置</button>
+            </div>
+            <p class="text-[11px] text-muted-foreground">
+              把链接发给家人或同事：没账号可以先注册，登录后点一下即加入（默认只读），你再在下面按角色调整。重置会让旧链接失效。
+            </p>
+          </div>
         </div>
 
         <!-- 成员列表 -->
@@ -50,6 +63,14 @@
 
             <!-- 按模块勾选权限（展开） -->
             <div v-if="editing === m.user_id" class="mt-3 rounded-xl bg-muted/60 p-3 space-y-2">
+              <!-- 角色模板：一键套常用组合，仍可逐项微调 -->
+              <div class="flex items-center gap-2">
+                <span class="text-xs text-foreground w-24 shrink-0">角色模板</span>
+                <select class="input-field !py-1.5 !text-xs flex-1" @change="applyPreset(($event.target as HTMLSelectElement).value)">
+                  <option value="">选择后自动填下面各项</option>
+                  <option v-for="preset in PERM_PRESETS" :key="preset.key" :value="preset.key">{{ preset.label }}</option>
+                </select>
+              </div>
               <div v-for="mod in ALL_MODULES" :key="mod" class="flex items-center gap-2">
                 <span class="text-xs text-foreground w-24 shrink-0">{{ MODULE_LABEL[mod] }}</span>
                 <select v-model="draft[mod]" class="input-field !py-1.5 !text-xs flex-1">
@@ -102,7 +123,7 @@
 import { computed, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
-import { ALL_MODULES, MODULE_LABEL, getLedgerMembers, inviteMember, removeMember, setMemberPerms, type LedgerMemberView, type LedgerView } from '../api/ledger'
+import { ALL_MODULES, MODULE_LABEL, getLedgerInviteLink, getLedgerMembers, inviteMember, removeMember, setMemberPerms, type LedgerMemberView, type LedgerView } from '../api/ledger'
 import type { ModuleKey, ModulePerm, ModulePerms } from '../api/rental'
 import { useAuthStore } from '../stores/auth'
 import { toast } from '../utils/toast'
@@ -132,6 +153,51 @@ const saving = ref(false)
 
 const me = computed(() => Number(authStore.user?.id) || 0)
 
+// 邀请链接（仅管理者可见）
+const inviteLink = ref('')
+const linkBusy = ref(false)
+
+// 角色模板：把六模块的常用组合一键填进 draft，管理者仍可逐个改。
+const PERM_PRESETS: { key: string; label: string; perms: Record<string, ModulePerm | ''> }[] = [
+  { key: 'viewer', label: '只读（看全部模块）', perms: { rooms: 'view', tenants: 'view', meters: 'view', bills: 'view', payments: 'view', analytics: 'view' } },
+  { key: 'meter', label: '抄表员（抄表操作 + 其余只读）', perms: { rooms: 'view', tenants: 'view', meters: 'edit', bills: 'view', payments: 'view', analytics: 'view' } },
+  { key: 'cashier', label: '会计（账单与收款操作）', perms: { rooms: 'view', tenants: 'view', meters: 'view', bills: 'edit', payments: 'view', analytics: 'view' } },
+  { key: 'manager', label: '管理员（除删除外都能操作）', perms: { rooms: 'edit', tenants: 'edit', meters: 'edit', bills: 'edit', payments: 'view', analytics: 'view' } },
+]
+
+function applyPreset(key: string) {
+  const preset = PERM_PRESETS.find((p) => p.key === key)
+  if (!preset) return
+  draft.value = { ...preset.perms } as Record<string, ModulePerm | ''>
+}
+
+async function loadInviteLink(regenerate = false) {
+  if (!props.ledger || !isOwner.value) return
+  linkBusy.value = true
+  try {
+    const res = await getLedgerInviteLink(props.ledger.id, regenerate)
+    if (res.data?.code === 0) inviteLink.value = res.data.data?.link || ''
+  } catch (err: any) {
+    toast(err?.response?.data?.message || '生成邀请链接失败', 'error')
+  } finally {
+    linkBusy.value = false
+  }
+}
+
+async function copyLink() {
+  try {
+    await navigator.clipboard.writeText(inviteLink.value)
+    toast('邀请链接已复制', 'success')
+  } catch {
+    toast('复制失败，请手动选中复制', 'error')
+  }
+}
+
+async function resetLink() {
+  await loadInviteLink(true)
+  toast('已重置，旧链接立即失效', 'success')
+}
+
 const confirmOpen = ref(false)
 const confirmTitle = ref('')
 const confirmMessage = ref('')
@@ -157,6 +223,8 @@ async function load() {
     if (res.data?.code === 0) {
       members.value = res.data.data?.members || []
       isOwner.value = !!res.data.data?.is_owner
+      inviteLink.value = ''
+      if (isOwner.value) void loadInviteLink()
     } else {
       toast(res.data?.message || '加载成员失败', 'error')
     }

@@ -22,6 +22,8 @@
 package rental
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -208,6 +210,10 @@ func setupLedgerAuthRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/ledgers/mine", handleMyLedgers(db))
 	api.POST("/rental/ledgers", handleLedgerCreate(db))
 	api.PUT("/rental/ledgers/:id", handleLedgerUpdate(db))
+	api.POST("/rental/ledgers/:id/share", handleLedgerShare(db))
+	api.POST("/rental/ledgers/:id/unshare", handleLedgerUnshare(db))
+	api.GET("/rental/ledgers/:id/invite-link", handleLedgerInviteLink(db))
+	setupLedgerInviteAuthRoutes(api, db)
 	api.DELETE("/rental/ledgers/:id", handleLedgerDelete(db))
 
 	api.GET("/rental/ledgers/:id/members", handleLedgerMembers(db))
@@ -430,6 +436,244 @@ func handleLedgerUpdate(db *gorm.DB) gin.HandlerFunc {
 		}
 		audit.Log(db, c, "rental_ledger_update", "ledger", ledgerID, "重命名台账为 "+name)
 		response.Success(c, map[string]interface{}{"id": ledgerID, "name": name})
+	}
+}
+
+// handleLedgerShare 把「我的台账」转为共同台账（2026-12-12 用户反馈：默认台账
+// 不能邀请人，只能自己用）。个人台账里的数据本来就归这个 ledger_id，转换后数据
+// 原地保留，不需要搬家；转换完就能走「成员与权限」邀请他人。
+//
+// 规则：
+//   - 只有台账管理者能转（个人台账的 owner 就是本人）；
+//   - 已经是共同台账时幂等返回成功；
+//   - 名称可一并修改，默认沿用原名。
+func handleLedgerShare(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		ledgerID, ok := parseLedgerIDParam(c)
+		if !ok {
+			return
+		}
+		if !isLedgerOwner(db, userID, ledgerID) {
+			response.ErrorForbidden(c, "只有台账管理者能把台账转为共同台账")
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = c.ShouldBindJSON(&req)
+
+		var ledger Ledger
+		if err := db.First(&ledger, ledgerID).Error; err != nil {
+			response.ErrorNotFound(c, "台账不存在")
+			return
+		}
+		name := ledger.Name
+		if strings.TrimSpace(req.Name) != "" {
+			normalized, ok := normalizeLedgerName(req.Name)
+			if !ok {
+				response.ErrorBadRequest(c, "请填写台账名称（1–50 个字）")
+				return
+			}
+			if ledgerNameTakenForOwner(db, userID, normalized, ledgerID) {
+				response.ErrorBadRequest(c, "你已经有一个同名的共同台账了")
+				return
+			}
+			name = normalized
+		}
+		if ledger.Kind != LedgerKindShared {
+			if err := db.Model(&Ledger{}).Where("id = ?", ledgerID).
+				Updates(map[string]interface{}{"kind": LedgerKindShared, "name": name}).Error; err != nil {
+				response.ErrorInternal(c, "转换失败")
+				return
+			}
+			audit.Log(db, c, "rental_ledger_share", "ledger", ledgerID, "个人台账转为共同台账："+name)
+		} else if name != ledger.Name {
+			if err := db.Model(&Ledger{}).Where("id = ?", ledgerID).Update("name", name).Error; err != nil {
+				response.ErrorInternal(c, "保存台账失败")
+				return
+			}
+		}
+		response.Success(c, map[string]interface{}{"id": ledgerID, "name": name, "kind": LedgerKindShared})
+	}
+}
+
+// ---------- 邀请链接 / 加入台账（2026-12-12 方案A） ----------
+
+// ledgerInviteToken 生成或复用台账的邀请令牌（32 位十六进制）。
+func ledgerInviteToken(db *gorm.DB, ledger *Ledger, regenerate bool) (string, error) {
+	if ledger.InviteToken != "" && !regenerate {
+		return ledger.InviteToken, nil
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf)
+	if err := db.Model(&Ledger{}).Where("id = ?", ledger.ID).
+		Update("invite_token", token).Error; err != nil {
+		return "", err
+	}
+	ledger.InviteToken = token
+	return token, nil
+}
+
+// setupLedgerInvitePublicRoutes 邀请链接的公开入口：
+//   - GET  /api/rental/ledger-invite/:token          落地页读台账名与管理者（免登录）
+//   - POST /api/rental/ledger-invite/:token/accept   登录用户加入（挂在鉴权组）
+func setupLedgerInvitePublicRoutes(public *gin.RouterGroup, db *gorm.DB) {
+	public.GET("/rental/ledger-invite/:token", handleLedgerInviteInfo(db))
+}
+
+// setupLedgerInviteAuthRoutes 需要登录的「接受邀请」接口。
+func setupLedgerInviteAuthRoutes(api *gin.RouterGroup, db *gorm.DB) {
+	api.POST("/rental/ledger-invite/:token/accept", handleLedgerInviteAccept(db))
+}
+
+// handleLedgerInviteLink 管理者取/重置「邀请加入」链接（免登录打开即可查看，
+// 加入时要求登录）。
+func handleLedgerInviteLink(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		ledgerID, ok := parseLedgerIDParam(c)
+		if !ok {
+			return
+		}
+		if !isLedgerOwner(db, userID, ledgerID) {
+			response.ErrorForbidden(c, "只有台账管理者能生成邀请链接")
+			return
+		}
+		var ledger Ledger
+		if err := db.First(&ledger, ledgerID).Error; err != nil {
+			response.ErrorNotFound(c, "台账不存在")
+			return
+		}
+		if ledger.Kind != LedgerKindShared {
+			response.ErrorBadRequest(c, "个人台账不能邀请他人，请先转为共同台账")
+			return
+		}
+		token, err := ledgerInviteToken(db, &ledger, c.Query("regenerate") == "1")
+		if err != nil {
+			response.ErrorInternal(c, "生成邀请链接失败")
+			return
+		}
+		base, viaGateway, configured := applyLinkBase(c, db)
+		response.Success(c, gin.H{
+			"token":       token,
+			"link":        base + "/join/" + token,
+			"via_gateway": viaGateway,
+			"configured":  configured,
+			"ledger_name": ledger.Name,
+		})
+	}
+}
+
+// handleLedgerInviteInfo 公开接口：邀请链接落地页要显示的台账名与管理者。
+func handleLedgerInviteInfo(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		token := strings.TrimSpace(c.Param("token"))
+		if token == "" {
+			response.ErrorBadRequest(c, "邀请链接无效")
+			return
+		}
+		var ledger Ledger
+		if err := db.Where("invite_token = ?", token).First(&ledger).Error; err != nil {
+			response.ErrorNotFound(c, "邀请链接已失效，请联系台账管理者重新生成")
+			return
+		}
+		ownerName := ""
+		var owner database.User
+		if err := db.First(&owner, ledger.OwnerUserID).Error; err == nil {
+			ownerName = owner.DisplayName
+			if ownerName == "" {
+				ownerName = owner.Username
+			}
+		}
+		response.Success(c, gin.H{
+			"ledger_name":  ledger.Name,
+			"owner_name":   ownerName,
+			"member_count": ledgerMemberCount(db, ledger.ID),
+		})
+	}
+}
+
+// handleLedgerInviteAccept 登录用户通过邀请链接加入台账：
+// 已是成员则幂等返回；新成员默认「各模块查看」，入账后由管理者按角色模板调整。
+func handleLedgerInviteAccept(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		token := strings.TrimSpace(c.Param("token"))
+		var ledger Ledger
+		if err := db.Where("invite_token = ?", token).First(&ledger).Error; err != nil {
+			response.ErrorNotFound(c, "邀请链接已失效，请联系台账管理者重新生成")
+			return
+		}
+		if m := memberOf(db, userID, ledger.ID); m != nil {
+			switch m.Status {
+			case MemberStatusActive:
+				response.Success(c, gin.H{"ledger_id": ledger.ID, "name": ledger.Name, "joined": false})
+				return
+			case MemberStatusPending:
+				if err := db.Model(&LedgerMember{}).
+					Where("org_id = ? AND user_id = ?", ledger.ID, userID).
+					Update("status", MemberStatusActive).Error; err != nil {
+					response.ErrorInternal(c, "加入台账失败")
+					return
+				}
+				response.Success(c, gin.H{"ledger_id": ledger.ID, "name": ledger.Name, "joined": true})
+				return
+			}
+		}
+		perms, err := marshalPerms(defaultMemberPerms())
+		if err != nil {
+			response.ErrorInternal(c, "加入台账失败")
+			return
+		}
+		row := LedgerMember{LedgerID: ledger.ID, UserID: userID, Role: MemberRoleMember, Status: MemberStatusActive, Perms: perms}
+		if err := db.Where("org_id = ? AND user_id = ?", ledger.ID, userID).
+			Assign(map[string]interface{}{"role": MemberRoleMember, "status": MemberStatusActive, "perms": perms}).
+			FirstOrCreate(&row).Error; err != nil {
+			response.ErrorInternal(c, "加入台账失败")
+			return
+		}
+		audit.Log(db, c, "rental_ledger_invite_join", "ledger", ledger.ID, "通过邀请链接加入台账："+ledger.Name)
+		response.Success(c, gin.H{"ledger_id": ledger.ID, "name": ledger.Name, "joined": true})
+	}
+}
+
+// handleLedgerUnshare 把共同台账退回个人台账（仅管理者、且没有其他成员时），
+// 给「转错了/不协作」留一条退路（2026-12-12 方案A）。
+func handleLedgerUnshare(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		ledgerID, ok := parseLedgerIDParam(c)
+		if !ok {
+			return
+		}
+		if !isLedgerOwner(db, userID, ledgerID) {
+			response.ErrorForbidden(c, "只有台账管理者能改回个人台账")
+			return
+		}
+		var ledger Ledger
+		if err := db.First(&ledger, ledgerID).Error; err != nil {
+			response.ErrorNotFound(c, "台账不存在")
+			return
+		}
+		if ledger.Kind == LedgerKindPersonal {
+			response.Success(c, map[string]interface{}{"id": ledgerID, "kind": LedgerKindPersonal, "name": ledger.Name})
+			return
+		}
+		if n := ledgerMemberCount(db, ledgerID); n > 1 {
+			response.ErrorBadRequest(c, "台账里还有其他成员，先移除成员才能改回个人台账")
+			return
+		}
+		if err := db.Model(&Ledger{}).Where("id = ?", ledgerID).
+			Updates(map[string]interface{}{"kind": LedgerKindPersonal, "invite_token": ""}).Error; err != nil {
+			response.ErrorInternal(c, "改回个人台账失败")
+			return
+		}
+		audit.Log(db, c, "rental_ledger_unshare", "ledger", ledgerID, "共同台账改回个人台账："+ledger.Name)
+		response.Success(c, map[string]interface{}{"id": ledgerID, "kind": LedgerKindPersonal, "name": ledger.Name})
 	}
 }
 

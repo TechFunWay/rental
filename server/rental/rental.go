@@ -819,6 +819,7 @@ func init() {
 		Setup: func(public *gin.RouterGroup, db *gorm.DB) {
 			setupApplyPublicRoutes(public, db)
 			setupRoomApplyPublicRoutes(public, db)
+			setupLedgerInvitePublicRoutes(public, db)
 		},
 		// 管理后台只保留「账号」相关能力：注册审核（待审核用户通过/驳回）。
 		// 台账由用户自己建、自己管成员；超管在业务数据上没有特权（0.5.2 起）。
