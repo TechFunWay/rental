@@ -832,17 +832,17 @@
     </Modal>
 
     <!-- 批量导入弹窗 -->
-    <Modal v-model="showImport" title="导入租客（CSV 模板）">
+    <Modal v-model="showImport" title="导入租客（Excel / CSV 模板）">
       <div class="space-y-4">
         <p class="text-sm text-muted-foreground leading-relaxed">
-          下载模板填写后上传（.csv，≤2MB）。房源需先在「房源管理」建档（可先用房源导入批量建档）；同房源同名在租租户按“非空覆盖、空值保留”更新，不会重复登记。
+          上传 **.xlsx 或 .csv**（≤2MB），<b class="text-foreground">按表头名自动识别列，列顺序随意</b>，多出的列会忽略，所以系统导出的表可以直接导回来。房源需先在「房源管理」建档（可先用房源导入批量建档）；同房源同名在租租户按“非空覆盖、空值保留”更新，不会重复登记。
         </p>
         <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="downloadTenantTemplate">⬇ 下载导入模板</button>
         <FilePick
-          accept=".csv"
+          accept=".xlsx,.csv"
           :disabled="importing"
           :label="importFileName || '点击选择 CSV 文件'"
-          hint="仅支持 .csv（Excel/WPS 编辑后另存为 CSV），≤2MB"
+          hint="支持 .xlsx 或 .csv，≤2MB（Excel 直接保存为 xlsx 即可）"
           @change="onPickImportFile"
         />
         <div v-if="importResult" class="rounded-xl border border-border p-4 text-sm space-y-2">
@@ -1182,8 +1182,11 @@ async function doImport() {
     } else {
       importError.value = env?.message || '导入失败'
     }
-  } catch {
-    importError.value = '导入失败，请检查文件格式'
+  } catch (err) {
+    // 后端会返回具体原因（表头哪列不对、第几行哪个字段不合法），直接透出，
+    // 不要再笼统提示「请检查文件格式」（2026-12-11 用户反馈）。
+    const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
+    importError.value = anyErr?.response?.data?.message || anyErr?.message || '导入失败，请稍后重试'
   } finally {
     importing.value = false
   }

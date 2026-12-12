@@ -818,6 +818,12 @@ func handleBillList(db *gorm.DB) gin.HandlerFunc {
 			"arrears":        arrearsExpr,
 			"status":         "(CASE status WHEN 'unpaid' THEN 0 WHEN 'partial' THEN 1 WHEN 'paid' THEN 2 ELSE 3 END)",
 		}, "period DESC, room_no ASC", "id DESC", c.Query("sort"), c.Query("order"))
+		// 到期优先（issue #16）：未显式点列排序且开关打开时，按租约到期日从近到远，
+		// 未填到期日的排最后，便于按到期顺序催缴。
+		leaseExpr := "(SELECT NULLIF(t.lease_end_date, '') FROM tenants t WHERE t.room_id = bills.room_id AND t.org_id = bills.org_id AND t.active = 1 AND t.lease_end_date <> '' ORDER BY t.lease_end_date ASC LIMIT 1)"
+		if strings.TrimSpace(c.Query("sort")) == "" && billDueFirstEnabled(db) {
+			order = "CASE WHEN " + leaseExpr + " IS NULL THEN 1 ELSE 0 END ASC, " + leaseExpr + " ASC, period DESC, room_no ASC"
+		}
 		if err := query.
 			Order(order).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).
@@ -838,6 +844,34 @@ func handleBillList(db *gorm.DB) gin.HandlerFunc {
 		if err != nil {
 			response.ErrorInternal(c, "查询账单转移状态失败")
 			return
+		}
+		// 到期优先视图要显示到期时间：按房批量取在租租户最早的非空到期日。
+		{
+			roomIDs := make([]uint, 0, len(bills))
+			seen := make(map[uint]struct{}, len(bills))
+			for i := range bills {
+				if _, ok := seen[bills[i].RoomID]; ok {
+					continue
+				}
+				seen[bills[i].RoomID] = struct{}{}
+				roomIDs = append(roomIDs, bills[i].RoomID)
+			}
+			if len(roomIDs) > 0 {
+				var ts []Tenant
+				tq, empty := scopeLedger(db.Where("room_id IN ? AND active = ? AND lease_end_date <> ?", roomIDs, true, ""), c)
+				if !empty {
+					tq.Find(&ts)
+				}
+				due := make(map[uint]string, len(ts))
+				for _, t := range ts {
+					if cur, ok := due[t.RoomID]; !ok || t.LeaseEndDate < cur {
+						due[t.RoomID] = t.LeaseEndDate
+					}
+				}
+				for i := range bills {
+					bills[i].LeaseEndDate = due[bills[i].RoomID]
+				}
+			}
 		}
 		for i := range bills {
 			bills[i].CopiedToCustomOrder = copied[bills[i].ID] > 0

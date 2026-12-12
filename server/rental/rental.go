@@ -331,12 +331,14 @@ type Bill struct {
 	// ReceiptSettings 是开票时的收据偏好快照；nil 表示历史账单继续沿用当前用户设置。
 	ReceiptSettings *ReceiptSettings `gorm:"serializer:json" json:"receipt_settings"`
 	// SkipCustomFees 仅用于建账过程：首期「入住账单」只收租金+押金时跳过自定义费用汇总。
-	SkipCustomFees bool   `gorm:"-" json:"-"`
-	LedgerID       uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	RoomID         uint   `gorm:"index" json:"room_id"`
-	Period         string `gorm:"not null;index" json:"period"` // YYYY-MM
-	CoverageStart  string `json:"coverage_start"`
-	CoverageEnd    string `json:"coverage_end"`
+	SkipCustomFees bool `gorm:"-" json:"-"`
+	// LeaseEndDate 该房在租租户的租约到期日（列表按到期优先排序时一并返回，供催缴视图显示）。
+	LeaseEndDate  string `gorm:"-" json:"lease_end_date"`
+	LedgerID      uint   `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	RoomID        uint   `gorm:"index" json:"room_id"`
+	Period        string `gorm:"not null;index" json:"period"` // YYYY-MM
+	CoverageStart string `json:"coverage_start"`
+	CoverageEnd   string `json:"coverage_end"`
 	// BillingAnchorDay 出账日锚点快照（0=老数据未知）。首期短周期后续接周期时
 	// 需要知道原锚点，不能从 CoverageStart 的“日”反推（首期起点是入住日）。
 	BillingAnchorDay int     `gorm:"default:0" json:"billing_anchor_day"`

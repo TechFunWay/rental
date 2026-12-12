@@ -345,8 +345,11 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 	if len(records) == 0 {
 		return nil, nil, errCSV("文件为空，请使用系统提供的模板")
 	}
-	if !meterImportHeaderMatches(records[0]) {
-		return nil, nil, errCSV("表头与模板不一致，请下载最新模板后重试")
+	// 按表头名识别列（2026-12-12 与账单/租客/房源导入同口径）：列顺序随意、
+	// 多出的列忽略；只要表头里有「房号」就能导入。
+	records, err = mapImportRecords(records, meterImportColumns, []string{"房号"})
+	if err != nil {
+		return nil, nil, err
 	}
 
 	type preliminary struct {
