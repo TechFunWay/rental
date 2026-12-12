@@ -82,6 +82,10 @@ type Ledger struct {
 	// 自己登记房源，台账后台待审）。与房源级的 ApplyToken（租客登记）刻意分开：
 	// 房源登记时房子还不存在，没有房源行可以挂 token。
 	RoomApplyToken string `gorm:"size:64;index" json:"-"`
+	// InviteToken 是「邀请他人加入台账」链接的令牌（2026-12-12 方案A）：
+	// 管理者生成后把 /join/<token> 发给家人同事，对方登录后点一下即加入（默认各模块只读），
+	// 再由管理者按角色模板调权限；重新生成即让旧链接失效。
+	InviteToken string `gorm:"size:64;index" json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -394,6 +398,15 @@ type LedgerView struct {
 	Status      string      `json:"status"` // active / pending / rejected
 	Perms       ModulePerms `json:"perms"`  // 我在本台账的模块勾选
 	MemberCount int64       `json:"member_count"`
+}
+
+// visibleLedgers 返回当前用户可见的台账：自己的个人台账 + 自己参与（含待接受
+// 邀请）的共同台账。**管理员看全部**这条规则已被删除——业务数据上超管无特权。
+// ledgerMemberCount 该台账的正式成员数（含管理者）。
+func ledgerMemberCount(db *gorm.DB, ledgerID uint) int64 {
+	var n int64
+	db.Model(&LedgerMember{}).Where("org_id = ? AND status = ?", ledgerID, MemberStatusActive).Count(&n)
+	return n
 }
 
 // visibleLedgers 返回当前用户可见的台账：自己的个人台账 + 自己参与（含待接受

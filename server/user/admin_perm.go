@@ -144,3 +144,27 @@ func countActiveSuperAdmins(db *gorm.DB) (int64, error) {
 		Count(&n).Error
 	return n, err
 }
+
+// 0.10.1：超级管理员唯一（2026-12-12 用户要求「超级管理员只能一个」）。
+// 历史数据里可能已存在多个超管（早期允许同时提升），这里收敛为「保留最早的那个
+// 启用超管，其余降为普通管理员并清空细分权限」，幂等且只跑一次。
+func init() {
+	database.Upgrades = append(database.Upgrades, database.Upgrade{
+		Version: "0.10.1",
+		Name:    "user_single_super_admin",
+		Upgrade: func(db *gorm.DB) error {
+			var supers []database.User
+			if err := db.Where("is_super = ?", true).Order("id ASC").Find(&supers).Error; err != nil {
+				return err
+			}
+			if len(supers) <= 1 {
+				return nil
+			}
+			// 保留 id 最小的那个（通常是首位管理员/所有者），其余降级。
+			keep := supers[0].ID
+			return db.Model(&database.User{}).
+				Where("id <> ? AND is_super = ?", keep, true).
+				Updates(map[string]interface{}{"is_super": false, "admin_perms": "[]"}).Error
+		},
+	})
+}

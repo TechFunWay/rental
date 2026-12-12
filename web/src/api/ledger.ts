@@ -95,11 +95,52 @@ export function updateLedger(id: number, name: string) {
   return request.put(`/api/rental/ledgers/${id}`, { name })
 }
 
+/**
+ * 把「我的台账」转为共同台账（2026-12-12 用户反馈：默认台账不能邀请人）。
+ * 数据留在原台账，只是类型从 personal 变 shared，随后即可邀请成员。
+ */
+export function shareLedger(id: number, name?: string) {
+  return request.post<{ code: number; message?: string; data: { id: number; name: string; kind: string } }>(
+    `/api/rental/ledgers/${id}/share`,
+    name ? { name } : {},
+  )
+}
 /** 删除共同台账（仅管理者；个人台账不可删、有数据不可删）。 */
 export function deleteLedger(id: number) {
   return request.delete(`/api/rental/ledgers/${id}`)
 }
 
+// ---------- 邀请链接（2026-12-12 方案A） ----------
+
+/** 管理者取台账的邀请链接（`regenerate` 会重置，旧链接失效）。 */
+export function getLedgerInviteLink(id: number, regenerate = false) {
+  return request.get<{ code: number; message?: string; data: { token: string; link: string; via_gateway: boolean; configured: boolean; ledger_name: string } }>(
+    `/api/rental/ledgers/${id}/invite-link${regenerate ? '?regenerate=1' : ''}`,
+  )
+}
+
+/** 公开：邀请链接落地页要显示的台账名与管理者（免登录）。 */
+export function getLedgerInviteInfo(token: string) {
+  return request.get<{ code: number; message?: string; data: { ledger_name: string; owner_name: string; member_count: number } }>(
+    `/api/rental/ledger-invite/${token}`,
+  )
+}
+
+/** 登录用户接受邀请（幂等）。 */
+export function acceptLedgerInvite(token: string) {
+  return request.post<{ code: number; message?: string; data: { ledger_id: number; name: string; joined: boolean } }>(
+    `/api/rental/ledger-invite/${token}/accept`,
+    {},
+  )
+}
+
+/** 把共同台账退回个人台账（仅管理者、且没有其他成员）。 */
+export function unshareLedger(id: number) {
+  return request.post<{ code: number; message?: string; data: { id: number; kind: string; name: string } }>(
+    `/api/rental/ledgers/${id}/unshare`,
+    {},
+  )
+}
 // ---------- 成员与邀请 ----------
 
 /** 成员列表（正式成员可见；管理者还能看到待接受/已拒绝）。 */

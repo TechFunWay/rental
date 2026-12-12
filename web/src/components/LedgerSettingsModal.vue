@@ -58,6 +58,16 @@
           </button>
         </div>
 
+        <!-- 改回个人台账（2026-12-12 方案A）：给「转错了/不协作了」留一条退路 -->
+        <div v-if="isOwner && ledger && ledger.kind === 'shared' && ledger.member_count <= 1" class="rounded-2xl bg-muted/60 px-4 py-3 space-y-2">
+          <div class="text-xs text-muted-foreground leading-5">
+            不需要多人一起管了？可以把它改回只有自己能用的个人台账：数据原地保留，邀请链接立即失效。
+          </div>
+          <button type="button" class="btn-ghost w-full !py-2 text-xs" :disabled="unsharing" @click="confirmUnshareOpen = true">
+            {{ unsharing ? '处理中…' : '改回个人台账（仅自己使用）' }}
+          </button>
+        </div>
+
         <!-- 删除共同台账（个人台账不可删、有数据不可删，后端会拦） -->
         <button
           v-if="isOwner && ledger && ledger.kind === 'shared'"
@@ -79,6 +89,14 @@
     confirm-type="danger"
     @confirm="doDelete"
   />
+
+  <ConfirmDialog
+    v-model="confirmUnshareOpen"
+    title="改回个人台账？"
+    message="改回后只有你自己能用，已生成的邀请链接立即失效；台账里的房源、租户、账单都原地保留。"
+    confirm-text="改回个人台账"
+    @confirm="doUnshare"
+  />
 </template>
 
 <script setup lang="ts">
@@ -88,7 +106,7 @@ import { computed, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import {
-  deleteLedger, getLedgerSettings, resetLedgerSettings, updateLedger, updateLedgerSettings,
+  deleteLedger, getLedgerSettings, resetLedgerSettings, unshareLedger, updateLedger, updateLedgerSettings,
   type LedgerSettingsPayload, type LedgerView,
 } from '../api/ledger'
 import { toast } from '../utils/toast'
@@ -217,6 +235,28 @@ const loading = ref(false)
 const saving = ref(false)
 const savingName = ref(false)
 const confirmOpen = ref(false)
+const confirmUnshareOpen = ref(false)
+const unsharing = ref(false)
+
+async function doUnshare() {
+  if (!props.ledger || unsharing.value) return
+  unsharing.value = true
+  try {
+    const res = await unshareLedger(props.ledger.id)
+    if (res.data?.code === 0) {
+      toast('已改回个人台账', 'success')
+      confirmUnshareOpen.value = false
+      emit('changed')
+      visible.value = false
+    } else {
+      toast(res.data?.message || '操作失败', 'error')
+    }
+  } catch (err: any) {
+    toast(err?.response?.data?.message || '操作失败', 'error')
+  } finally {
+    unsharing.value = false
+  }
+}
 
 async function load() {
   if (!props.ledger) return

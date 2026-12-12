@@ -41,6 +41,13 @@ const router = createRouter({
       meta: { requiresAuth: false }
     },
     {
+      // 共同台账邀请链接落地页（2026-12-12 方案A）：免登录可看台账名，登录后一键加入。
+      path: '/join/:token',
+      name: 'JoinLedger',
+      component: () => import('../views/JoinLedgerView.vue'),
+      meta: { requiresAuth: false }
+    },
+    {
       // 免登录的**房源登记**（村委/中介场景）：凭台账级 token 打开，村民自己登记房源。
       // 与 /apply/:token（房源级 token 的租客登记）是两条并存的免登录链路。
       path: '/room-apply/:token',

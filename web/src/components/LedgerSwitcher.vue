@@ -70,6 +70,17 @@
             <span class="block text-[11px] text-muted-foreground truncate">只有我自己能用 · 个人数据默认隔离</span>
           </span>
           <svg v-if="ledgerStore.selection === String(l.id)" class="w-4 h-4 shrink-0 text-brand-600 dark:text-brand-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+          <!-- 2026-12-12：默认个人台账也能转成共同台账再邀请人，不用另建一个空台账搬家。 -->
+          <span
+            v-if="l.role === 'owner'"
+            class="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
+            title="转为共同台账，邀请他人一起管理"
+            role="button"
+            :aria-disabled="busy === l.id"
+            @click.stop="convertToShared(l)"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6-1.13a4 4 0 10-4-4 4 4 0 004 4zm6-4a3 3 0 11-3-3"/></svg>
+          </span>
         </button>
 
         <!-- 共同台账 -->
@@ -154,6 +165,13 @@
     <LedgerMembersModal v-model="membersOpen" :ledger="membersTarget" @changed="reload" />
     <LedgerSettingsModal v-model="settingsOpen" :ledger="settingsTarget" @changed="reload" />
   </div>
+  <ConfirmDialog
+    v-model="convertOpen"
+    title="转为共同台账"
+    message="转换后「我的台账」里的房源、租户、账单原地保留，你仍是管理者，可以邀请他人一起管理。建议先在「备份管理」做一次全盘备份；转换后如需退回个人台账，要先把成员移除。"
+    confirm-text="转为共同台账"
+    @confirm="doConvert"
+  />
 </template>
 
 <script setup lang="ts">
@@ -161,11 +179,12 @@
 // 切换后页面整体重挂载由 MainLayout 的 RouterView :key 负责，这里不做页面刷新。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useLedgerStore } from '../stores/ledger'
-import { respondInvitation, type LedgerView } from '../api/ledger'
+import { respondInvitation, shareLedger, type LedgerView } from '../api/ledger'
 import { toast } from '../utils/toast'
 import LedgerCreateModal from './LedgerCreateModal.vue'
 import LedgerMembersModal from './LedgerMembersModal.vue'
 import LedgerSettingsModal from './LedgerSettingsModal.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 
 const ledgerStore = useLedgerStore()
 
@@ -180,6 +199,8 @@ const createOpen = ref(false)
 const membersOpen = ref(false)
 const settingsOpen = ref(false)
 const membersTarget = ref<LedgerView | null>(null)
+const convertOpen = ref(false)
+const convertTarget = ref<LedgerView | null>(null)
 const settingsTarget = ref<LedgerView | null>(null)
 
 const personalLedgers = computed(() => ledgerStore.activeLedgers.filter((l) => l.kind === 'personal'))
@@ -207,6 +228,33 @@ function pick(l: LedgerView) {
 function openCreate() {
   open.value = false
   createOpen.value = true
+}
+
+// 个人台账转共同台账：转换成功后刷新列表并直接打开成员弹窗，省掉二次点击。
+async function convertToShared(l: LedgerView) {
+  if (busy.value) return
+  open.value = false
+  convertTarget.value = l
+  convertOpen.value = true
+}
+
+async function doConvert() {
+  const l = convertTarget.value
+  if (!l || busy.value) return
+  busy.value = l.id
+  try {
+    await shareLedger(l.id)
+    await ledgerStore.load()
+    toast('已转为共同台账，可以邀请成员了', 'success')
+    const updated = ledgerStore.activeLedgers.find((x) => x.id === l.id) || l
+    convertOpen.value = false
+    openMembers(updated)
+  } catch (e) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    toast(msg || '转换失败，请稍后重试', 'error')
+  } finally {
+    busy.value = null
+  }
 }
 
 function openMembers(l: LedgerView) {

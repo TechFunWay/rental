@@ -20,6 +20,23 @@
       </div>
     </div>
 
+    <!-- 只有个人台账时的引导（2026-12-12 方案A）：避免数据录完才发现不能多人用。
+         关掉后不再出现（localStorage 记住）。 -->
+    <div v-if="shareHintVisible" class="rounded-2xl border border-brand-500/30 bg-brand-500/[0.06] px-3 py-2.5 sm:px-4 sm:py-3">
+      <div class="flex items-start gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="text-sm font-semibold text-foreground">家人或同事要一起管这套房？</div>
+          <div class="text-[11px] sm:text-xs text-muted-foreground mt-0.5 leading-5">
+            现在只有你自己能用这个台账。开启共同管理后，房源、租户、账单原地保留，你可以邀请人一起录抄表、收租，并给他们分别设置权限。
+          </div>
+        </div>
+        <button type="button" class="btn-ghost !px-2 !py-1 text-xs shrink-0" @click="dismissShareHint">以后再说</button>
+      </div>
+      <button type="button" class="btn-brand mt-2 !py-1.5 !px-3 text-xs" :disabled="sharing" @click="enableShare">
+        {{ sharing ? '开启中…' : '开启共同管理' }}
+      </button>
+    </div>
+
     <!-- 统计卡：手机端两列两行（两位小数金额要完整显示，四列放不下），
          内边距 p-3 → p-2.5、数字 text-xl → text-lg，把小屏行高收紧 -->
     <!-- 统计卡：手机端两列两行（两位小数金额要完整显示，四列放不下——
@@ -255,10 +272,51 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { useLedgerStore } from '../stores/ledger'
+import { shareLedger } from '../api/ledger'
+import { toast } from '../utils/toast'
 import { currentPeriod, fmtMoney, getStats, isArrears, type PaymentDueItem, type RentalStats } from '../api/rental'
 import { billingIntervalText, coveredPeriodText, cycleLabel } from '../utils/cycle'
 
 const authStore = useAuthStore()
+const ledgerStore = useLedgerStore()
+
+// 只有个人台账（没参与/没建过共同台账）时提示「可以多人一起管」（2026-12-12 方案A）。
+const SHARE_HINT_KEY = 'rental.ledger_share_hint_dismissed'
+const shareHintDismissed = ref(false)
+const sharing = ref(false)
+const personalLedger = computed(() => ledgerStore.activeLedgers.find((l) => l.kind === 'personal') || null)
+const shareHintVisible = computed(() =>
+  !!personalLedger.value
+  && !shareHintDismissed.value
+  && !ledgerStore.activeLedgers.some((l) => l.kind === 'shared'),
+)
+
+try { shareHintDismissed.value = localStorage.getItem(SHARE_HINT_KEY) === '1' } catch { /* 忽略隐私模式 */ }
+
+function dismissShareHint() {
+  shareHintDismissed.value = true
+  try { localStorage.setItem(SHARE_HINT_KEY, '1') } catch { /* 忽略 */ }
+}
+
+async function enableShare() {
+  const ledger = personalLedger.value
+  if (!ledger || sharing.value) return
+  sharing.value = true
+  try {
+    const res = await shareLedger(ledger.id)
+    if (res.data?.code === 0) {
+      await ledgerStore.load(true)
+      toast('已开启共同管理，去右上角台账切换器里邀请成员', 'success')
+    } else {
+      toast(res.data?.message || '开启失败', 'error')
+    }
+  } catch (err: any) {
+    toast(err?.response?.data?.message || '开启失败，请稍后重试', 'error')
+  } finally {
+    sharing.value = false
+  }
+}
 const stats = ref<RentalStats | null>(null)
 
 const greeting = computed(() => {
