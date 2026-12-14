@@ -2,6 +2,12 @@
   <div class="page-container animate-fade-in">
     <PageHeader title="统计分析" description="收入趋势、项目构成与收缴率">
       <template #actions>
+        <!-- 已收/收缴率的取数口径：默认按入账金额（与历史报表一致），
+             切到按实收就把微信抹零、少收打条这类差额算进来。 -->
+        <select v-model="basis" class="input-field !py-2 !w-auto" :aria-label="'统计口径'" @change="load">
+          <option value="amount">已收按入账金额</option>
+          <option value="actual">已收按实收金额</option>
+        </select>
         <select v-model="months" class="input-field !py-2 !w-auto" @change="load">
           <option :value="6">近 6 个月</option>
           <option :value="12">近 12 个月</option>
@@ -285,7 +291,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import PageHeader from '../components/PageHeader.vue'
 import { formatMoney } from '../utils/meterDisplay'
 import {
@@ -295,10 +301,14 @@ import {
   type Analytics,
   type VacancyAnalytics,
   type VacancyRoomRow,
+  type PaymentStatBasis,
 } from '../api/rental'
 
 // 手机窄屏默认 6 个月：SVG 整体缩放能放下，不用横向滚动找当前月份
 const months = ref(window.innerWidth < 640 ? 6 : 12)
+// 口径与收款记录页共用同一个本地记忆值，切一次两个页面都跟着走。
+const basis = ref<PaymentStatBasis>((localStorage.getItem('rental.payment_stat_basis') as PaymentStatBasis) || 'amount')
+watch(basis, (v) => localStorage.setItem("rental.payment_stat_basis", v))
 const trendScroller = ref<HTMLElement | null>(null)
 const series = ref<Analytics['series']>([])
 const items = ref<Analytics['items']>([])
@@ -428,7 +438,7 @@ async function changeVacancyPage(page: number) {
 }
 
 async function load() {
-  const res = await getAnalytics(months.value)
+  const res = await getAnalytics(months.value, basis.value)
   if (res.data?.code === 0) {
     const d = res.data.data as Analytics
     series.value = d.series || []

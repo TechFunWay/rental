@@ -28,6 +28,8 @@
       <div class="flex flex-wrap gap-2">
         <div v-for="p in pendingRooms" :key="p.room_id" class="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5">
           <span class="text-[13px] font-medium text-foreground">{{ p.room_no }}</span>
+          <!-- issue #18：多小区同房号容易误以为推错房间，卡片带出小区/楼栋/单元 -->
+          <span v-if="p.community || p.building || p.unit" class="text-[10px] text-muted-foreground whitespace-nowrap">{{ [p.community, p.building, p.unit].filter(Boolean).join(' · ') }}</span>
           <span class="text-[11px] text-muted-foreground">{{ p.lease_end_date ? '到期 ' + p.lease_end_date : '未填到期日' }}</span>
           <button v-if="ledgerStore.canEdit('meters')" class="text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="openPendingForm(p.room_id)">录入</button>
         </div>

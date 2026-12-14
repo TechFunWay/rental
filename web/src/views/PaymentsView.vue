@@ -17,7 +17,8 @@
         <button class="btn-brand !py-2" @click="applyFilters">查询</button>
         <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
         <div class="sm:ml-auto text-sm text-muted-foreground whitespace-nowrap w-full sm:w-auto">
-          本页合计：<strong class="text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatMoney(pageSum) }}</strong> 元
+          本页合计 <strong class="text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatMoney(pageSum) }}</strong> 元
+          <span v-if="summaryTotal !== null" class="ml-2">全部 {{ basisLabel }}合计 <strong class="text-emerald-600 dark:text-emerald-400 tabular-nums">{{ formatMoney(summaryTotal) }}</strong> 元</span>
         </div>
       </div>
     </FilterPanel>
@@ -32,6 +33,13 @@
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
         </span>
         <template #extra>
+          <label class="hidden md:flex items-center gap-1.5 text-xs text-muted-foreground">
+            统计口径
+            <select v-model="basis" class="input-field !h-7 !py-0 !px-2 !text-xs w-[132px]" @change="load(1)">
+              <option value="amount">按入账金额</option>
+              <option value="actual">按实收金额</option>
+            </select>
+          </label>
           <TableColumnSettings
             class="hidden md:inline-flex"
             :columns="paymentColumns"
@@ -83,6 +91,10 @@
                   <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('amount')">金额（元）<span class="text-[10px]">{{ sortMark('amount') }}</span></button>
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整金额列宽" @pointerdown="startResize($event, 'amount')" @keydown="resizeKeydown($event, 'amount')" @dblclick.stop="resetColumn('amount')" @click.stop></span>
                 </th>
+                <th v-if="isVisible('actual')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                  实收 / 方式 / 凭证
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整实收列宽" @pointerdown="startResize($event, 'actual')" @keydown="resizeKeydown($event, 'actual')" @dblclick.stop="resetColumn('actual')" @click.stop></span>
+                </th>
                 <th v-if="isVisible('note')" class="relative py-3 px-4 font-medium">
                   备注
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'note')" @keydown="resizeKeydown($event, 'note')" @dblclick.stop="resetColumn('note')" @click.stop></span>
@@ -107,6 +119,15 @@
                   <span v-else class="text-xs text-muted-foreground">未按项目分摊（历史收款）</span>
                 </td>
                 <td v-if="isVisible('amount')" class="py-3 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{{ formatMoney(p.amount) }}</td>
+                <td v-if="isVisible('actual')" class="py-3 px-4">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-sm tabular-nums" :class="p.actual_filled ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'">{{ formatMoney(p.actual_amount) }}</span>
+                    <span v-if="p.actual_filled" class="badge !px-1.5 !py-0.5 text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-300" title="登记时单独填过实收，与入账金额的差额只在按实收统计时体现">抹零 {{ formatMoney(Number(p.amount) - Number(p.actual_amount)) }}</span>
+                    <span class="text-[11px] text-muted-foreground whitespace-nowrap">{{ p.pay_method_label || '未记录' }}</span>
+                    <button v-if="p.voucher_count" type="button" class="text-[11px] text-brand-600 hover:underline dark:text-brand-300 whitespace-nowrap" @click="openVouchers(p)">凭证 {{ p.voucher_count }}</button>
+                    <span v-else class="text-[11px] text-muted-foreground/70 whitespace-nowrap">无凭证</span>
+                  </div>
+                </td>
                 <td v-if="isVisible('note')" class="py-3 px-4 text-muted-foreground text-xs max-w-[160px] truncate" :title="p.note">{{ p.note || '—' }}</td>
               </tr>
             </tbody>
@@ -132,12 +153,38 @@
                 {{ it.name }} {{ formatMoney(it.amount) }} 元
               </span>
             </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span :class="p.actual_filled ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'">实收 {{ formatMoney(p.actual_amount) }}</span>
+              <span class="text-muted-foreground">{{ p.pay_method_label || '未记录' }}</span>
+              <button v-if="p.voucher_count" type="button" class="text-brand-600 hover:underline dark:text-brand-300" @click="openVouchers(p)">凭证 {{ p.voucher_count }}</button>
+            </div>
             <div v-if="p.note" class="text-[11px] text-muted-foreground truncate" :title="p.note">备注 {{ p.note }}</div>
           </div>
         </div>
       </template>
       <Pagination v-if="total > pageSize" :total="total" :page="page" :page-size="pageSize" @change="load" />
     </div>
+
+    <!-- 收款凭证：转账截图/回单照片，点开才取图（列表不预载，省流量） -->
+    <Modal v-model="showVouchers" :title="`收款凭证${voucherPayment ? ' · ' + (voucherPayment.room_no || '') + ' ' + (voucherPayment.period || '') : ''}`">
+      <div v-if="voucherLoading" class="py-8 text-center text-sm text-muted-foreground">加载中…</div>
+      <div v-else-if="voucherList.length === 0" class="py-8 text-center text-sm text-muted-foreground">这条收款没有留凭证</div>
+      <div v-else class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <a
+          v-for="v in voucherList"
+          :key="v.id"
+          :href="v.url"
+          target="_blank"
+          rel="noopener"
+          class="block rounded-xl border border-border overflow-hidden bg-muted/40 hover:ring-2 hover:ring-brand-500/40"
+          :title="v.file_name + '（点击查看大图）'"
+        >
+          <img v-if="v.url" :src="v.url" :alt="v.file_name" class="w-full aspect-square object-cover" loading="lazy" />
+          <div class="px-2 py-1 text-[10px] text-muted-foreground truncate">{{ v.file_name }}</div>
+        </a>
+      </div>
+      <p class="mt-2 text-[11px] leading-relaxed text-muted-foreground">凭证只在收款记录与账单详情里可见，不会打进收据，也不会出现在租户端。</p>
+    </Modal>
   </div>
 </template>
 
@@ -145,6 +192,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import DateField from '../components/DateField.vue'
+import Modal from '../components/Modal.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ListActionBar from '../components/ListActionBar.vue'
@@ -157,7 +205,17 @@ import TableScroll from '../components/TableScroll.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { exportPayments } from '../api/rentalP1'
-import { getAllRooms, getPayments, type PaymentRecord, type RoomView, type SortOrder } from '../api/rental'
+import {
+  fetchPaymentVoucherBlob,
+  getAllRooms,
+  getPaymentVouchers,
+  getPayments,
+  type PaymentRecord,
+  type PaymentStatBasis,
+  type PaymentVoucher,
+  type RoomView,
+  type SortOrder,
+} from '../api/rental'
 import { formatMoney } from '../utils/meterDisplay'
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
@@ -196,6 +254,7 @@ const paymentColumns = [
   { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
   { key: 'items', label: '缴费明细', defaultWidth: 280, minWidth: 180 },
   { key: 'amount', label: '金额（元）', defaultWidth: 130, minWidth: 110 },
+  { key: 'actual', label: '实收 / 方式 / 凭证', defaultWidth: 210, minWidth: 170 },
   { key: 'note', label: '备注', defaultWidth: 180, minWidth: 120 },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns } = useResizableColumns('payments', paymentColumns)
@@ -225,7 +284,53 @@ const paymentsFilterSummary = computed(() =>
 
 const paymentsFilterCount = computed(() => (periodFrom.value || periodTo.value ? 1 : 0) + (keyword.value ? 1 : 0) + roomCascadeFilterCount(cascade.value))
 
-const pageSum = computed(() => rows.value.reduce((sum, p) => sum + p.amount, 0))
+// 统计口径：入账金额是账单核销口径（默认，历史数字不变）；
+// 实收金额是房东实际到手的钱，抹零/少收只有在这个口径下才体现。
+const basis = ref<PaymentStatBasis>((localStorage.getItem('rental.payment_stat_basis') as PaymentStatBasis) || 'amount')
+const summaryPaid = ref(0)
+const summaryActual = ref(0)
+const basisLabel = computed(() => (basis.value === "actual" ? "按实收" : "按入账"))
+const summaryTotal = computed(() => (basis.value === "actual" ? summaryActual.value : summaryPaid.value))
+// 本页合计跟随口径：按实收时把未填实收的流水按入账计（与后端同一回落规则）。
+const pageSum = computed(() =>
+  rows.value.reduce((sum, p) => sum + (basis.value === "actual" ? Number(p.actual_amount) || Number(p.amount) : Number(p.amount)), 0),
+)
+
+const showVouchers = ref(false)
+const voucherLoading = ref(false)
+const voucherPayment = ref<PaymentRecord | null>(null)
+const voucherList = ref<(PaymentVoucher & { url: string })[]>([])
+
+async function openVouchers(p: PaymentRecord) {
+  voucherPayment.value = p
+  showVouchers.value = true
+  voucherLoading.value = true
+  for (const v of voucherList.value) if (v.url) URL.revokeObjectURL(v.url)
+  voucherList.value = []
+  try {
+    const res = await getPaymentVouchers({ payment_id: p.id })
+    const files = ((res.data?.data as unknown as PaymentVoucher[]) || [])
+    const withUrls = [] as (PaymentVoucher & { url: string })[]
+    for (const file of files) {
+      try {
+        withUrls.push({ ...file, url: await fetchPaymentVoucherBlob(file.id) })
+      } catch {
+        withUrls.push({ ...file, url: "" })
+      }
+    }
+    voucherList.value = withUrls
+  } finally {
+    voucherLoading.value = false
+  }
+}
+
+watch(showVouchers, (open) => {
+  if (open) return
+  for (const v of voucherList.value) if (v.url) URL.revokeObjectURL(v.url)
+  voucherList.value = []
+  voucherPayment.value = null
+})
+watch(basis, (v) => localStorage.setItem("rental.payment_stat_basis", v))
 
 function fmtTime(s: string): string {
   return (s || '').slice(0, 10)
@@ -273,11 +378,14 @@ async function load(p = page.value) {
       ...roomCascadeParams(cascade.value),
       sort: sortKey.value || undefined,
       order: sortKey.value ? sortOrder.value : undefined,
+      basis: basis.value,
     })
     if (res.data?.code === 0) {
       rows.value = res.data.data.items || []
       total.value = res.data.data.total || 0
       page.value = p
+      summaryPaid.value = Number(res.data.data.summary?.paid || 0)
+      summaryActual.value = Number(res.data.data.summary?.actual || 0)
     }
   } finally {
     loading.value = false

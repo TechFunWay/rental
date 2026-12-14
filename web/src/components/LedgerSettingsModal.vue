@@ -81,14 +81,46 @@
     </div>
   </Modal>
 
-  <ConfirmDialog
-    v-model="confirmOpen"
-    title="删除共同台账？"
-    message="删除后成员都会失去访问，且不可恢复；台账里还有房源、租户或账单时无法删除。"
-    confirm-text="删除"
-    confirm-type="danger"
-    @confirm="doDelete"
-  />
+  <!-- 删除共同台账（方案 A）：第一步展示将删数据统计 + 不可恢复警告，第二步勾选确认后才可删 -->
+  <Modal v-model="confirmOpen" :title="deleteStep === 1 ? '删除共同台账？' : '再次确认：删除后无法恢复'">
+    <div class="space-y-3">
+      <div v-if="previewLoading" class="py-6 text-center text-sm text-muted-foreground">正在统计台账数据…</div>
+      <template v-else-if="deleteStep === 1">
+        <p class="text-sm text-muted-foreground">
+          将删除「<strong class="text-foreground">{{ ledger?.name }}</strong>」及其中<strong class="text-foreground">全部数据</strong>，成员会立即失去访问权限。
+        </p>
+        <ul v-if="deleteStats.length" class="rounded-xl border border-border divide-y divide-border text-xs">
+          <li v-for="st in deleteStats" :key="st.key" class="flex items-center justify-between px-3 py-1.5">
+            <span class="text-muted-foreground">{{ st.label }}</span>
+            <span class="tabular-nums font-semibold text-foreground">{{ st.count }}</span>
+          </li>
+        </ul>
+        <p v-else class="text-xs text-muted-foreground">该台账里没有业务数据。</p>
+        <p class="text-xs text-destructive leading-relaxed">⚠️ 删除后无法恢复：房源、租户、合同、账单、收款流水与凭证会被一并清除。</p>
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="btn-ghost flex-1" @click="confirmOpen = false">取消</button>
+          <button type="button" class="flex-1 px-4 py-2.5 rounded-lg text-white text-sm font-medium bg-destructive hover:brightness-110" @click="deleteStep = 2; deleteAck = false">
+            继续删除
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        <p class="text-sm text-muted-foreground">
+          再次确认：将<strong class="text-destructive">永久删除</strong>「{{ ledger?.name }}」的全部数据，<strong class="text-destructive">删除后无法恢复</strong>。
+        </p>
+        <label class="flex items-start gap-2 text-sm text-foreground cursor-pointer select-none">
+          <input v-model="deleteAck" type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 accent-destructive" />
+          <span>我已知晓：该台账的全部数据会被删除，<strong>删除后无法恢复</strong></span>
+        </label>
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="btn-ghost flex-1" :disabled="deleting" @click="deleteStep = 1">上一步</button>
+          <button type="button" class="flex-1 px-4 py-2.5 rounded-lg text-white text-sm font-medium bg-destructive hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed" :disabled="!deleteAck || deleting" @click="doDelete">
+            {{ deleting ? '删除中…' : '永久删除' }}
+          </button>
+        </div>
+      </template>
+    </div>
+  </Modal>
 
   <ConfirmDialog
     v-model="confirmUnshareOpen"
@@ -106,7 +138,7 @@ import { computed, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import {
-  deleteLedger, getLedgerSettings, resetLedgerSettings, unshareLedger, updateLedger, updateLedgerSettings,
+  deleteLedger, getLedgerDeletePreview, getLedgerSettings, resetLedgerSettings, unshareLedger, updateLedger, updateLedgerSettings,
   type LedgerSettingsPayload, type LedgerView,
 } from '../api/ledger'
 import { toast } from '../utils/toast'
@@ -235,6 +267,11 @@ const loading = ref(false)
 const saving = ref(false)
 const savingName = ref(false)
 const confirmOpen = ref(false)
+const deleteStep = ref<1 | 2>(1)
+const deleteStats = ref<{ key: string; label: string; count: number }[]>([])
+const deleteAck = ref(false)
+const previewLoading = ref(false)
+const deleting = ref(false)
 const confirmUnshareOpen = ref(false)
 const unsharing = ref(false)
 
@@ -353,16 +390,37 @@ async function resetSettings() {
   }
 }
 
-function askDelete() {
+async function askDelete() {
+  if (!props.ledger) return
+  deleteStep.value = 1
+  deleteAck.value = false
+  deleteStats.value = []
+  previewLoading.value = true
   confirmOpen.value = true
+  try {
+    const res = await getLedgerDeletePreview(props.ledger.id)
+    if (res.data?.code === 0) {
+      deleteStats.value = res.data.data?.stats || []
+    } else {
+      toast(res.data?.message || '统计台账数据失败', 'error')
+      confirmOpen.value = false
+    }
+  } catch (err: any) {
+    toast(err?.response?.data?.message || '统计台账数据失败', 'error')
+    confirmOpen.value = false
+  } finally {
+    previewLoading.value = false
+  }
 }
 
 async function doDelete() {
-  if (!props.ledger) return
+  if (!props.ledger || deleting.value) return
+  deleting.value = true
   try {
-    const res = await deleteLedger(props.ledger.id)
+    const res = await deleteLedger(props.ledger.id, true)
     if (res.data?.code === 0) {
       toast('共同台账已删除')
+      confirmOpen.value = false
       visible.value = false
       emit('changed')
     } else {
@@ -370,6 +428,8 @@ async function doDelete() {
     }
   } catch (err: any) {
     toast(err?.response?.data?.message || '删除失败', 'error')
+  } finally {
+    deleting.value = false
   }
 }
 </script>

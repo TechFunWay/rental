@@ -54,6 +54,8 @@ func setupDataRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/tenants/template", requireModule(db, ModuleTenants, PermView), handleTenantTemplate(db))
 	api.GET("/rental/tenants/export", requireModule(db, ModuleTenants, PermView), handleTenantsExport(db))
 	api.POST("/rental/tenants/import", requireLedgerModule(db, ModuleTenants, PermFull), handleTenantsImport(db))
+	// 导入预览 + 逐条导入（2026-12-13 用户要求）：预览与逐行落库与整文件导入同档权限。
+	setupImportPreviewRoutes(api, db)
 }
 
 // handleTemplate 下载导入模板：表头 + 2 行示例。
@@ -484,69 +486,22 @@ func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defE
 		return ""
 	}
 
-	// 所有金额/读数先在任何写库前解析并校验。这样非法行不会留下自动新建的
-	// 房源，也不会让 NaN/Inf、负数或超大值进入 recalc/Save。
-	var values [16]float64
-	var provided [16]bool
-	for i := 3; i <= 15; i++ {
-		v, set, msg := parseBillImportNumber(billColumns[i], get(i))
-		if msg != "" {
-			return false, msg
-		}
-		values[i], provided[i] = v, set
+	// 金额/读数与月份先在任何写库前解析并校验（与「导入预览」共用 parseBillImportRow，
+	// 保证预览判定与真正落库是同一套规则）。非法行不会留下自动新建的房源，
+	// 也不会让 NaN/Inf、负数或超大值进入 recalc/Save。
+	parsed, errs := parseBillImportRow(rec, thisMonth)
+	if len(errs) > 0 {
+		return false, errs[0]
 	}
-	numberPtr := func(i int) *float64 {
-		if !provided[i] {
-			return nil
-		}
-		v := values[i]
-		return &v
-	}
-	if err := validateBillRequestAmounts(&billRequest{
-		Rent:          numberPtr(3),
-		WaterLast:     numberPtr(4),
-		WaterNow:      numberPtr(5),
-		ElecLast:      numberPtr(6),
-		ElecNow:       numberPtr(7),
-		GasLast:       numberPtr(8),
-		GasNow:        numberPtr(9),
-		WaterPrice:    numberPtr(10),
-		ElecPrice:     numberPtr(11),
-		GasPrice:      numberPtr(12),
-		SanitationFee: numberPtr(13),
-		ManagementFee: numberPtr(14),
-		PaidAmount:    numberPtr(15),
-	}); err != nil {
-		return false, err.Error()
-	}
-
-	roomNo := get(0)
-	if roomNo == "" {
-		return false, "房号不能为空"
-	}
-	rawPeriod := ""
-	if len(rec) > 2 {
-		rawPeriod = rec[2]
-	}
-	period, ok := normalizeImportPeriod(rawPeriod, thisMonth)
-	if !ok {
-		return false, fmt.Sprintf("月份格式错误：%q；请填 YYYY-MM、YYYY/MM、YYYY-M、YYYY-MM-DD、YYYY/M/D 或 Excel 日期序列号（如 2026-09、2026/09、2026/9、2026-09-01、2026/9/1、45292），留空默认当前月", rawPeriod)
-	}
+	values, provided := parsed.Values, parsed.Provided
+	roomNo, period, tenantName := parsed.RoomNo, parsed.Period, parsed.TenantName
+	csvWaterMode, csvPayCycle := parsed.WaterMode, parsed.PayCycle
 
 	// 写入目标台账：账单导入整体落在一个台账内（URL 上的 ?ledger_id）。
 	writeLedger, ok := writeLedgerID(c)
 	if !ok {
 		return false, "请指定要操作的台账（ledger_id）"
 	}
-
-	// 水费模式（第 18 列，可空）："包月"/"按吨" 与 monthly/meter 等价，
-	// 留空表示未指定：新账单跟房源/全局默认，老账单沿用原快照。
-	csvWaterMode := parseWaterMode(get(17))
-	// 缴费周期（第 19 列，可空）："月付"/"季付"/"半年付"/"年付" 与
-	// monthly/quarterly/semiannual/annual 等价，
-	// 留空表示未指定：新账单跟房源设置，老账单沿用原快照。
-	csvPayCycle := parsePayCycle(get(18))
-
 	created := false
 	err := withImmediateTx(db, func(tx *gorm.DB) error {
 		// 房间不存在则按行内数据建档。匹配按房号取本次导入台账内最早登记的一间。
@@ -577,7 +532,6 @@ func importRow(db *gorm.DB, c *gin.Context, rec []string, thisMonth string, defE
 			return err
 		}
 
-		tenantName := get(1)
 		cfg := effectiveRoomBilling(tx, &room)
 
 		var bill Bill
@@ -1456,31 +1410,30 @@ func errTenantHeaderHint(err error, header []string) error {
 // importTenantRow 处理单行；返回 (是否新建租户, 错误原因)。
 //
 // 去重与合并规则与房源导入一致：
-//   - 文件内「小区+房号+姓名」重复：第二次出现报错（避免同键两行互相覆盖）；
+//   - 文件内「小区+房号+姓名」重复：第二次出现按"非空覆盖"合并，不再报错；
 //   - 库内该房已有同名在租租户：按"非空覆盖、空值保留"合并更新（重复导入
 //     幂等），计"更新"；
 //   - 其余：新建在租租户，计"新建"。
 //
+// 校验与写入都走 parseTenantImportRow / applyTenantImportRow，与「导入预览 +
+// 逐条导入」共用同一套口径（import_preview.go），不会出现两套判定。
+//
 // 缴费日/提醒天数留空 = 跟随全局默认（-1）；更新时空单元格保留原值。
 // inactiveRow 表示这一行在导出表里是「已退租」：只更新同名已退租档案，不新建在租租户。
 func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]int, lineNo int, inactiveRow bool, seenKey string) (bool, string) {
-	get := func(i int) string {
-		if i < len(rec) {
-			return strings.TrimSpace(rec[i])
-		}
-		return ""
+	row, errs := parseTenantImportRow(rec)
+	if len(errs) > 0 {
+		return false, errs[0]
 	}
-
-	community, roomNo, name := get(0), get(1), get(2)
-	if name == "" {
+	if row.Name == "" {
 		return false, "姓名不能为空"
 	}
-	if roomNo == "" {
+	if row.RoomNo == "" {
 		return false, "房号不能为空（请先在房源管理建档）"
 	}
 
 	if seenKey == "" {
-		seenKey = community + "\x00" + roomNo + "\x00" + name
+		seenKey = row.Community + "\x00" + row.RoomNo + "\x00" + row.Name
 	}
 	if _, dup := seen[seenKey]; dup {
 		// 文件里同房同人重复：按「非空覆盖」合并，不再报错。
@@ -1496,47 +1449,106 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 		return false, "请指定要操作的台账（ledger_id）"
 	}
 	// 房源必须已存在；不自动建房，避免从租客表带出缺租金缺底数的脏房源。
-	room, found := resolveImportRoom(db, writeLedger, community, roomNo)
+	room, found := resolveImportRoom(db, writeLedger, row.Community, row.RoomNo)
 	if !found {
-		return false, "房源不存在：" + strings.TrimSpace(community+" "+roomNo) + "（请先用房源导入建档；导出的「房源」列也可直接导回）"
+		return false, "房源不存在：" + strings.TrimSpace(row.Community+" "+row.RoomNo) + "（请先用房源导入建档；导出的「房源」列也可直接导回）"
 	}
 
-	// 日期列：YYYY-MM-DD，留空合法。
+	var tenant Tenant
+	activeFilter := true
+	if inactiveRow {
+		activeFilter = false
+	}
+	tq := db.Where("room_id = ? AND active = ? AND name = ?", room.ID, activeFilter, row.Name)
+	if ledgerColumnReady(db, "tenants") {
+		tq = tq.Where("org_id = ?", room.LedgerID)
+	}
+	err := tq.Order("id ASC").First(&tenant).Error
+	isNew := err != nil
+	if isNew && inactiveRow {
+		// 已退租但库里没有这条档案：不新建（导出里本来就有历史租户，重复建会污染在租列表）。
+		return false, ""
+	}
+	if isNew {
+		tenant = newTenantFromImport(c, room, row.Name)
+	}
+	applyTenantImportRow(&tenant, row, isNew)
+
+	if isNew {
+		if err := db.Create(&tenant).Error; err != nil {
+			return false, "创建租户失败"
+		}
+	} else {
+		if err := db.Save(&tenant).Error; err != nil {
+			return false, "更新租户失败"
+		}
+	}
+	return isNew, ""
+}
+
+// parseTenantImportRow 把一行租客模板数据解析成可校验的结构，返回全部字段错误。
+//
+// 校验口径与登记租户表单一致：日期必须 YYYY-MM-DD；金额非负；水费模式/缴费周期
+// 留空跟随全局，填了就必须能识别；缴费日 0-28、提前提醒天数 0-30。
+// 预览、逐条导入与整批导入共用它，保证「预览看到什么就导入什么」。
+func parseTenantImportRow(rec []string) (tenantImportRow, []string) {
+	get := func(i int) string {
+		if i < len(rec) {
+			return strings.TrimSpace(rec[i])
+		}
+		return ""
+	}
+	row := tenantImportRow{
+		Community:    get(0),
+		RoomNo:       get(1),
+		Name:         get(2),
+		Phone:        get(3),
+		IDCard:       get(4),
+		MoveInDate:   get(5),
+		LeaseEndDate: get(6),
+		Notes:        get(14),
+	}
+	errs := make([]string, 0, 4)
 	for _, col := range []struct {
 		idx   int
 		label string
-	}{{5, "入住日期"}, {6, "租约到期日"}} {
-		if v := get(col.idx); v != "" {
+		dst   *string
+	}{{5, "入住日期", &row.MoveInDate}, {6, "租约到期日", &row.LeaseEndDate}} {
+		v := get(col.idx)
+		*col.dst = v
+		if v != "" {
 			if _, err := time.Parse("2006-01-02", v); err != nil {
-				return false, col.label + "格式应为 YYYY-MM-DD（如 2026-01-31）：" + v
+				errs = append(errs, col.label+"格式应为 YYYY-MM-DD（如 2026-01-31）："+v)
 			}
 		}
 	}
-
-	// 数字列：押金与水费两个金额，非负数字，空 = 未填。
 	deposit, depositSet, msg := parseRoomNumber("押金", get(7))
 	if msg != "" {
-		return false, msg
+		errs = append(errs, msg)
 	}
+	row.Deposit, row.DepositSet = deposit, depositSet
 	waterPrice, waterPriceSet, msg := parseRoomNumber("水费单价", get(9))
 	if msg != "" {
-		return false, msg
+		errs = append(errs, msg)
 	}
+	row.WaterPrice, row.WaterPriceSet = waterPrice, waterPriceSet
 	waterMonthlyFee, monthlyFeeSet, msg := parseRoomNumber("水费包月金额", get(10))
 	if msg != "" {
-		return false, msg
+		errs = append(errs, msg)
 	}
+	row.WaterMonthlyFee, row.WaterMonthlyFeeSet = waterMonthlyFee, monthlyFeeSet
 
-	// 计费方式与缴费周期：留空 = 跟随全局默认；填了就必须能识别。
 	if v := get(8); v != "" && parseWaterMode(v) == "" {
-		return false, "水费模式应为 按吨 或 包月：" + v
+		errs = append(errs, "水费模式应为 按吨 或 包月："+v)
+	} else {
+		row.WaterMode = parseWaterMode(get(8))
 	}
 	if v := get(11); v != "" && parsePayCycle(v) == "" {
-		return false, "缴费周期应为 月付 或 季付 或 半年付 或 年付：" + v
+		errs = append(errs, "缴费周期应为 月付 或 季付 或 半年付 或 年付："+v)
+	} else {
+		row.PayCycle = parsePayCycle(get(11))
 	}
 
-	// 缴费日 0-28（0=不提醒）、提前提醒天数 0-30；留空 = -1（跟随全局，
-	// CSV 里不需要也不能填 -1）。
 	parseBounded := func(label string, raw string, lo, hi int) (int, bool, string) {
 		if raw == "" {
 			return tenantFollowGlobal, false, ""
@@ -1549,78 +1561,61 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 	}
 	payDay, payDaySet, msg := parseBounded("缴费日", get(12), 0, payDayMax)
 	if msg != "" {
-		return false, msg
+		errs = append(errs, msg)
 	}
+	row.PayDay, row.PayDaySet = payDay, payDaySet
 	remindDays, remindSet, msg := parseBounded("提前提醒天数", get(13), 0, remindDaysMax)
 	if msg != "" {
-		return false, msg
+		errs = append(errs, msg)
 	}
+	row.RemindDays, row.RemindSet = remindDays, remindSet
+	return row, errs
+}
 
-	var tenant Tenant
-	activeFilter := true
-	if inactiveRow {
-		activeFilter = false
+// newTenantFromImport 新建一条在租租户档案（台账跟随房源，与手工登记同口径）。
+func newTenantFromImport(c *gin.Context, room Room, name string) Tenant {
+	return Tenant{
+		UserID: currentUserID(c), // 录入人戳，仅溯源
+		// 租户继承房源台账，与手工登记租户口径一致。
+		LedgerID: room.LedgerID, RoomID: room.ID, Name: name, Active: true,
+		PayDay: tenantFollowGlobal, RemindDays: tenantFollowGlobal,
 	}
-	tq := db.Where("room_id = ? AND active = ? AND name = ?", room.ID, activeFilter, name)
-	if ledgerColumnReady(db, "tenants") {
-		tq = tq.Where("org_id = ?", room.LedgerID)
-	}
-	err := tq.Order("id ASC").First(&tenant).Error
-	isNew := err != nil
-	if isNew && inactiveRow {
-		// 已退租但库里没有这条档案：不新建（导出里本来就有历史租户，重复建会污染在租列表）。
-		return false, ""
-	}
-	if isNew {
-		tenant = Tenant{
-			UserID: currentUserID(c), // 录入人戳，仅溯源
-			// 租户继承房源台账，与手工登记租户口径一致。
-			LedgerID: room.LedgerID, RoomID: room.ID, Name: name, Active: true,
-			PayDay: tenantFollowGlobal, RemindDays: tenantFollowGlobal,
-		}
-	}
+}
 
-	// 文本与数字按"非空覆盖"合并（新建时字段本就是零值，等价全量写入）。
-	if v := get(3); v != "" {
-		tenant.Phone = v
+// applyTenantImportRow 把解析好的行数据按"非空覆盖、空值保留"合并进档案。
+// 新建时字段本就是零值，等价于全量写入。
+func applyTenantImportRow(tenant *Tenant, row tenantImportRow, isNew bool) {
+	if row.Phone != "" {
+		tenant.Phone = row.Phone
 	}
-	if v := get(4); v != "" {
-		tenant.IDCard = v
+	if row.IDCard != "" {
+		tenant.IDCard = row.IDCard
 	}
-	if v := get(5); v != "" {
-		tenant.MoveInDate = v
+	if row.MoveInDate != "" {
+		tenant.MoveInDate = row.MoveInDate
 	}
-	if v := get(6); v != "" {
-		tenant.LeaseEndDate = v
+	if row.LeaseEndDate != "" {
+		tenant.LeaseEndDate = row.LeaseEndDate
 	}
-	tenant.Deposit = mergeRoomNumber(tenant.Deposit, deposit, depositSet, isNew)
-	if v := parseWaterMode(get(8)); v != "" {
-		tenant.WaterMode = v
+	tenant.Deposit = mergeRoomNumber(tenant.Deposit, row.Deposit, row.DepositSet, isNew)
+	if row.WaterMode != "" {
+		tenant.WaterMode = row.WaterMode
 	}
-	tenant.WaterPrice = mergeRoomNumber(tenant.WaterPrice, waterPrice, waterPriceSet, isNew)
-	tenant.WaterMonthlyFee = mergeRoomNumber(tenant.WaterMonthlyFee, waterMonthlyFee, monthlyFeeSet, isNew)
-	if v := parsePayCycle(get(11)); v != "" {
-		tenant.PayCycle = v
+	tenant.WaterPrice = mergeRoomNumber(tenant.WaterPrice, row.WaterPrice, row.WaterPriceSet, isNew)
+	tenant.WaterMonthlyFee = mergeRoomNumber(tenant.WaterMonthlyFee, row.WaterMonthlyFee, row.WaterMonthlyFeeSet, isNew)
+	if row.PayCycle != "" {
+		tenant.PayCycle = row.PayCycle
 	}
 	// 缴费日/提醒天数：填了值才写（0 也是合法显式值），留空更新时保留原值。
-	if isNew || payDaySet {
-		tenant.PayDay = payDay
+	if isNew || row.PayDaySet {
+		tenant.PayDay = row.PayDay
 	}
-	if isNew || remindSet {
-		tenant.RemindDays = remindDays
+	if isNew || row.RemindSet {
+		tenant.RemindDays = row.RemindDays
 	}
-	if v := get(14); v != "" {
-		tenant.Notes = v
+	if row.Notes != "" {
+		tenant.Notes = row.Notes
 	}
-
-	if isNew {
-		if err := db.Create(&tenant).Error; err != nil {
-			return false, "创建租户失败"
-		}
-	} else {
-		if err := db.Save(&tenant).Error; err != nil {
-			return false, "更新租户失败"
-		}
-	}
-	return isNew, ""
+	// 身份证变化即重算派生快照（生日/性别），与手工登记同一口径。
+	applyTenantDerived(tenant)
 }

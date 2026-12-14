@@ -68,6 +68,22 @@ func TestLedgerInviteLinkJoin(t *testing.T) {
 	if again.Code != http.StatusOK {
 		t.Fatalf("重复加入应幂等: %d %s", again.Code, again.Body.String())
 	}
+
+	// 管理者移除成员后，旧邀请链接必须立即失效：否则被移除的人靠手里的链接
+	// 重新走 FirstOrCreate 就能加回来，移除等于没做。
+	if w := env.do(http.MethodDelete, "/api/rental/ledgers/"+itoa(env.personalLedger)+"/members/"+itoa(member.ID), nil); w.Code != http.StatusOK {
+		t.Fatalf("移除成员: %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(env.r, http.MethodGet, "/api/rental/ledger-invite/"+token, "", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("移除后旧链接应 404，实得 %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(env.r, http.MethodPost, "/api/rental/ledger-invite/"+token+"/accept", tok, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("移除后不得用旧链接重新加入，实得 %d %s", w.Code, w.Body.String())
+	}
+	var afterRemove LedgerMember
+	if err := env.db.Where("org_id = ? AND user_id = ?", env.personalLedger, member.ID).First(&afterRemove).Error; err == nil {
+		t.Fatalf("被移除的成员行不应存在: %+v", afterRemove)
+	}
 }
 
 // TestLedgerInviteLinkInvalidToken 失效 token 返回 404。

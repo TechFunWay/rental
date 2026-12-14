@@ -484,6 +484,12 @@ export interface Bill {
   /** 本期应缴 = total_amount + carry_in；界面展示与欠缴计算都应以它为准 */
   payable: number
   paid_amount: number
+  /**
+   * 实收合计（2026-12-14 用户要求：收款单据也显示实收金额）。
+   * 由单据相关接口现算返回：填了实收的流水按实收、未填按入账求和；
+   * 等于 paid_amount 表示没有差额，界面不加「实收」行（老单据外观不变）。
+   */
+  actual_received?: number
   status: 'paid' | 'partial' | 'unpaid'
   receipt_no: string
   remark: string
@@ -608,6 +614,117 @@ export interface ImportResult {
   errors: { line: number; reason: string }[]
 }
 
+// ---------- 导入预览与逐条导入（2026-12-13 用户要求） ----------
+//
+// 三类模板导入共用一套结构：后端 preview 只读解析文件并给出每行的
+// 「建议动作（新增/更新/跳过）+ 判定依据 + 冲突 + 错误」，前端在弹窗表格里
+// 直接编辑数据，再逐行调用 importPreviewRow 落库，实现「预览不关 + 一条一条推进」。
+
+export type ImportKind = 'bills' | 'rooms' | 'tenants'
+
+export interface ImportPreviewColumn {
+  key: string
+  label: string
+  type: 'text' | 'number' | 'date' | 'month' | 'select'
+  required?: boolean
+  options?: string[]
+  hint?: string
+}
+
+/** 一行可能对应到的系统内既有实体（房源 / 账单 / 租户）。 */
+export interface ImportPreviewTarget {
+  id: number
+  kind: 'room' | 'bill' | 'tenant'
+  label: string
+  sub?: string
+  match_by?: string
+  active: boolean
+  conflicts?: string[]
+}
+
+export type ImportRowSuggestion = 'create' | 'update' | 'skip' | 'error'
+
+export interface ImportPreviewRow {
+  index: number
+  line: number
+  values: Record<string, string>
+  suggested: ImportRowSuggestion
+  reason?: string
+  target?: ImportPreviewTarget
+  candidates?: ImportPreviewTarget[]
+  conflicts?: string[]
+  errors?: string[]
+  warnings?: string[]
+  /** 房源与账单的新增/更新由主键判定，前端不允许手动切换。 */
+  locked?: boolean
+  inactive?: boolean
+  dup_of?: number
+}
+
+export interface ImportPreviewSummary {
+  total: number
+  create: number
+  update: number
+  skip: number
+  error: number
+}
+
+export interface ImportPreviewResult {
+  kind: ImportKind
+  ledger_id: number
+  batch: string
+  columns: ImportPreviewColumn[]
+  rows: ImportPreviewRow[]
+  summary: ImportPreviewSummary
+  max_rows: number
+  truncated?: boolean
+  match_rule?: string
+  auto_create_room?: boolean
+}
+
+export interface ImportRowCommitResult {
+  index: number
+  line: number
+  status: 'created' | 'updated' | 'skipped'
+  id?: number
+  label?: string
+  reason?: string
+}
+
+const importKindPaths: Record<ImportKind, string> = {
+  bills: '/api/rental/import',
+  rooms: '/api/rental/rooms/import',
+  tenants: '/api/rental/tenants/import',
+}
+
+/** 上传文件做导入预览（只读，不写库）。 */
+export function previewImport(kind: ImportKind, file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request.post<{ code: number; message: string; data: ImportPreviewResult }>(
+    withLedgerUrl(`${importKindPaths[kind]}/preview`), form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+}
+
+/** 预览里改过某一行后重新判定（只读）。 */
+export function checkImportRow(kind: ImportKind, batch: string, index: number, values: Record<string, string>) {
+  return request.post<{ code: number; message: string; data: ImportPreviewRow }>(
+    withLedgerUrl(`${importKindPaths[kind]}/check`),
+    { batch, index, values },
+  )
+}
+
+/** 逐条导入一行；action 为 create / update / skip / auto。 */
+export function commitImportRow(
+  kind: ImportKind,
+  payload: { batch: string; index: number; values: Record<string, string>; action: string; tenant_id?: number },
+) {
+  return request.post<{ code: number; message: string; data: ImportRowCommitResult }>(
+    withLedgerUrl(`${importKindPaths[kind]}/row`), payload,
+  )
+}
+
 // ---------- 工具 ----------
 
 const moneyDecimals = ref(2)
@@ -653,6 +770,26 @@ export function carryInOf(b: Bill): number {
 
 export function isArrears(b: Bill): boolean {
   return arrearsOf(b) > 0
+}
+
+/**
+ * 单据上的实收差额（2026-12-14 用户要求：收款单据也要显示实收金额）。
+ *
+ * 返回「入账 − 实收」的正数差额（抹零/少收）；没填过实收、接口未返回
+ * actual_received（老响应）或实收不低于入账时返回 0 —— 调用方据此决定
+ * 要不要加「实收」行，保证老单据与历史数据外观一字不变。
+ */
+export function actualGapOf(b: Bill): number {
+  const paid = Number(b.paid_amount || 0)
+  if (paid <= 0) return 0
+  if (typeof b.actual_received !== 'number') return 0
+  const gap = Math.round((paid - Number(b.actual_received)) * 100) / 100
+  return gap > 0.005 ? gap : 0
+}
+
+/** 单据上展示的实收金额（入账 − 差额）；无差额时等于已收。 */
+export function actualReceivedOf(b: Bill): number {
+  return Math.round((Number(b.paid_amount || 0) - actualGapOf(b)) * 100) / 100
 }
 
 export function currentPeriod(): string {
@@ -1243,6 +1380,10 @@ export function generateBills(period: string) {
 export interface MeterPendingRoom {
   room_id: number
   room_no: string
+  /** 位置标识（issue #18）：多小区同房号时区分是哪一间 */
+  community?: string
+  building?: string
+  unit?: string
   lease_end_date: string
   tenant_name: string
 }
@@ -1260,13 +1401,53 @@ export function updateBill(id: number, data: Partial<Bill>) {
   return request.put(withLedgerUrl(`/api/rental/bills/${id}`), data)
 }
 
+function buildPayExtrasPayload(extras?: PayExtras) {
+  const payload: Record<string, unknown> = {}
+  if (!extras) return payload
+  if (typeof extras.actual_amount === 'number' && extras.actual_amount > 0) payload.actual_amount = extras.actual_amount
+  if (extras.pay_method) payload.pay_method = extras.pay_method
+  if (extras.voucher_ids && extras.voucher_ids.length) payload.voucher_ids = extras.voucher_ids
+  // 少了这行 return，收款会把三个新字段全部丢掉（构建与类型检查都发现不了）。
+  return payload
+}
+
+/** 收款方式（与后端 paymentMethods 白名单一致）；空串 = 未记录 */
+export type PayMethod = '' | 'wechat' | 'alipay' | 'bank' | 'cash' | 'transfer'
+
+export const PAY_METHOD_OPTIONS: { value: PayMethod; label: string }[] = [
+  { value: '', label: '未记录' },
+  { value: 'wechat', label: '微信转账' },
+  { value: 'alipay', label: '支付宝' },
+  { value: 'bank', label: '银行转账' },
+  { value: 'cash', label: '现金' },
+  { value: 'transfer', label: '其他转账' },
+]
+
+export function payMethodLabel(method?: string) {
+  return PAY_METHOD_OPTIONS.find((o) => o.value === (method || ''))?.label || method || '未记录'
+}
+
+/**
+ * 收款附加口径（2026-12-13 粉丝需求）：租客微信转账常抹掉小数点（应收 508.34 只转 508）。
+ * 入账金额仍决定账单核销，实收金额只是「实际到手」的统计口径。
+ */
+export interface PayExtras {
+  /** 实际到手金额；不填或等于入账金额表示无差额 */
+  actual_amount?: number
+  /** 收款方式 */
+  pay_method?: PayMethod
+  /** 已用 uploadPaymentVouchers 上传、等待绑定的凭证 id */
+  voucher_ids?: number[]
+}
+
 export function payBill(
   id: number,
   amount: number,
   note = '',
   items?: { key: string; name: string; amount: number }[],
+  extras?: PayExtras,
 ) {
-  return request.post(withLedgerUrl(`/api/rental/bills/${id}/pay`), { amount, note, items })
+  return request.post(withLedgerUrl(`/api/rental/bills/${id}/pay`), { amount, note, items, ...buildPayExtrasPayload(extras) })
 }
 
 export function deleteBill(id: number) {
@@ -1302,8 +1483,9 @@ export function payCustomOrder(
   amount: number,
   note = '',
   items?: { key: string; name: string; amount: number }[],
+  extras?: PayExtras,
 ) {
-  return request.post(withLedgerUrl(`/api/rental/custom-orders/${id}/pay`), { amount, note, items })
+  return request.post(withLedgerUrl(`/api/rental/custom-orders/${id}/pay`), { amount, note, items, ...buildPayExtrasPayload(extras) })
 }
 
 // ---------- 下月抄表 CSV 导入 ----------
@@ -1743,7 +1925,15 @@ export interface PaymentRecord {
   id: number
   bill_id: number
   paid_at: string
+  /** 入账金额：决定账单已收/欠缴，与历史口径一致 */
   amount: number
+  /** 实际到手金额（未填时后端回落到 amount） */
+  actual_amount: number
+  /** 登记时是否单独填过实收（false = 与入账一致，展示不必再标差额） */
+  actual_filled: boolean
+  pay_method: PayMethod
+  pay_method_label: string
+  voucher_count: number
   note: string
   items: { key: string; name: string; amount: number }[]
   room_no: string
@@ -1751,8 +1941,58 @@ export interface PaymentRecord {
   period: string
 }
 
-export function getPayments(params: { page?: number; pageSize?: number; period_from?: string; period_to?: string; keyword?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
+/** 收款统计口径：按入账（默认，与历史报表一致）或按实收。 */
+export type PaymentStatBasis = 'amount' | 'actual'
+
+export interface PaymentListSummary {
+  basis: PaymentStatBasis
+  /** 筛选范围内的入账合计（不是本页） */
+  paid: number
+  /** 筛选范围内的实收合计（未填实收的按入账计） */
+  actual: number
+  /** 按当前 basis 该展示的那个合计 */
+  basis_amount: number
+}
+
+export function getPayments(params: { page?: number; pageSize?: number; period_from?: string; period_to?: string; keyword?: string; sort?: string; order?: SortOrder; basis?: PaymentStatBasis; pay_method?: PayMethod } & RoomLocationFilters) {
   return request.get('/api/rental/payments', { params: withLedger(params) })
+}
+
+/** 收款凭证：转账截图/回单照片，挂在某一条收款流水上。 */
+export interface PaymentVoucher {
+  id: number
+  bill_id: number
+  /** 0 = 已上传但还没绑定收款流水（弹窗里刚选完图的状态） */
+  payment_id: number
+  file_name: string
+  file_size: number
+  mime_type: string
+  created_at: string
+}
+
+/** 上传收款凭证（登记收款前先传，返回的 id 随 pay 请求绑定） */
+export function uploadPaymentVouchers(billId: number, files: File[]) {
+  const form = new FormData()
+  files.forEach((f) => form.append('files', f))
+  return request.post<{ code: number; message: string; data?: { uploaded: number; items: PaymentVoucher[] } }>(
+    withLedgerUrl(`/api/rental/bills/${billId}/payment-vouchers`),
+    form,
+  )
+}
+
+export function getPaymentVouchers(params: { bill_id?: number; payment_id?: number }) {
+  return request.get('/api/rental/payment-vouchers', { params: withLedger(params) })
+}
+
+/** 取凭证图片（登录态鉴权流，返回 objectURL 给 <img>；调用方负责 revoke） */
+export async function fetchPaymentVoucherBlob(id: number): Promise<string> {
+  // 必须带 ledger_id：凭证文件接口与列表同档走台账鉴权，漏了会被挡成「请指定要操作的台账」。
+  const res = await request.get(withLedgerUrl(`/api/rental/payment-vouchers/${id}/file`), { responseType: 'blob' })
+  return URL.createObjectURL(res.data as Blob)
+}
+
+export function deletePaymentVoucher(id: number) {
+  return request.delete(withLedgerUrl(`/api/rental/payment-vouchers/${id}`))
 }
 
 // ---------- 租客自助登记（链接收集 → 房东审核入库） ----------
@@ -1863,11 +2103,11 @@ export async function fetchApplicationPhoto(id: number): Promise<string> {
 export interface Analytics {
   series: { period: string; billed: number; received: number }[]
   items: { name: string; amount: number }[]
-  summary: { billed: number; received: number; arrears: number; rate: number }
+  summary: { billed: number; received: number; arrears: number; rate: number; basis?: PaymentStatBasis }
 }
 
-export function getAnalytics(months = 12) {
-  return request.get('/api/rental/analytics', { params: withLedger({ months }) })
+export function getAnalytics(months = 12, basis?: PaymentStatBasis) {
+  return request.get('/api/rental/analytics', { params: withLedger({ months, basis: basis || undefined }) })
 }
 
 // ---------- 空置分析（GitHub issue #2：房屋空置对收益的影响） ----------

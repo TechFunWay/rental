@@ -89,6 +89,10 @@ const (
 	fileCleanupAttachment = "attachment"
 	fileCleanupContract   = "contract"
 	fileCleanupBatchSize  = 100
+	// 台账整体删除（方案 A）用的目录树清理：RelativePath 必须正好是 ledger-<id>，
+	// 消费时整目录递归删除。逐文件清理无法覆盖历史遗留的散落文件，目录级更稳。
+	fileCleanupAttachmentTree = "attachment-tree"
+	fileCleanupContractTree   = "contract-tree"
 )
 
 // FileCleanupOutbox 是文件删除的持久化待办。业务行与待办必须在同一个立即事务里
@@ -263,7 +267,7 @@ func enqueueFileCleanups(tx *gorm.DB, jobs []FileCleanupOutbox) error {
 			continue
 		}
 		switch job.Kind {
-		case fileCleanupAttachment, fileCleanupContract:
+		case fileCleanupAttachment, fileCleanupContract, fileCleanupAttachmentTree, fileCleanupContractTree:
 		default:
 			return fmt.Errorf("不支持的文件清理类型 %q", job.Kind)
 		}
@@ -357,10 +361,22 @@ func removeCleanupFile(job FileCleanupOutbox) error {
 	if abs == "" {
 		return nil
 	}
+	if isLedgerTreeKind(job.Kind) {
+		// 目录级：RemoveAll 幂等，目录不存在视为成功。
+		if err := os.RemoveAll(abs); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
 	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+// isLedgerTreeKind 判断是否为「整台账目录」清理种类。
+func isLedgerTreeKind(kind string) bool {
+	return kind == fileCleanupAttachmentTree || kind == fileCleanupContractTree
 }
 
 // cleanupFilePath 在删盘前重新校验台账前缀、目录穿越与符号链接。待办可能来自旧库
@@ -372,8 +388,19 @@ func cleanupFilePath(kind string, ledgerID uint, rel string) (string, error) {
 		root = attachmentsDir()
 	case fileCleanupContract:
 		root = contractsDir()
+	case fileCleanupAttachmentTree:
+		root = attachmentsDir()
+	case fileCleanupContractTree:
+		root = contractsDir()
 	default:
 		return "", fmt.Errorf("不支持的文件清理类型 %q", kind)
+	}
+	// 目录树种类：路径必须恰好是本台账目录，公共台账（0 号，文件平铺在根）不允许整目录删。
+	if isLedgerTreeKind(kind) {
+		want := fmt.Sprintf("ledger-%d", ledgerID)
+		if ledgerID == LegacySharedLedgerID || strings.TrimSpace(rel) != want {
+			return "", fmt.Errorf("台账目录清理路径非法：%q", rel)
+		}
 	}
 	rel = strings.TrimSpace(rel)
 	if rel == "" {
@@ -391,6 +418,8 @@ func cleanupFilePath(kind string, ledgerID uint, rel string) (string, error) {
 	}
 	prefix := fmt.Sprintf("ledger-%d", ledgerID)
 	switch {
+	case isLedgerTreeKind(kind) && rel == prefix:
+		// 目录树：路径就是台账目录本身（无尾斜杠）。
 	case strings.HasPrefix(rel, prefix+"/"):
 		// 本台账的新布局。
 	case otherLedgerPrefix(rel):
@@ -422,7 +451,7 @@ func cleanupFilePath(kind string, ledgerID uint, rel string) (string, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("文件清理路径包含符号链接")
 		}
-		if i == len(parts)-1 && !info.Mode().IsRegular() {
+		if i == len(parts)-1 && !isLedgerTreeKind(kind) && !info.Mode().IsRegular() {
 			return "", fmt.Errorf("文件清理目标不是普通文件")
 		}
 	}

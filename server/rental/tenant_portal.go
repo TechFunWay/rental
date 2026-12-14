@@ -679,13 +679,26 @@ func portalBillDetailPayload(db *gorm.DB, t *Tenant, bill *Bill) gin.H {
 	// 单据「不单列」的项目：与房东侧同一口径（按账单所属台账读收费项目设置），
 	// 否则租户在门户里打印出来的单据会与房东打印的不一致。
 	itemRows := billItemRowsFrom(items, paids, hiddenReceiptFeeKeys(db, t.LedgerID))
+	// 单据与流水都要能对上实收（2026-12-14）：口径与房东侧一致；
+	// 凭证截图属于房东留档，继续不对租户暴露。
+	actualSum := 0.0
 	payRows := make([]gin.H, 0, len(payments))
 	for _, p := range payments {
+		actualSum = round2(actualSum + paymentActualOf(p.Amount, p.ActualAmount))
 		payRows = append(payRows, gin.H{
 			"id": p.ID, "paid_at": p.PaidAt, "amount": p.Amount,
 			"note": p.Note, "items": paymentItems(p.Items),
+			"actual_amount":    paymentActualOf(p.Amount, p.ActualAmount),
+			"actual_filled":    p.ActualAmount > 0,
+			"pay_method":       p.PayMethod,
+			"pay_method_label": paymentMethodLabel(p.PayMethod),
 		})
 	}
+	if len(payments) == 0 {
+		actualSum = round2(bill.PaidAmount)
+	}
+	// 门户的 bill 是指针，直接带上实收合计。
+	bill.ActualReceived = actualSum
 	name, contact, note := receiptHeaderFor(db, t.LedgerID)
 	return gin.H{
 		"bill":     bill,

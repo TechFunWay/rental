@@ -43,7 +43,7 @@
       <ListActionBar>
         <button v-if="ledgerStore.canEdit('rooms')" class="btn-brand" @click="openCreate">＋ 新增房源</button>
         <button class="btn-ghost" @click="exportRooms">导出房源{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
-        <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="showImport = true">导入</button>
+        <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="router.push({ name: 'ImportRooms' })">导入</button>
         <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedCount }} 套
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
@@ -565,37 +565,7 @@
     </Modal>
 
     <!-- 批量导入弹窗 -->
-    <Modal v-model="showImport" title="导入房源（CSV 模板）">
-      <div class="space-y-4">
-        <p class="text-sm text-muted-foreground leading-relaxed">
-          下载模板填写后上传（.csv，≤2MB）。同区域同房号已存在时更新（只覆盖填了值的列，不会清空旧数据），不会重复建档。
-        </p>
-        <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="downloadRoomTemplate">⬇ 下载导入模板</button>
-        <FilePick
-          accept=".csv"
-          :disabled="importing"
-          :label="importFileName || '点击选择 CSV 文件'"
-          hint="仅支持 .csv（Excel/WPS 编辑后另存为 CSV），≤2MB"
-          @change="onPickImportFile"
-        />
-        <div v-if="importResult" class="rounded-xl border border-border p-4 text-sm space-y-2">
-          <div class="flex gap-4">
-            <span class="text-emerald-600 dark:text-emerald-400">新建 {{ importResult.created }}</span>
-            <span class="text-brand-600 dark:text-brand-300">更新 {{ importResult.updated }}</span>
-            <span class="text-destructive">失败 {{ importResult.failed }}</span>
-          </div>
-          <ul v-if="importResult.errors.length" class="text-xs text-destructive space-y-1 max-h-32 overflow-auto">
-            <li v-for="(e, i) in importResult.errors" :key="i">第 {{ e.line }} 行：{{ e.reason }}</li>
-          </ul>
-        </div>
-        <p v-if="importError" class="text-sm text-destructive">{{ importError }}</p>
-        <div class="flex gap-3">
-          <button class="btn-ghost flex-1" @click="showImport = false">关闭</button>
-          <button class="btn-brand flex-1" :disabled="importing" @click="doImport">{{ importing ? '导入中…' : '开始导入' }}</button>
-        </div>
-      </div>
-    </Modal>
-
+    <!-- 批量导入：上传 → 预览核对（可改数据、逐行选新增/更新）→ 确定后逐条导入，弹窗不关 -->
     <!-- 房源详情：房间信息 + 房间照片 + 入住人身份资料（2026-10-13 粉丝反馈） -->
     <RoomDetailModal v-model="showDetail" :room="detailRoom" @photos-changed="load(page)" />
 
@@ -618,8 +588,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
-import FilePick from '../components/FilePick.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import TagInput from '../components/TagInput.vue'
 import Modal from '../components/Modal.vue'
@@ -649,12 +619,13 @@ import {
   type BillingDefaults,
 } from '../utils/billing'
 import {
-  createRoom, deleteRoom, downloadRoomTemplate, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney,
+  createRoom, deleteRoom, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney,
   getAllRooms, getRoomApplyLink, roomApplyQRCodeDownloadUrl,
-  getRoomApplications, getRooms, importRooms, updateRoom,
-  type HouseType, type ImportResult, type Room, type RoomApplyLink, type RoomView, type SortOrder,
+  getRoomApplications, getRooms, updateRoom,
+  type HouseType, type Room, type RoomApplyLink, type RoomView, type SortOrder,
 } from '../api/rental'
 
+const router = useRouter()
 const ledgerStore = useLedgerStore()
 const rooms = ref<RoomView[]>([])
 // 列表勾选（2026-12-10 用户要求所有数据列表都支持勾选）：跨页保留，导出/批量操作按勾选取。
@@ -1174,44 +1145,9 @@ async function save() {
 const confirmState = ref({ show: false, message: '', action: null as null | (() => Promise<void>) })
 
 // 批量导入：选文件 → 上传 → 展示新建/更新/失败与错误行明细
-const showImport = ref(false)
-const importing = ref(false)
-const importError = ref('')
-const importResult = ref<ImportResult | null>(null)
-const importFile = ref<File | null>(null)
-const importFileName = computed(() => importFile.value?.name || '')
+// 批量导入改由 /admin/import/* 独立页面承载（2026-12-14 用户反馈弹窗显示不全），
+// 返回列表时页面重挂载、自动刷新。
 
-function onPickImportFile(files: File[]) {
-  importFile.value = files[0] ?? null
-  importResult.value = null
-  importError.value = ''
-}
-
-async function doImport() {
-  const file = importFile.value
-  if (!file) {
-    importError.value = '请先选择 CSV 文件'
-    return
-  }
-  importing.value = true
-  importError.value = ''
-  importResult.value = null
-  try {
-    const res = await importRooms(file)
-    const env = res.data as unknown as { code: number; message: string; data?: ImportResult }
-    if (env?.code === 0) {
-      importResult.value = env.data ?? { created: 0, updated: 0, failed: 0, errors: [] }
-      await loadAllRooms()
-      await load(1)
-    } else {
-      importError.value = env?.message || '导入失败'
-    }
-  } catch {
-    importError.value = '导入失败，请检查文件格式'
-  } finally {
-    importing.value = false
-  }
-}
 
 function remove(r: RoomView) {
   confirmState.value = {

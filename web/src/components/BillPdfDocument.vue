@@ -38,6 +38,8 @@
         <tr v-if="bill.carry_in"><td colspan="2">{{ bill.carry_in > 0 ? '加：上期少交结转' : '减：上期多交结转' }}</td><td class="num">{{ bill.carry_in > 0 ? '+' : '-' }}{{ formatMoney(Math.abs(bill.carry_in)) }}</td></tr>
         <tr><td colspan="2">本期应缴</td><td class="num">{{ formatMoney(payable) }}</td></tr>
         <tr><td colspan="2">已收金额</td><td class="num">{{ formatMoney(bill.paid_amount) }}</td></tr>
+        <!-- 实收与差额（2026-12-14）：与 RentalReceipt 同规则，无差额不加行 -->
+        <tr v-if="actualGap > 0"><td colspan="2">实收金额（较已收少 {{ formatMoney(actualGap) }}）</td><td class="num">{{ formatMoney(actualReceived) }}</td></tr>
         <tr><td colspan="2">欠缴金额</td><td class="num">{{ formatMoney(arrears) }}</td></tr>
       </tfoot>
     </table>
@@ -54,7 +56,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { payableOf, arrearsOf, type Bill, type PropertyMeta } from '../api/rental'
+import { actualGapOf, actualReceivedOf, payableOf, arrearsOf, type Bill, type PropertyMeta } from '../api/rental'
 import { coveredMonths, cycleLabel } from '../utils/cycle'
 import { formatMoney } from '../utils/meterDisplay'
 
@@ -66,6 +68,8 @@ const props = defineProps<{
 
 const payable = computed(() => payableOf(props.bill))
 const arrears = computed(() => arrearsOf(props.bill))
+const actualGap = computed(() => actualGapOf(props.bill))
+const actualReceived = computed(() => actualReceivedOf(props.bill))
 const today = computed(() => new Date().toLocaleDateString('zh-CN'))
 const cycleText = computed(() => {
   const months = coveredMonths(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end, props.bill.coverage_start)

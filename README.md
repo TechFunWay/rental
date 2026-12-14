@@ -14,6 +14,60 @@
 
 如果这个项目对你有帮助，欢迎[支持作者](#支持作者)。
 
+## 界面预览
+
+> 以下截图为 v0.11.0 实拍，数据为演示用示例数据（假姓名、假号码）。
+
+**总览**：房源总数、在住人数、本月实收与欠缴，以及当月收缴情况一屏看全。
+
+![总览](docs/screenshots/dashboard.png)
+
+**抄表账单**：月度账单列出抄表读数（上月 → 本月）、各项费用与欠缴状态；顶部可按账期、类型、状态、区域等筛选。
+
+![抄表账单](docs/screenshots/bills.png)
+
+**账单详情**：点开一张账单看费用明细、已收与欠缴，以及每笔收款流水（含实收、收款方式与凭证）。
+
+![账单详情](docs/screenshots/bill-detail.png)
+
+**收费单据**：可打印或另存 PDF 的收费单据，含计租区间、已收与实收金额。
+
+![收费单据](docs/screenshots/receipt.png)
+
+**登记收款**：填本次收款合计、实际收款（可抹零）与收款方式，并上传转账截图凭证。
+
+![登记收款](docs/screenshots/pay-dialog.png)
+
+**收款记录**：每笔收款的时间、房号、租户、账期、项目明细，以及实收 / 收款方式 / 凭证；顶部可切换统计口径（按入账 / 按实收）。
+
+![收款记录](docs/screenshots/payments.png)
+
+**统计分析**：按月查看应收、已收与收缴率，支持按入账 / 按实收两种口径。
+
+![统计分析](docs/screenshots/analytics.png)
+
+**抄表记录**：每房每月的水电气读数、用量与抄表时间，支持录入读数与抄表开票。
+
+![抄表记录](docs/screenshots/meters.png)
+
+**房源管理**：小区 / 楼栋 / 单元 / 楼层 / 房号，默认租金、水电单价、卫生费、管理费与抄表底数。
+
+![房源管理](docs/screenshots/rooms.png)
+
+**租户管理**：入住 / 退租、租约到期提醒、押金与缴费周期。
+
+![租户管理](docs/screenshots/tenants.png)
+
+**手机端**（390 × 844）：底部导航 + 卡片式列表。
+
+<p>
+  <img src="docs/screenshots/mobile-dashboard.png" width="300" alt="手机端总览" />
+  <img src="docs/screenshots/mobile-bills.png" width="300" alt="手机端账单" />
+  <img src="docs/screenshots/mobile-tenants.png" width="300" alt="手机端租户" />
+</p>
+
+> 移动端专属布局：底部导航栏、账单/房源/租户卡片式列表、弹窗自适应窄屏；桌面端保持全字段表格。明暗双主题自适应。更多界面截图见 [docs/screenshots/](docs/screenshots/)。
+
 ## 安装与使用（零基础照着做）
 
 ### 0. 先搞懂一件事：它是网页服务
@@ -346,26 +400,6 @@ macOS / Linux 用 `ifconfig` 或 `ip addr`。
 **⑨ 飞牛应用中心导入提示「格式错误」**
 → 你选的文件不是飞牛安装包。飞牛**只接受 `.fpk`**，其它（`.tar.gz`、`.zip`、`.oci.tar`）一律报这个错。
 装飞牛请下 `techfunway-rental_v<版本>_x86.fpk`（Intel/AMD 的 NAS）或 `_arm64.fpk`（ARM 的 NAS）。
-
-## 应用界面
-
-| 总览 | 抄表账单 |
-|---|---|
-| ![总览](docs/screenshots/dashboard.png) | ![抄表账单](docs/screenshots/bills.png) |
-
-| 收费单据 | 房源管理 |
-|---|---|
-| ![收费单据](docs/screenshots/receipt.png) | ![房源管理](docs/screenshots/rooms.png) |
-
-| 租户管理 | 手机端（总览 / 账单卡片） |
-|---|---|
-| ![租户管理](docs/screenshots/tenants.png) | ![手机端总览](docs/screenshots/mobile-dashboard.png) ![手机端账单](docs/screenshots/mobile-bills.png) |
-
-| 账单详情 | 统计分析 |
-|---|---|
-| ![账单详情](docs/screenshots/bill-detail.png) | ![统计分析](docs/screenshots/analytics.png) |
-
-> 移动端专属布局：底部导航栏、账单/房源/租户卡片式列表、弹窗自适应窄屏；桌面端保持全字段表格。明暗双主题自适应。
 
 ## 功能一览
 

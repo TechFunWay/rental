@@ -107,6 +107,11 @@ type MeterRecord struct {
 	Elec   float64 `gorm:"default:0" json:"elec"`
 	Gas    float64 `gorm:"default:0" json:"gas"`
 	Note   string  `json:"note"`
+	// AutoSettled 标记「随账单生成」的占位台账行（GitHub issue #18）。
+	// 开票时 settleMeterRecord 顺手沉淀一条读数全 0 的记录，房东其实还没上门抄表；
+	// 「待抄房间」若把它算作已录，真正待抄的房就永远不出现在催抄列表里。
+	// 手工录入/集中抄表保存时清掉该标记；老数据默认 false，行为与现状逐字一致。
+	AutoSettled bool `gorm:"column:auto_settled;default:false" json:"-"`
 
 	// 按账单金额计费（GitHub issue #8，2026-12-03 粉丝需求）。
 	//
@@ -638,6 +643,8 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 			if req.ReadAt != nil {
 				rec.ReadAt = readAt
 			}
+			// 房东亲手录入即视为已抄（issue #18）：清占位标记，待抄列表不再催这间房。
+			rec.AutoSettled = false
 			if err := db.Save(&rec).Error; err != nil {
 				response.ErrorInternal(c, "保存抄表记录失败")
 				return
@@ -837,7 +844,7 @@ func settleMeterRecord(db *gorm.DB, bill *Bill) {
 		ReadAt: time.Now().Format("2006-01-02"),
 		Water:  bill.WaterNow, Elec: bill.ElecNow, Gas: bill.GasNow,
 		BillWaterAmount: bill.BillWaterAmount, BillElecAmount: bill.BillElecAmount, BillGasAmount: bill.BillGasAmount,
-		Note: "随账单生成",
+		Note: "随账单生成", AutoSettled: true,
 	})
 }
 
@@ -900,8 +907,13 @@ func syncMeterRecordFromBill(db *gorm.DB, bill *Bill, syncAmounts bool) {
 
 // meterPendingRow 某账期尚未录入读数的在租房间。
 type meterPendingRow struct {
-	RoomID       uint   `json:"room_id"`
-	RoomNo       string `json:"room_no"`
+	RoomID uint   `json:"room_id"`
+	RoomNo string `json:"room_no"`
+	// Community/Building/Unit：多小区同房号时只写房号会被当成推送错了房间
+	// （GitHub issue #18「推送房号错误」）；前端展示完整位置以自证正确。
+	Community    string `json:"community"`
+	Building     string `json:"building"`
+	Unit         string `json:"unit"`
 	LeaseEndDate string `json:"lease_end_date"`
 	TenantName   string `json:"tenant_name"`
 }
@@ -959,6 +971,9 @@ func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
 		// 已录本期的房间。
 		var recorded []uint
 		recQ, _ := scopeLedger(db.Model(&MeterRecord{}).Where("period = ?", period), c)
+		// issue #18：开票沉淀的占位行（读数与金额全 0）不算已录——房东还没真抄。
+		// 真录了 0 用量会被手工 upsert 清掉 auto_settled，不受影响。
+		recQ = recQ.Where("NOT (auto_settled = ? AND water = 0 AND elec = 0 AND gas = 0 AND bill_water_amount = 0 AND bill_elec_amount = 0 AND bill_gas_amount = 0)", true)
 		recQ.Pluck("room_id", &recorded)
 		done := make(map[uint]struct{}, len(recorded))
 		for _, id := range recorded {
@@ -970,7 +985,7 @@ func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
 				continue
 			}
 			r := roomByID[id]
-			rows = append(rows, meterPendingRow{RoomID: id, RoomNo: r.RoomNo, LeaseEndDate: leaseByRoom[id], TenantName: nameByRoom[id]})
+			rows = append(rows, meterPendingRow{RoomID: id, RoomNo: r.RoomNo, Community: r.Community, Building: r.Building, Unit: r.Unit, LeaseEndDate: leaseByRoom[id], TenantName: nameByRoom[id]})
 		}
 		sort.Slice(rows, func(i, j int) bool {
 			a, b := rows[i].LeaseEndDate, rows[j].LeaseEndDate

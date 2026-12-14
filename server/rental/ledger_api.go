@@ -214,6 +214,7 @@ func setupLedgerAuthRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/ledgers/:id/unshare", handleLedgerUnshare(db))
 	api.GET("/rental/ledgers/:id/invite-link", handleLedgerInviteLink(db))
 	setupLedgerInviteAuthRoutes(api, db)
+	api.GET("/rental/ledgers/:id/delete-preview", handleLedgerDeletePreview(db))
 	api.DELETE("/rental/ledgers/:id", handleLedgerDelete(db))
 
 	api.GET("/rental/ledgers/:id/members", handleLedgerMembers(db))
@@ -679,6 +680,32 @@ func handleLedgerUnshare(db *gorm.DB) gin.HandlerFunc {
 
 // handleLedgerDelete 删除共同台账（仅管理者）：个人台账不可删，台账里还有
 // 业务数据时也不可删（先清空或把数据留在那儿）。
+// handleLedgerDeletePreview 删除前统计台账内业务数据条数，供二次确认弹窗展示（方案 A）。
+// 读=管理者（与删除同权限），个人台账/不存在分别拦截。
+func handleLedgerDeletePreview(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := c.GetUint("userID")
+		ledgerID, ok := parseLedgerIDParam(c)
+		if !ok {
+			return
+		}
+		var ledger Ledger
+		if err := db.First(&ledger, ledgerID).Error; err != nil {
+			response.ErrorNotFound(c, "台账不存在")
+			return
+		}
+		if ledger.Kind == LedgerKindPersonal {
+			response.ErrorBadRequest(c, "个人台账不能删除")
+			return
+		}
+		if !isLedgerOwner(db, userID, ledgerID) {
+			response.ErrorForbidden(c, "只有台账管理者能删除台账")
+			return
+		}
+		response.Success(c, gin.H{"id": ledgerID, "name": ledger.Name, "stats": ledgerDeleteStats(db, ledgerID)})
+	}
+}
+
 func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID := c.GetUint("userID")
@@ -686,6 +713,7 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		cascade := c.Query("cascade") == "true" || c.Query("cascade") == "1"
 		var ledger Ledger
 		if err := db.First(&ledger, ledgerID).Error; err != nil {
 			response.ErrorNotFound(c, "台账不存在")
@@ -714,10 +742,25 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 			if err != nil {
 				return err
 			}
+			// 方案 A：cascade=true 时整台账作废，级联删全部业务数据；
+			// 不带 cascade 保持原行为（有数据即拦，逼用户先自行清空）。
 			if hasData {
-				return errLedgerHasBusinessData
+				if !cascade {
+					return errLedgerHasBusinessData
+				}
+				if err := purgeLedgerBusinessDataTx(tx, ledgerID); err != nil {
+					return err
+				}
+				// 附件/合同目录整体入清理待办（同事务，提交后 flush）。
+				if err := enqueueLedgerTreeCleanup(tx, ledgerID); err != nil {
+					return err
+				}
 			}
 			if err := tx.Where("org_id = ?", ledgerID).Delete(&LedgerMember{}).Error; err != nil {
+				return err
+			}
+			// 守卫已放行「只剩内置收费项目」的台账，这里把内置行一并清掉，不留孤儿。
+			if err := tx.Where("org_id = ? AND built_in = ?", ledgerID, true).Delete(&FeeItem{}).Error; err != nil {
 				return err
 			}
 			// 台账级租房设置（存在 system_configs 的保留 user_id 段）一并清掉。
@@ -744,7 +787,14 @@ func handleLedgerDelete(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "删除台账失败")
 			return
 		}
-		audit.Log(db, c, "rental_ledger_delete", "ledger", ledgerID, "删除共同台账 "+ledger.Name)
+		if cascade {
+			audit.Log(db, c, "rental_ledger_delete", "ledger", ledgerID, "级联删除共同台账（含全部房源/租户/账单/收款等数据，不可恢复）："+ledger.Name)
+		} else {
+			audit.Log(db, c, "rental_ledger_delete", "ledger", ledgerID, "删除共同台账 "+ledger.Name)
+		}
+		if ledgerID != LegacySharedLedgerID {
+			flushFileCleanupOutbox(db)
+		}
 		response.Success(c, map[string]interface{}{"id": ledgerID})
 	}
 }
@@ -994,8 +1044,16 @@ func handleLedgerMemberRemove(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "台账管理者不能移除自己；如需停用请先删除该台账")
 			return
 		}
-		if err := db.Where("org_id = ? AND user_id = ?", ledgerID, uint(targetID)).
-			Delete(&LedgerMember{}).Error; err != nil {
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("org_id = ? AND user_id = ?", ledgerID, uint(targetID)).
+				Delete(&LedgerMember{}).Error; err != nil {
+				return err
+			}
+			// 移除成员后立即作废邀请令牌：成员手里的旧 /join/<token> 链接必须失效，
+			// 否则被移除的人（或离职同事）能靠旧链接重新加入。下次生成时会换新令牌。
+			return tx.Model(&Ledger{}).Where("id = ?", ledgerID).
+				Update("invite_token", "").Error
+		}); err != nil {
 			response.ErrorInternal(c, "移除成员失败")
 			return
 		}

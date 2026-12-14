@@ -105,9 +105,16 @@ export function shareLedger(id: number, name?: string) {
     name ? { name } : {},
   )
 }
-/** 删除共同台账（仅管理者；个人台账不可删、有数据不可删）。 */
-export function deleteLedger(id: number) {
-  return request.delete(`/api/rental/ledgers/${id}`)
+/** 删除共同台账（仅管理者；个人台账不可删；cascade=true 时连同其下全部业务数据级联删除，不可恢复）。 */
+export function deleteLedger(id: number, cascade = false) {
+  return request.delete(`/api/rental/ledgers/${id}${cascade ? '?cascade=true' : ''}`)
+}
+
+/** 删除前统计台账内业务数据（方案 A 二次确认弹窗展示用）。 */
+export function getLedgerDeletePreview(id: number) {
+  return request.get<{ code: number; message?: string; data: { id: number; name: string; stats: { key: string; label: string; count: number }[] } }>(
+    `/api/rental/ledgers/${id}/delete-preview`,
+  )
 }
 
 // ---------- 邀请链接（2026-12-12 方案A） ----------

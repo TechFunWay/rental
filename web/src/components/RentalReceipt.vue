@@ -112,6 +112,12 @@
               <td class="receipt-td" :colspan="detailColspan">已收金额{{ bill.paid_at ? `（${fmtDate(bill.paid_at)}）` : '' }}</td>
               <td class="receipt-td text-right tabular-nums">￥{{ formatMoney(bill.paid_amount) }}</td>
             </tr>
+            <!-- 2026-12-14 用户要求：单据也要显示实收。只在填过实收且有差额时加行，
+                 老单据与「实收=入账」的单据外观一字不变。 -->
+            <tr v-if="show('paid') && actualGap > 0" class="text-foreground">
+              <td class="receipt-td" :colspan="detailColspan">实收金额（较已收少 {{ formatMoney(actualGap) }}）</td>
+              <td class="receipt-td text-right tabular-nums">￥{{ formatMoney(actualReceivedOf(bill)) }}</td>
+            </tr>
             <tr v-if="show('outstanding')" class="font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
               <td class="receipt-td" :colspan="detailColspan">{{ isArrears(bill) ? '欠缴金额' : '缴费状态' }}</td>
               <td class="receipt-td text-right tabular-nums">
@@ -150,6 +156,10 @@
               <span>已收金额{{ bill.paid_at ? `（${fmtDate(bill.paid_at)}）` : '' }}</span>
               <span class="tabular-nums">￥{{ formatMoney(bill.paid_amount) }}</span>
             </div>
+            <div v-if="show('paid') && actualGap > 0" class="flex justify-between gap-3 text-foreground">
+              <span>实收金额（较已收少 {{ formatMoney(actualGap) }}）</span>
+              <span class="tabular-nums">￥{{ formatMoney(actualReceivedOf(bill)) }}</span>
+            </div>
             <div v-if="show('outstanding')" class="flex justify-between gap-3 font-bold" :class="isArrears(bill) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'">
               <span>{{ isArrears(bill) ? '欠缴金额' : '缴费状态' }}</span>
               <span class="tabular-nums">{{ isArrears(bill) ? `￥${formatMoney(arrearsOf(bill))}` : '已缴清' }}</span>
@@ -176,7 +186,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { arrearsOf, carryInOf, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
+import { actualGapOf, actualReceivedOf, arrearsOf, carryInOf, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
 import { coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel } from '../utils/cycle'
 import { appendPrintPage } from '../utils/print-root'
 import { defaultReceiptSettings, normalizeReceiptSettings, type ReceiptBillSnapshot, type ReceiptFieldKey, type ReceiptSettings } from '../stores/receipt'
@@ -204,6 +214,8 @@ const config = computed(() => props.settings || (props.bill.receipt_settings ? n
 const show = (key: ReceiptFieldKey) => config.value.fields[key]
 const roomLabel = computed(() => props.bill.room_label?.trim() || props.bill.room_no || '—')
 const detailColspan = computed(() => 1 + (show('readings') ? 3 : 0) + (show('unit_price') ? 1 : 0))
+// 实收差额（入账 − 实收）：>0 才在单据加「实收金额」行；老数据/未填时接口回落，恒为 0。
+const actualGap = computed(() => actualGapOf(props.bill))
 const customFields = computed(() => config.value.custom_fields.filter((field) => field.enabled && field.label.trim() && field.value.trim()))
 const maskedID = safeMaskedIDCard
 
