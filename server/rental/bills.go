@@ -1299,6 +1299,43 @@ func handleBillPeriods(db *gorm.DB) gin.HandlerFunc {
 // handleBillReceipts 按账期区间批量取收费单据打印数据：单据抬头一份，
 // 每张账单附费用明细行（与账单详情同口径）。区间两端皆可省略；上限
 // 500 张，超出按「账期、房号」排序截断，前端提示分批打印。
+// billActualReceivedMap 批量统计每张账单的实收合计（单据展示用，见 Bill.ActualReceived）。
+// 口径与统计「按实收」完全一致：填了实收取实收，未填（0）取入账金额。
+func billActualReceivedMap(db *gorm.DB, billIDs []uint) map[uint]float64 {
+	out := make(map[uint]float64, len(billIDs))
+	if len(billIDs) == 0 {
+		return out
+	}
+	type row struct {
+		BillID uint
+		Total  float64
+	}
+	rows := make([]row, 0, len(billIDs))
+	if err := db.Model(&Payment{}).
+		Select("bill_id, COALESCE(SUM(CASE WHEN actual_amount > 0 THEN actual_amount ELSE amount END), 0) as total").
+		Where("bill_id IN ?", billIDs).
+		Group("bill_id").Scan(&rows).Error; err != nil {
+		logger.Warn("统计账单实收合计失败: %v", err)
+		return out
+	}
+	for _, item := range rows {
+		out[item.BillID] = round2(item.Total)
+	}
+	return out
+}
+
+// billActualReceived 单张账单的实收合计；没有任何流水时回落到已收金额，
+// 保证「无数据」不会被误渲染成「实收 0 元、全额抹零」。
+func billActualReceived(db *gorm.DB, bill *Bill) float64 {
+	if bill == nil {
+		return 0
+	}
+	m := billActualReceivedMap(db, []uint{bill.ID})
+	if v, ok := m[bill.ID]; ok {
+		return v
+	}
+	return round2(bill.PaidAmount)
+}
 func handleBillReceipts(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		from, to := strings.TrimSpace(c.Query("from")), strings.TrimSpace(c.Query("to"))
@@ -1367,6 +1404,19 @@ func handleBillReceipts(db *gorm.DB) gin.HandlerFunc {
 			bills[i].Community = communityByRoom[bills[i].RoomID]
 		}
 
+		// 单据显示实收：一次按账单分组求和，避免逐张查询（500 张上限）。
+		receiptBillIDs := make([]uint, 0, len(bills))
+		for i := range bills {
+			receiptBillIDs = append(receiptBillIDs, bills[i].ID)
+		}
+		actualByBill := billActualReceivedMap(db, receiptBillIDs)
+		for i := range bills {
+			if v, ok := actualByBill[bills[i].ID]; ok {
+				bills[i].ActualReceived = v
+			} else {
+				bills[i].ActualReceived = round2(bills[i].PaidAmount)
+			}
+		}
 		batch := billReceiptBatchData{}
 		if len(bills) > 0 {
 			var err error
@@ -1558,10 +1608,31 @@ func handleBillDetail(db *gorm.DB) gin.HandlerFunc {
 		payments := make([]Payment, 0)
 		pq, _ := scopeLedger(db.Where("bill_id = ?", bill.ID), c)
 		pq.Order("paid_at DESC, id DESC").Find(&payments)
+		// 凭证张数一次批量取，避免每笔收款再查一次库。
+		paymentIDs := make([]uint, 0, len(payments))
+		for _, p := range payments {
+			paymentIDs = append(paymentIDs, p.ID)
+		}
+		voucherCounts := paymentVoucherCounts(db, paymentIDs)
+		// 单据要显示实收合计：流水已在内存，直接求和，口径与 billActualReceivedMap 一致。
+		actualSum := 0.0
+		for _, p := range payments {
+			actualSum = round2(actualSum + paymentActualOf(p.Amount, p.ActualAmount))
+		}
+		if len(payments) == 0 {
+			actualSum = round2(bill.PaidAmount)
+		}
+		bill.ActualReceived = actualSum
 		for _, p := range payments {
 			payRows = append(payRows, gin.H{
 				"id": p.ID, "paid_at": p.PaidAt, "amount": p.Amount,
 				"note": p.Note, "items": paymentItems(p.Items),
+				// 实收与收款方式（2026-12-13 粉丝需求）：账单详情里也要看得见。
+				"actual_amount":    paymentActualOf(p.Amount, p.ActualAmount),
+				"actual_filled":    p.ActualAmount > 0,
+				"pay_method":       p.PayMethod,
+				"pay_method_label": paymentMethodLabel(p.PayMethod),
+				"voucher_count":    voucherCounts[p.ID],
 			})
 		}
 		response.Success(c, gin.H{
@@ -2059,7 +2130,7 @@ func settleMeterRecordTx(db *gorm.DB, bill *Bill) error {
 		ReadAt: time.Now().Format("2006-01-02"),
 		Water:  bill.WaterNow, Elec: bill.ElecNow, Gas: bill.GasNow,
 		BillWaterAmount: bill.BillWaterAmount, BillElecAmount: bill.BillElecAmount, BillGasAmount: bill.BillGasAmount,
-		Note: "随账单生成",
+		Note: "随账单生成", AutoSettled: true,
 	}).Error
 }
 
@@ -2621,6 +2692,40 @@ type billPayRequest struct {
 	Amount    float64      `json:"amount" binding:"required"`
 	Note      string       `json:"note"`
 	Items     []payItemReq `json:"items"`
+	// ActualAmount 实际到手金额（选填）：微信抹零、少收打条等情况由房东如实填；
+	// 不填即等同 Amount。只参与「按实收」统计，不改账单核销金额。
+	ActualAmount *float64 `json:"actual_amount"`
+	// PayMethod 收款方式（选填，白名单见 paymentMethods）。
+	PayMethod string `json:"pay_method"`
+	// VoucherIDs 收款弹窗先上传好的转账截图 id，登记成功后在同一事务绑定本条流水。
+	VoucherIDs []uint `json:"voucher_ids"`
+}
+
+// paymentExtras 归一化并校验收款登记的三个附加字段（实收 / 方式）。
+// 返回的 actual 已按 round2 处理，method 是白名单里的 key。
+func paymentExtras(amount float64, actual *float64, method string) (float64, string, error) {
+	// 没传实收就是「未填」，必须存 0：存成等于入账会让列表凭空多出一枚「抹零 0.00」徽章，
+	// 也让「登记时到底填没填」这个事实在库里丢失。
+	out := 0.0
+	if actual != nil {
+		v := round2(*actual)
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, "", newBillWriteError("实收金额不能为负数")
+		}
+		if v > amount+feeTolerance {
+			return 0, "", newBillWriteError("实收金额不能大于入账金额；租客多给的零头请直接记进收款金额，由结转处理")
+		}
+		// 与入账一致时按「未单独填写」存 0：既省展示歧义，也让口径切换前后数字连续。
+		if v >= round2(amount)-feeTolerance {
+			v = 0
+		}
+		out = v
+	}
+	key, msg := normalizePaymentMethod(method)
+	if msg != "" {
+		return 0, "", newBillWriteError("%s", msg)
+	}
+	return out, key, nil
 }
 
 type billPayAuditDetail struct {
@@ -2861,6 +2966,11 @@ func applyBillPaymentTx(tx *gorm.DB, c *gin.Context, bill *Bill, req *billPayReq
 		return newBillWriteError("收款金额过大，请核对后重试")
 	}
 
+	// 实收与收款方式先校验：不合法要在校验阶段就回绝，不能改到一半失败。
+	actualAmount, payMethod, extraErr := paymentExtras(payAmount, req.ActualAmount, req.PayMethod)
+	if extraErr != nil {
+		return extraErr
+	}
 	bill.PaidAmount = round2(bill.PaidAmount + payAmount)
 	now := time.Now()
 	bill.PaidAt = &now
@@ -2870,12 +2980,18 @@ func applyBillPaymentTx(tx *gorm.DB, c *gin.Context, bill *Bill, req *billPayReq
 	if err := tx.Save(bill).Error; err != nil {
 		return err
 	}
-	if err := tx.Create(&Payment{
+	payment := Payment{
 		UserID: currentUserID(c), BillID: bill.ID,
 		LedgerID: bill.LedgerID,
 		PaidAt:   now, Amount: round2(payAmount),
+		ActualAmount: actualAmount, PayMethod: payMethod,
 		Items: paymentItemsJSON(shares), Note: strings.TrimSpace(req.Note),
-	}).Error; err != nil {
+	}
+	if err := tx.Create(&payment).Error; err != nil {
+		return err
+	}
+	// 凭证与流水同事务绑定：任一环节失败整笔收款回滚，不留孤儿凭证。
+	if err := bindPaymentVouchersTx(tx, c, bill, &payment, req.VoucherIDs); err != nil {
 		return err
 	}
 

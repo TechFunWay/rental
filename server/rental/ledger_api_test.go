@@ -498,3 +498,47 @@ func TestAdminOnlyUserEndpoints(t *testing.T) {
 		t.Fatalf("my approval: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// issue 2026-12-14（导入页面版验证发现）：内置收费项目是惰性 seed 的配置，
+// 不是业务数据。守卫若计入，会让「只 seed 过内置项」的空台账永远删不掉
+// （内置项又不可删除，报错文案成死循环）。自定义项目仍必须拦住。
+func TestLedgerDeleteIgnoresBuiltInFeeItems(t *testing.T) {
+	env := setupEnv(t)
+	w := env.do(http.MethodPost, "/api/rental/ledgers", map[string]interface{}{"name": "内置守卫台账"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("建台账: %d %s", w.Code, w.Body.String())
+	}
+	ledgerID := uint(num(field(t, decodeBody(t, w), "data", "id")))
+	// 直接铺内置六项（模拟 seed 后清空了房源账单的状态）
+	seedDefaultFeeItems(env.db, ledgerID)
+	var seeded int64
+	env.db.Model(&FeeItem{}).Where("org_id = ?", ledgerID).Count(&seeded)
+	if seeded == 0 {
+		t.Fatal("内置项 seed 未生效，用例前提不成立")
+	}
+	// 删除应成功，且内置行被一并清理（不留孤儿）
+	if w := env.do(http.MethodDelete, "/api/rental/ledgers/"+itoa(ledgerID), nil); w.Code != http.StatusOK {
+		t.Fatalf("只含内置项的台账应可删除: %d %s", w.Code, w.Body.String())
+	}
+	var left int64
+	env.db.Model(&FeeItem{}).Where("org_id = ?", ledgerID).Count(&left)
+	if left != 0 {
+		t.Fatalf("删除后台账仍残留 %d 条收费项目（孤儿）", left)
+	}
+}
+
+// 自定义收费项目是用户资产，守卫必须继续拦住删除。
+func TestLedgerDeleteBlocksCustomFeeItem(t *testing.T) {
+	env := setupEnv(t)
+	w := env.do(http.MethodPost, "/api/rental/ledgers", map[string]interface{}{"name": "自定义守卫台账"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("建台账: %d %s", w.Code, w.Body.String())
+	}
+	ledgerID := uint(num(field(t, decodeBody(t, w), "data", "id")))
+	if err := env.db.Create(&FeeItem{LedgerID: ledgerID, Key: "band", Name: "宽带费", BuiltIn: false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := env.do(http.MethodDelete, "/api/rental/ledgers/"+itoa(ledgerID), nil); w.Code == http.StatusOK {
+		t.Fatal("含自定义收费项目的台账不应能删除")
+	}
+}

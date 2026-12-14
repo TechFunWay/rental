@@ -9,6 +9,7 @@ package rental
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"smallgo/server/logger"
@@ -122,8 +123,14 @@ func paymentDigestMessage(items []PaymentDueItem) notify.Message {
 			// 老数据兼容：没有 due_date 时才按缴费日拼。
 			monthDay = (t.AddDate(0, 0, item.PayDay-1)).Format("1月2日")
 		}
+		// 多小区会有相同房号（GitHub issue #18「推送房号错误」）：房号前带小区名，
+		// 房东一眼能对上是哪一间，不会误以为推错房间。
+		roomLabel := item.RoomNo
+		if strings.TrimSpace(item.Community) != "" {
+			roomLabel = item.Community + " " + item.RoomNo
+		}
 		line := fmt.Sprintf("· %s %s：%s应缴约 ¥%s（%s，水电按抄表另计），%s",
-			item.RoomNo, item.TenantName, monthDay,
+			roomLabel, item.TenantName, monthDay,
 			formatPrice(item.ExpectedAmount), cycleLabel(item.PayCycle), when)
 		if body != "" {
 			body += "\n"

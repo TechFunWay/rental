@@ -89,6 +89,10 @@ type customOrderPayRequest struct {
 	Amount    float64      `json:"amount"`
 	Note      string       `json:"note"`
 	Items     []payItemReq `json:"items"`
+	// 实收 / 收款方式 / 凭证与账单收款同口径（代管用户的合并欠账单也要能记实收）。
+	ActualAmount *float64 `json:"actual_amount"`
+	PayMethod    string  `json:"pay_method"`
+	VoucherIDs   []uint  `json:"voucher_ids"`
 }
 
 // customOrderSourceOption 是合并欠账弹窗的来源单选项。copied_to_custom_order
@@ -332,7 +336,8 @@ func handleCustomOrderPay(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		payReq := billPayRequest{Amount: req.Amount, Note: req.Note, Items: req.Items}
+		payReq := billPayRequest{Amount: req.Amount, Note: req.Note, Items: req.Items,
+			ActualAmount: req.ActualAmount, PayMethod: req.PayMethod, VoucherIDs: req.VoucherIDs}
 		userID := currentUserID(c)
 		var bill *Bill
 		replayed := false

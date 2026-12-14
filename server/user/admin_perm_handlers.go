@@ -124,6 +124,11 @@ func handleSetSuper(db *gorm.DB) gin.HandlerFunc {
 				if target.Role != RoleAdmin {
 					return errors.New("请先把该用户设为管理员，再提升为超级管理员")
 				}
+				// 超管唯一意味着这是「转让」：目标必须处于启用状态，否则原超管被降级后
+				// 系统再没有能登录管理后台的超管（停用/待审核账号一律 403）。
+				if target.Status != 1 {
+					return errors.New("目标账号未启用，不能设为超级管理员")
+				}
 				// 超级管理员唯一（2026-12-12 用户明确「超级管理员只能一个」）：
 				// 提升新人时，把原来的超管降为普通管理员并清空其细分权限，
 				// 保证系统里任何时刻只有一个超管。

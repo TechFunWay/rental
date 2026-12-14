@@ -44,7 +44,7 @@
         <button class="btn-ghost" @click="doExport">导出{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
         <button class="btn-ghost" @click="openBillPdf">生成 PDF{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
         <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
-        <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="showImport = true">导入</button>
+        <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="router.push({ name: 'ImportBills' })">导入</button>
         <span v-if="selectedIds.length" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedIds.length }} 张
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="selectedIds = []">清空</button>
@@ -165,6 +165,9 @@
               </td>
               <td v-if="isVisible('period')" class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
                 <span :title="coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start)">{{ b.period }}</span>
+                <!-- GitHub issue #18（粉丝建议）：账期只有「年-月」，看不出实际起止日；
+                     补一行年-月-日计租区间，与单据/手机卡片的「计租区间」同一算法。 -->
+                <div class="text-[10px] leading-4 text-muted-foreground/80">{{ coveredDateRange(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</div>
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
               </td>
               <td v-if="isVisible('room')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
@@ -584,12 +587,49 @@
 
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本次收款合计（元）*</label>
-          <input v-model.number="payAmount" type="number" :step="amountInputStep()" :min="amountInputStep()" class="input-field" required />
+          <input v-model.number="payAmount" aria-label="本次收款合计" type="number" :step="amountInputStep()" :min="amountInputStep()" class="input-field" required />
           <p v-if="payItems.length" class="text-[11px] text-muted-foreground mt-1">勾选项目的金额合计应等于本次收款合计；收款会记入收款记录。</p>
           <div v-if="payRoundingHint" class="mt-2 rounded-lg border border-brand-500/20 bg-brand-500/10 px-3 py-2 text-xs leading-5 text-brand-700 dark:text-brand-200">
             {{ payRoundingHint }}
           </div>
         </div>
+        <!-- 2026-12-13 粉丝需求：微信转账抹掉小数点（应收 508.34 实转 508），
+             收款时要能记实收金额；入账金额仍决定账单核销，实收只进统计口径。 -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label class="text-xs font-semibold text-muted-foreground block">实际收款（元）</label>
+            <span class="text-[11px] text-muted-foreground">不填即等于左上的本次收款合计</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <input
+              v-model.number="payActual"
+              aria-label="实际收款金额"
+              type="number"
+              :step="amountInputStep()"
+              min="0"
+              class="input-field flex-1"
+              :placeholder="String(payAmount)"
+              @input="payActualEdited = true"
+            />
+            <select v-model="payMethod" class="input-field w-[128px] shrink-0" aria-label="收款方式" :disabled="saving">
+              <option v-for="opt in PAY_METHOD_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+            </select>
+          </div>
+          <p v-if="payActualGap < -0.004" class="mt-1 text-[11px] text-destructive">
+            实收不能大于入账金额；租客多给的零头请直接写进「本次收款合计」，由结转处理。
+          </p>
+          <p v-else-if="payActualGap > 0.004" class="mt-1 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+            比入账少 {{ fmtMoney(payActualGap) }} 元：账单仍按 {{ fmtMoney(payAmount) }} 元结清，差额只在「按实收」统计里体现。
+          </p>
+        </div>
+
+        <VoucherPicker
+          ref="voucherPickerRef"
+          v-model:ids="payVoucherIds"
+          :bill-id="payBillRow?.id || 0"
+          :disabled="saving"
+        />
+
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
           <input v-model="payNote" class="input-field" placeholder="选填，如现金/转账" />
@@ -603,36 +643,7 @@
     </Modal>
 
     <!-- 批量导入（v1.0.0 引入，重构中模板块丢失导致按钮点开无弹窗，现恢复） -->
-    <Modal v-model="showImport" title="导入账单（CSV / XLSX 模板）">
-      <div class="space-y-4">
-        <p class="text-sm text-muted-foreground leading-relaxed">
-          请使用系统提供的模板填写后上传（.csv 或 .xlsx，≤2MB）。XLSX 模板的月份单元格固定为 YYYY-MM 文本；CSV 仍支持 YYYY-MM、YYYY/MM、YYYY-M、YYYY-MM-DD、YYYY/M/D 或 Excel 日期序列号，留空默认当前月。房号不存在将自动建房；同房同月已有账单将更新。
-        </p>
-        <FilePick
-          accept=".csv,.xlsx"
-          :disabled="importing"
-          :label="importFileName || '点击选择 CSV / XLSX 文件'"
-          hint="支持 .csv / .xlsx，≤2MB；推荐直接使用导出的 XLSX"
-          @change="onPickImportFile"
-        />
-        <div v-if="importResult" class="rounded-xl border border-border p-4 text-sm space-y-2">
-          <div class="flex gap-4">
-            <span class="text-emerald-600 dark:text-emerald-400">新建 {{ importResult.created }}</span>
-            <span class="text-brand-600 dark:text-brand-300">更新 {{ importResult.updated }}</span>
-            <span class="text-destructive">失败 {{ importResult.failed }}</span>
-          </div>
-          <ul v-if="importResult.errors.length" class="text-xs text-destructive space-y-1 max-h-32 overflow-auto">
-            <li v-for="(e, i) in importResult.errors" :key="i">第 {{ e.line }} 行：{{ e.reason }}</li>
-          </ul>
-        </div>
-        <p v-if="importError" class="text-sm text-destructive">{{ importError }}</p>
-        <div class="flex gap-3">
-          <button class="btn-ghost flex-1" @click="showImport = false">关闭</button>
-          <button class="btn-brand flex-1" :disabled="importing" @click="doImport">{{ importing ? '导入中…' : '开始导入' }}</button>
-        </div>
-      </div>
-    </Modal>
-
+    <!-- 批量导入：上传 → 预览核对（可改数据、逐行选新增/更新）→ 确定后逐条导入，弹窗不关 -->
     <!-- 单据：wide —— 单据是六列明细表，默认 512px 的弹窗会把最右侧的
          「金额 / 缴费状态」裁掉（issue #3 现象①），这里放宽到 4xl。 -->
     <Modal v-model="showReceipt" title="收费单据" wide>
@@ -746,10 +757,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DateField from '../components/DateField.vue'
-import FilePick from '../components/FilePick.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import MeterReadingModal from '../components/MeterReadingModal.vue'
 import BillDetail from '../components/BillDetail.vue'
@@ -765,6 +776,7 @@ import Pagination from '../components/Pagination.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
 import TableScroll from '../components/TableScroll.vue'
+import VoucherPicker from '../components/VoucherPicker.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { useBusinessConfigStore } from '../stores/businessConfig'
@@ -785,14 +797,16 @@ import {
 import {
   defaultBilling, fetchBillingDefaults, meterUnit, roomBillingSummary, type BillingDefaults,
 } from '../utils/billing'
-import { billTypeLabel, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
+import { billTypeLabel, coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
 import {
   arrearsOf, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
-  generateBills, getAllRooms, getBillDetail, getBillReceipts, getBills, getFeeItems, getRooms, importBills, isArrears,
-  payableOf, payBill, payCustomOrder, previewBill, updateBill, updateCustomOrder,
-  type Bill, type BillExtraItemInput, type BillItemDetail, type FeeItem, type ImportResult, type PropertyMeta, type ReceiptEntry, type RoomView, type SortOrder,
+  generateBills, getAllRooms, getBillDetail, getBillReceipts, getBills, getFeeItems, getRooms, isArrears,
+  payableOf, payBill, payCustomOrder,
+  PAY_METHOD_OPTIONS, type PayMethod, type PayExtras, previewBill, updateBill, updateCustomOrder,
+  type Bill, type BillExtraItemInput, type BillItemDetail, type FeeItem, type PropertyMeta, type ReceiptEntry, type RoomView, type SortOrder,
 } from '../api/rental'
 
+const router = useRouter()
 const ledgerStore = useLedgerStore()
 const businessConfigStore = useBusinessConfigStore()
 const receiptStore = useReceiptStore()
@@ -951,6 +965,21 @@ const payBillRow = ref<Bill | null>(null)
 const payAmount = ref(0)
 const payNote = ref('')
 const payError = ref('')
+// 实收口径（2026-12-13 粉丝需求）：入账金额照旧核销账单，实收只用于统计。
+const payActual = ref(0)
+const payActualEdited = ref(false)
+const payMethod = ref<PayMethod>((localStorage.getItem('rental.pay_method_last') || '') as PayMethod)
+const payVoucherIds = ref<number[]>([])
+const voucherPickerRef = ref<InstanceType<typeof VoucherPicker> | null>(null)
+// 差多少：正数=少收（抹零/打白条），负数=填错了（实收不得大于入账）。
+const payActualGap = computed(() => {
+  const actual = payActual.value > 0 ? payActual.value : payAmount.value
+  return Math.round((payAmount.value - actual) * 100) / 100
+})
+// 收款合计变了（勾选项目/补齐欠缴）且用户没手动改过实收时，实收跟着走。
+watch(payAmount, (v) => {
+  if (!payActualEdited.value) payActual.value = v
+})
 const roundedPayAmount = computed(() => roundPaymentAmount(payAmount.value, billingDefaults.value.paymentRounding))
 const payRoundingHint = computed(() => {
   const mode = billingDefaults.value.paymentRounding
@@ -982,18 +1011,8 @@ interface DetailPayment {
 }
 const detailPayments = ref<DetailPayment[]>([])
 
-const showImport = ref(false)
-const importing = ref(false)
-const importError = ref('')
-const importResult = ref<ImportResult | null>(null)
-const importFile = ref<File | null>(null)
-const importFileName = computed(() => importFile.value?.name || '')
-
-function onPickImportFile(files: File[]) {
-  importFile.value = files[0] ?? null
-  importResult.value = null
-  importError.value = ''
-}
+// 批量导入改由 /admin/import/* 独立页面承载（2026-12-14 用户反馈弹窗显示不全），
+// 返回列表时页面重挂载、自动刷新。
 
 const pageSum = computed(() => {
   let t = 0
@@ -1001,13 +1020,18 @@ const pageSum = computed(() => {
   for (const b of bills.value) {
     // 已转移来源单只保留历史，欠缴由自定义订单承接；合计不能再算一次。
     if (isTransferredSource(b)) continue
-    // 应收与欠缴必须用**同一口径**（都含上期结转），否则会算出
-    // 「欠缴 4900 > 应收 3600」这种不可能的显示——欠的钱不可能比应收还多。
-    // 原先这里 t 用 total_amount、a 用 arrearsOf（基于 payable），两者基准不同。
-    t += payableOf(b)
-    a += arrearsOf(b)
+    // 净口径（GitHub issue #18 粉丝反馈）：开启结转后，上期欠缴会作为 carry_in
+    // 并入本期应缴——若逐行累加 payable/arrearsOf，上期那笔会被算两遍
+    // （10月欠 1000 + 11月应缴 2000 = 显示 3000，实际净欠 2000）。
+    // 每行只贡献「本期费用 − 已收」，结转不参与求和；多交为负会自然冲减欠缴，
+    // 与统计分析「Σ账单合计 − Σ已收」同一口径。未开启结转时 carry_in 恒为 0，
+    // 新旧算法结果逐字相同，老用户看到的数字不变。
+    const total = Number(b.total_amount || 0)
+    const paid = Number(b.paid_amount || 0)
+    t += total
+    a += total - paid
   }
-  return { total: t, arrears: a }
+  return { total: Math.round(t * 100) / 100, arrears: Math.max(Math.round(a * 100) / 100, 0) }
 })
 
 // 手机端筛选摘要行：当前月份 · 状态 · 关键词，以及非默认条件数（徽标）
@@ -1496,6 +1520,10 @@ async function openPay(b: Bill) {
   payNote.value = ''
   payError.value = ''
   payItems.value = []
+  payActual.value = 0
+  payActualEdited.value = false
+  payVoucherIds.value = []
+  voucherPickerRef.value?.clear()
   showPay.value = true
   // 拉取费用明细（服务端算好每项应付/已收/欠缴），勾选金额默认填欠缴额。
   const res = await getBillDetail(b.id)
@@ -1508,6 +1536,7 @@ async function openPay(b: Bill) {
       payAmount: Math.round(it.arrears * 100) / 100,
     }))
     payAmount.value = Math.round(payItems.value.reduce((s, it) => it.checked ? s + it.payAmount : s, 0) * 100) / 100
+    if (!payActualEdited.value) payActual.value = payAmount.value
   }
 }
 
@@ -1557,15 +1586,28 @@ async function savePay() {
     }
     // 自定义订单（合并欠账）必须走专用收款接口，普通 /bills/:id/pay 会返回
     // 「自定义订单请使用合并欠账专用收款入口」，前端以前没接 → 点确定就报登记失败。
+    if (payActualGap.value < -0.004) {
+      payError.value = '实际收款不能大于本次收款合计'
+      return
+    }
+    const extras: PayExtras = {}
+    // 实收一律带上（等于入账时后端自己归 0）；不再依赖 @input 标记位，
+    // 避免 v-model 与 @input 同挂一个节点时标记不生效。
+    if (payActual.value > 0) {
+      extras.actual_amount = Math.round(payActual.value * 100) / 100
+    }
+    if (payMethod.value) extras.pay_method = payMethod.value
+    if (payVoucherIds.value.length) extras.voucher_ids = [...payVoucherIds.value]
     const res = isCustomOrder(row)
-      ? await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
-      : await payBill(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
+      ? await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
+      : await payBill(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
     if (res.data?.code === 0) {
+      if (payMethod.value) localStorage.setItem('rental.pay_method_last', payMethod.value)
       showPay.value = false
       await load(page.value)
     } else if (!isCustomOrder(row) && String(res.data?.message || '').includes('合并欠账专用收款入口')) {
       // 兜底：列表没带 is_custom_order 标记时普通接口会提示走专用入口，这里自动改走专用接口。
-      const retry = await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined)
+      const retry = await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
       if (retry.data?.code === 0) {
         showPay.value = false
         await load(page.value)
@@ -1745,30 +1787,6 @@ function printBatch() {
   window.print()
 }
 
-async function doImport() {
-  const file = importFile.value
-  if (!file) {
-    importError.value = '请先选择 CSV / XLSX 文件'
-    return
-  }
-  importing.value = true
-  importError.value = ''
-  importResult.value = null
-  try {
-    const res = await importBills(file)
-    const env = res.data as unknown as { code: number; message: string; data?: ImportResult }
-    if (env?.code === 0) {
-      importResult.value = env.data ?? { created: 0, updated: 0, failed: 0, errors: [] }
-      await load(1)
-    } else {
-      importError.value = env?.message || '导入失败'
-    }
-  } catch {
-    importError.value = '导入失败，请检查文件格式'
-  } finally {
-    importing.value = false
-  }
-}
 
 function remove(b: Bill) {
   if (isTransferredSource(b)) {

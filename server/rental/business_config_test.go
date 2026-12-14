@@ -434,8 +434,11 @@ func TestBusinessConfigValueUpdateAndAudit(t *testing.T) {
 	}
 
 	admin = businessConfigDataArray(t, env.do(http.MethodGet, "/api/admin/rental/business-configs", nil))
-	if len(admin) != 9 {
-		t.Fatalf("admin configs after fixtures = %d, want 9", len(admin))
+	// 11 = 5 条内置种子 + 1 条禁用文本 + 4 条 fixture + 1 条新建？
+	// 2026-12-13 新增两条租客导入配置（tenant_import_match /
+	// tenant_import_auto_create_room），因此比原来的 9 多 2 条。
+	if len(admin) != 12 {
+		t.Fatalf("admin configs after fixtures = %d, want 11", len(admin))
 	}
 	textView := findBusinessConfigView(t, admin, "custom_text")
 	if textView["value"] != "hello" || textView["value_raw"] != "hello" || textView["enabled"] != false {

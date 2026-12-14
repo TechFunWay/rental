@@ -14,6 +14,8 @@
 // 金额、应缴、结转、欠缴全部复用 api/rental.ts 的 payableOf/arrearsOf/carryInOf，
 // 不写本地算式。
 import {
+  actualGapOf,
+  actualReceivedOf,
   arrearsOf,
   carryInOf,
   isArrears,
@@ -119,6 +121,9 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   lines.push(`本期应缴　${formatMoney(payableOf(bill))} 元`)
   if (bill.paid_amount > 0 && show('paid')) {
     lines.push(`已收　${formatMoney(bill.paid_amount)} 元${bill.paid_at ? `（${String(bill.paid_at).slice(0, 10)}）` : ''}`)
+    // 2026-12-14 用户要求：文本单据同样显示实收；无差额不加行（与 HTML 单据同规则）。
+    const gap = actualGapOf(bill)
+    if (gap > 0) lines.push(`实收　${formatMoney(actualReceivedOf(bill))} 元（较已收少 ${formatMoney(gap)}）`)
   }
   if (show('outstanding') && isArrears(bill)) {
     lines.push(`尚欠　${formatMoney(arrearsOf(bill))} 元`)

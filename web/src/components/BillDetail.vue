@@ -142,6 +142,13 @@
           <div v-if="p.items && p.items.length" class="text-[11px] text-muted-foreground tabular-nums">
             {{ p.items.map((s) => `${s.name} ${fmtMoney(s.amount)} 元`).join(' · ') }}
           </div>
+          <!-- 实收/方式/凭证：微信抹零这类差额只在这里体现，账单核销仍按上面的入账金额 -->
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span v-if="p.actual_filled" class="text-amber-600 dark:text-amber-400 tabular-nums">实收 {{ fmtMoney(Number(p.actual_amount ?? p.amount)) }} 元</span>
+            <span>{{ p.pay_method_label || payMethodLabel(p.pay_method || '') }}</span>
+            <span v-if="p.voucher_count">凭证 {{ p.voucher_count }} 张</span>
+            <span v-else>无凭证</span>
+          </div>
           <div v-if="p.note" class="text-[11px] text-muted-foreground">{{ p.note }}</div>
         </div>
       </div>
@@ -152,7 +159,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import MeterPhotoGallery from './MeterPhotoGallery.vue'
-import { arrearsOf, carryInOf, fmtMoney, isArrears, payableOf, type Bill, type BillItemDetail, type FeeItem } from '../api/rental'
+import { arrearsOf, carryInOf, fmtMoney, isArrears, payMethodLabel, payableOf, type Bill, type BillItemDetail, type FeeItem } from '../api/rental'
 import { coveredMonths, coveredPeriodText, cycleLabel, cycleShort as cycleShortFn } from '../utils/cycle'
 import type { ReceiptBillSnapshot } from '../stores/receipt'
 import { safeMaskedIDCard } from '../utils/receipt-text'
@@ -164,7 +171,21 @@ const props = defineProps<{
   /** 账单费用明细（内置 + 自定义收费项目，金额为 0 的项目不生成） */
   items: BillItemDetail[]
   /** 收款流水（按时间倒序） */
-  payments: { id: number; paid_at: string; amount: number; note: string; items: { key: string; name: string; amount: number }[] }[]
+  payments: {
+    id: number
+    paid_at: string
+    amount: number
+    note: string
+    items: { key: string; name: string; amount: number }[]
+    /** 实际到手金额（未填时后端回落到入账金额） */
+    actual_amount?: number
+    /** 登记时是否单独填过实收 */
+    actual_filled?: boolean
+    pay_method?: string
+    pay_method_label?: string
+    /** 收款凭证张数（截图/回单照片） */
+    voucher_count?: number
+  }[]
   /** 收费项目定义：把账单快照的排除 key 翻译成名称 */
   feeItems?: FeeItem[]
 }>()

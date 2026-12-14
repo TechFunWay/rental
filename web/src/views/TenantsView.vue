@@ -40,7 +40,7 @@
         <!-- 导出：派出所场景按当前筛选条件导出租户（只读操作，查看档即可见）；
              列表勾选了行时优先按勾选导出（2026-12-10 用户要求支持勾选条件）。 -->
         <button v-if="ledgerStore.canView('tenants')" class="btn-ghost" @click="exportList">导出{{ selectedIds.length ? `（已选 ${selectedIds.length}）` : '' }}</button>
-        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showImport = true">导入</button>
+        <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="router.push({ name: 'ImportTenants' })">导入</button>
         <!-- 粘贴识别：外网不通、登记链接打不开时，租客把资料微信发过来，在这里粘贴识别入库 -->
         <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showPaste = true">粘贴识别</button>
         <button v-if="ledgerStore.canEdit('bills')" class="btn-ghost" @click="openCustomOrder">合并欠账</button>
@@ -832,37 +832,7 @@
     </Modal>
 
     <!-- 批量导入弹窗 -->
-    <Modal v-model="showImport" title="导入租客（Excel / CSV 模板）">
-      <div class="space-y-4">
-        <p class="text-sm text-muted-foreground leading-relaxed">
-          上传 **.xlsx 或 .csv**（≤2MB），<b class="text-foreground">按表头名自动识别列，列顺序随意</b>，多出的列会忽略，所以系统导出的表可以直接导回来。房源需先在「房源管理」建档（可先用房源导入批量建档）；同房源同名在租租户按“非空覆盖、空值保留”更新，不会重复登记。
-        </p>
-        <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="downloadTenantTemplate">⬇ 下载导入模板</button>
-        <FilePick
-          accept=".xlsx,.csv"
-          :disabled="importing"
-          :label="importFileName || '点击选择 CSV 文件'"
-          hint="支持 .xlsx 或 .csv，≤2MB（Excel 直接保存为 xlsx 即可）"
-          @change="onPickImportFile"
-        />
-        <div v-if="importResult" class="rounded-xl border border-border p-4 text-sm space-y-2">
-          <div class="flex gap-4">
-            <span class="text-emerald-600 dark:text-emerald-400">新建 {{ importResult.created }}</span>
-            <span class="text-brand-600 dark:text-brand-300">更新 {{ importResult.updated }}</span>
-            <span class="text-destructive">失败 {{ importResult.failed }}</span>
-          </div>
-          <ul v-if="importResult.errors.length" class="text-xs text-destructive space-y-1 max-h-32 overflow-auto">
-            <li v-for="(e, i) in importResult.errors" :key="i">第 {{ e.line }} 行：{{ e.reason }}</li>
-          </ul>
-        </div>
-        <p v-if="importError" class="text-sm text-destructive">{{ importError }}</p>
-        <div class="flex gap-3">
-          <button class="btn-ghost flex-1" @click="showImport = false">关闭</button>
-          <button class="btn-brand flex-1" :disabled="importing" @click="doImport">{{ importing ? '导入中…' : '开始导入' }}</button>
-        </div>
-      </div>
-    </Modal>
-
+    <!-- 批量导入：上传 → 预览核对（可直接改数据、逐行选新增/更新）→ 确定后逐条导入，弹窗不关 -->
     <!-- 租户资料粘贴识别：租客微信发资料 → 粘贴解析成草稿 → 核对后批量入库 -->
     <TenantPasteModal v-model="showPaste" :communities="communityOptions" @imported="load(1)" />
 
@@ -933,6 +903,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useLedgerStore } from '../stores/ledger'
 import { ID_CARD_PATTERN, idCardHint } from '../utils/id-card'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -974,11 +945,11 @@ import { toast } from '../utils/toast'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import {
   checkoutTenant, createTenant, deleteAttachment, deleteContract, deleteTenant, downloadAttachment,
-  downloadContract, downloadTenantTemplate, exportTenants, fetchAttachmentBlob, fetchContractBlob, getAttachments,
+  downloadContract, exportTenants, fetchAttachmentBlob, fetchContractBlob, getAttachments,
   getContracts, getFeeItems, getAllRooms, getAllTenants, getTenants, getTenantApplications, getTenantMembers, fetchApplicationPhoto,
   getFirstBillStatus,
-  rejectTenantApplication, importTenants, updateTenant, uploadAttachments, uploadContracts,
-  type Contract, type FeeItem, type ImportResult, type RoomView, type Tenant, type TenantApplication,
+  rejectTenantApplication, updateTenant, uploadAttachments, uploadContracts,
+  type Contract, type FeeItem, type RoomView, type Tenant, type TenantApplication,
   type TenantAttachment, type TenantMember, type TenantMemberPayload, type SortOrder,
   type FirstBillStatus,
 } from '../api/rental'
@@ -989,6 +960,7 @@ import {
 import { billingIntervalText, cycleLabel, cycleMonths, normalizeCycle, payCycleOptions, type PayCycle } from '../utils/cycle'
 import { leaseEndDateStr } from '../utils/lease'
 
+const router = useRouter()
 const ledgerStore = useLedgerStore()
 
 type TenantRow = Tenant & { checkout_settlement_id?: number }
@@ -1147,50 +1119,13 @@ watch(
 
 // ---------- 批量导入 ----------
 
-const showImport = ref(false)
-const importing = ref(false)
-const importError = ref('')
-const importResult = ref<ImportResult | null>(null)
-const importFile = ref<File | null>(null)
-const importFileName = computed(() => importFile.value?.name || '')
-
+// 批量导入改由 /admin/import/* 独立页面承载（2026-12-14 用户反馈弹窗显示不全），
+// 返回列表时页面重挂载、自动刷新。
 // ---------- 粘贴识别（租客微信发资料 → 解析草稿 → 核对后入库） ----------
 
 const showPaste = ref(false)
 
-function onPickImportFile(files: File[]) {
-  importFile.value = files[0] ?? null
-  importResult.value = null
-  importError.value = ''
-}
 
-async function doImport() {
-  const file = importFile.value
-  if (!file) {
-    importError.value = '请先选择 CSV 文件'
-    return
-  }
-  importing.value = true
-  importError.value = ''
-  importResult.value = null
-  try {
-    const res = await importTenants(file)
-    const env = res.data as unknown as { code: number; message: string; data?: ImportResult }
-    if (env?.code === 0) {
-      importResult.value = env.data ?? { created: 0, updated: 0, failed: 0, errors: [] }
-      await load(1)
-    } else {
-      importError.value = env?.message || '导入失败'
-    }
-  } catch (err) {
-    // 后端会返回具体原因（表头哪列不对、第几行哪个字段不合法），直接透出，
-    // 不要再笼统提示「请检查文件格式」（2026-12-11 用户反馈）。
-    const anyErr = err as { response?: { data?: { message?: string } }; message?: string }
-    importError.value = anyErr?.response?.data?.message || anyErr?.message || '导入失败，请稍后重试'
-  } finally {
-    importing.value = false
-  }
-}
 
 // ---------- 收费项目勾选 ----------
 

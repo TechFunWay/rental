@@ -26,6 +26,7 @@ package rental
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -488,6 +489,71 @@ func ledgerExists(db *gorm.DB, ledgerID uint) bool {
 }
 
 // ledgerHasBusinessData 台账里是否已经有业务数据（删台账/删账号的前置检查）。
+// ledgerDeleteStats 统计台账里各类业务数据条数，供删除二次确认弹窗展示（方案 A）。
+// 只数用户能直观理解的几类；返回按固定顺序的 [{key,label,count}]，0 也保留，
+// 前端据此决定要不要提示「含收款记录」这类高危信息。
+func ledgerDeleteStats(db *gorm.DB, ledgerID uint) []gin.H {
+	specs := []struct {
+		key   string
+		label string
+		table string
+	}{
+		{"rooms", "房源", "rooms"},
+		{"tenants", "租户", "tenants"},
+		{"contracts", "合同", "contracts"},
+		{"bills", "账单", "bills"},
+		{"payments", "收款流水", "payments"},
+		{"meter_records", "抄表记录", "meter_records"},
+		{"vouchers", "收款凭证", "payment_vouchers"},
+		{"attachments", "附件", "tenant_attachments"},
+	}
+	out := make([]gin.H, 0, len(specs))
+	for _, sp := range specs {
+		exists, err := tableExistsChecked(db, sp.table)
+		if err != nil || !exists {
+			continue
+		}
+		var n int64
+		if err := db.Table(sp.table).Where("org_id = ?", ledgerID).Count(&n).Error; err != nil {
+			continue
+		}
+		out = append(out, gin.H{"key": sp.key, "label": sp.label, "count": n})
+	}
+	return out
+}
+
+// purgeLedgerBusinessDataTx 级联删除台账内全部业务数据（方案 A：整台账作废）。
+// 逐张 ledgerScopedTables 按 org_id 删除；这些表都以 org_id 归属台账，与删除守卫同一清单，
+// 保证「守卫拦得住的」和「级联删得掉的」完全一致，不会删一半留孤儿。
+func purgeLedgerBusinessDataTx(tx *gorm.DB, ledgerID uint) error {
+	for _, t := range ledgerScopedTables {
+		exists, err := tableExistsChecked(tx, t)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		if err := tx.Table(t).Where("org_id = ?", ledgerID).Delete(nil).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// enqueueLedgerTreeCleanup 把台账的附件与合同目录整体入清理待办（仅 id>0）。
+// 0 号公共台账文件平铺在根目录，不能整目录删，这里直接跳过（其台账也不可删，见 handleLedgerDelete）。
+func enqueueLedgerTreeCleanup(tx *gorm.DB, ledgerID uint) error {
+	if ledgerID == LegacySharedLedgerID {
+		return nil
+	}
+	rel := fmt.Sprintf("ledger-%d", ledgerID)
+	jobs := []FileCleanupOutbox{
+		{Kind: fileCleanupAttachmentTree, LedgerID: ledgerID, RelativePath: rel},
+		{Kind: fileCleanupContractTree, LedgerID: ledgerID, RelativePath: rel},
+	}
+	return enqueueFileCleanups(tx, jobs)
+}
 func ledgerHasBusinessData(db *gorm.DB, ledgerID uint) (bool, error) {
 	for _, t := range ledgerScopedTables {
 		exists, err := tableExistsChecked(db, t)
@@ -498,7 +564,14 @@ func ledgerHasBusinessData(db *gorm.DB, ledgerID uint) (bool, error) {
 			continue
 		}
 		var n int64
-		if err := db.Table(t).Where("org_id = ?", ledgerID).Count(&n).Error; err != nil {
+		cq := db.Table(t).Where("org_id = ?", ledgerID)
+		// 内置收费项目是台账开箱即用的配置（打开账单页/导入即惰性 seed），不是业务数据：
+		// 计入守卫会让「只 seed 过内置项」的空台账永远删不掉，而内置项又不可删除，
+		// 报错文案成了死循环（2026-12-14 导入页面版验证实测）。自定义项目仍算数据。
+		if t == "fee_items" {
+			cq = cq.Where("built_in = ?", false)
+		}
+		if err := cq.Count(&n).Error; err != nil {
 			return false, err
 		}
 		if n > 0 {

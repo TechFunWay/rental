@@ -163,6 +163,12 @@ type Payment struct {
 	BillID    uint      `gorm:"index" json:"bill_id"`
 	PaidAt    time.Time `json:"paid_at"`
 	Amount    float64   `json:"amount"`
+	// ActualAmount 实际到手金额（2026-12-13 粉丝需求：微信转账抹掉小数点）。
+	// 0 = 登记时未单独填写，等同 Amount；只参与「按实收」统计口径，不参与账单核销，
+	// 所以 SUM(amount) = bills.paid_amount 这条不变式与历史报表数字都不受影响。
+	ActualAmount float64 `gorm:"column:actual_amount;default:0" json:"actual_amount"`
+	// PayMethod 收款方式：wechat / alipay / bank / cash / transfer；空 = 未记录（老数据）。
+	PayMethod string    `gorm:"column:pay_method;size:20;default:''" json:"pay_method"`
 	Items     string    `gorm:"default:[]" json:"-"`
 	Note      string    `json:"note"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1103,7 +1109,7 @@ type paymentRow struct {
 
 const paymentExportMaxRows = 10000
 
-var paymentExportHeader = []string{"收款时间", "房号", "租户", "账期", "缴费明细", "金额（元）", "备注"}
+var paymentExportHeader = []string{"收款时间", "房号", "租户", "账期", "缴费明细", "入账金额（元）", "实收金额（元）", "收款方式", "凭证张数", "备注"}
 
 // buildPaymentQuery 集中收款列表/导出的筛选与台账范围，确保「列表看到什么，导出就是什么」。
 func buildPaymentQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
@@ -1137,6 +1143,14 @@ func buildPaymentQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
 		// 直收款（bill_id=0）不挂房源，按房源筛选时自然排除
 		query = query.Where("bills.room_id = ?", roomID)
 	}
+
+	// 收款方式（2026-12-13 粉丝需求）：只认白名单里的值，认不出就不筛。
+	if raw := strings.TrimSpace(c.Query("pay_method")); raw != "" {
+		if key, msg := normalizePaymentMethod(raw); msg == "" {
+			query = query.Where("payments.pay_method = ?", key)
+		}
+	}
+
 	query = applyRoomDimensionFilters(db, c, query, "bills.room_id")
 	return query, false
 }
@@ -1173,17 +1187,54 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "查询收款记录失败")
 			return
 		}
-		// 明细 JSON 解析成结构化 items 供前端直接渲染。
+		// 明细 JSON 解析成结构化 items 供前端直接渲染；同时带出实收、收款方式与凭证数，
+		// 让收款记录页不用为每行再发一次凭证请求。
+		ids := make([]uint, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		counts := paymentVoucherCounts(db, ids)
+		basis := paymentStatBasisFromRequest(db, c)
 		result := make([]gin.H, 0, len(rows))
 		for _, row := range rows {
 			result = append(result, gin.H{
 				"id": row.ID, "bill_id": row.BillID, "paid_at": row.PaidAt,
 				"amount": row.Amount, "note": row.Note,
-				"items":   paymentItems(row.Items),
-				"room_no": row.RoomNo, "tenant_name": row.TenantName, "period": row.Period,
+				"actual_amount":  paymentActualOf(row.Amount, row.ActualAmount),
+				"actual_filled":  row.ActualAmount > 0,
+				"pay_method":     row.PayMethod,
+				"pay_method_label": paymentMethodLabel(row.PayMethod),
+				"voucher_count":  counts[row.ID],
+				"items":    paymentItems(row.Items),
+				"room_no":  row.RoomNo, "tenant_name": row.TenantName, "period": row.Period,
 			})
 		}
-		response.SuccessPage(c, result, total, page, pageSize)
+		// 全量合计（不是本页）：按当前筛选条件一次聚合，口径由 basis 决定。
+		sumQuery, sumEmpty := buildPaymentQuery(db, c)
+		sumPaid, sumActual := 0.0, 0.0
+		if !sumEmpty {
+			var sums struct {
+				Paid   float64 `gorm:"column:paid"`
+				Actual float64 `gorm:"column:actual"`
+			}
+			if err := sumQuery.Select("COALESCE(SUM(payments.amount), 0) as paid, COALESCE(SUM(CASE WHEN payments.actual_amount > 0 THEN payments.actual_amount ELSE payments.amount END), 0) as actual").Scan(&sums).Error; err != nil {
+				response.ErrorInternal(c, "统计收款合计失败")
+				return
+			}
+			sumPaid, sumActual = round2(sums.Paid), round2(sums.Actual)
+		}
+		response.Success(c, gin.H{
+			"items":    result,
+			"total":    total,
+			"page":     page,
+			"pageSize": pageSize,
+			"summary": gin.H{
+				"basis":          basis,
+				"paid":           sumPaid,
+				"actual":         sumActual,
+				"basis_amount":   pickBasisAmount(basis, sumPaid, sumActual),
+			},
+		})
 	}
 }
 
@@ -1229,6 +1280,11 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		formatter := loadMeterDisplayFormatter(db)
+		exportIDs := make([]uint, 0, len(payments))
+		for _, row := range payments {
+			exportIDs = append(exportIDs, row.ID)
+		}
+		counts := paymentVoucherCounts(db, exportIDs)
 		for _, row := range payments {
 			paidAt := ""
 			if !row.PaidAt.IsZero() {
@@ -1237,7 +1293,11 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			rows = append(rows, []string{
 				paidAt, row.RoomNo, row.TenantName, row.Period,
 				paymentItemsText(paymentItems(row.Items), formatter),
-				formatter.exportAmount(row.Amount), row.Note,
+				formatter.exportAmount(row.Amount),
+				formatter.exportAmount(paymentActualOf(row.Amount, row.ActualAmount)),
+				paymentMethodLabel(row.PayMethod),
+				fmt.Sprintf("%d", counts[row.ID]),
+				row.Note,
 			})
 		}
 		writeCSV(c, utils.ExportFilename("rental_payments", "csv"), rows)
@@ -1261,7 +1321,7 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 		if len(ledgerIDs) == 0 {
 			response.Success(c, gin.H{
 				"series": []gin.H{}, "items": []gin.H{},
-				"summary": gin.H{"billed": 0, "received": 0, "arrears": 0, "rate": 0},
+				"summary": gin.H{"billed": 0, "received": 0, "arrears": 0, "rate": 0, "basis": paymentStatBasisFromRequest(db, c)},
 			})
 			return
 		}
@@ -1295,7 +1355,10 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 		// 已转移来源单的历史收款退出活跃口径，否则合并单会同时继承来源欠款
 		//又与历史收款重复比较，出现收缴率超过 100%。bill_id=0 的独立收款保留。
 		activeBills := activeBillScope(db.Model(&Bill{})).Select("id")
-		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM(amount) as paid").
+		// 统计口径：默认按入账金额（与历史报表一致）；切到实收后按实际到手金额，
+		// 未填实收的老流水自动回落到入账金额，因此两种口径的合计差额就是抹零/短款。
+		basis := paymentStatBasisFromRequest(db, c)
+		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM(" + paymentAmountExpr(basis) + ") as paid").
 			Where("paid_at >= ?", start).
 			Where("org_id IN ?", ledgerIDs).
 			Where("(bill_id = 0 OR bill_id IN (?))", activeBills).
@@ -1369,6 +1432,8 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 			"summary": gin.H{
 				"billed": sumBilled, "received": sumReceived,
 				"arrears": arrears, "rate": rate,
+				// basis 回给前端，切换下拉要显示当前用的是哪个口径。
+				"basis": basis,
 			},
 		})
 	}

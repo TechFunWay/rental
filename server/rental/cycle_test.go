@@ -734,7 +734,6 @@ func TestAnnualCycleAnchorBilling(t *testing.T) {
 	}
 }
 
-
 // TestBillTypeFilterAllCycles bill_type 筛选接受四周期值（回归：此前只认
 // monthly/quarterly，半年付/年付账单会被筛丢）。
 func TestBillTypeFilterAllCycles(t *testing.T) {
@@ -927,5 +926,26 @@ func TestDispatchWithoutBindings(t *testing.T) {
 	env.db.Model(&notify.NotifyLog{}).Count(&logs)
 	if logs != 0 {
 		t.Errorf("notify logs = %d, want 0（未绑定渠道不应产生发送记录）", logs)
+	}
+}
+
+// TestPaymentDigestTextWithCommunity issue #18：多小区同房号时推送必须带小区名，
+// 否则房东会以为推送了错误的房间；没填小区的房保持只写房号（老文案不变）。
+func TestPaymentDigestTextWithCommunity(t *testing.T) {
+	items := []PaymentDueItem{
+		{RoomNo: "101", Community: "东区", TenantName: "张三", PayCycle: payCycleMonthly, PayDay: 1,
+			Period: "2026-12", Months: 1, DueDate: "2026-12-01", DaysLeft: 1, ExpectedAmount: 1000},
+		{RoomNo: "101", Community: "西区", TenantName: "李四", PayCycle: payCycleMonthly, PayDay: 1,
+			Period: "2026-12", Months: 1, DueDate: "2026-12-01", DaysLeft: 1, ExpectedAmount: 1200},
+		{RoomNo: "404", TenantName: "王五", PayCycle: payCycleMonthly, PayDay: 1,
+			Period: "2026-12", Months: 1, DueDate: "2026-12-01", DaysLeft: 1, ExpectedAmount: 900},
+	}
+	body := paymentDigestMessage(items).Body
+	if !strings.Contains(body, "东区 101") || !strings.Contains(body, "西区 101") {
+		t.Fatalf("同名房号必须靠小区区分：%q", body)
+	}
+	// 无小区的老数据：行首仍是「· 404 」，不带前导空格
+	if !strings.Contains(body, "· 404 王五") {
+		t.Fatalf("无小区时保持旧文案：%q", body)
 	}
 }

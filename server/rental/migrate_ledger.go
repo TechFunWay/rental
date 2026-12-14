@@ -39,7 +39,7 @@ var ledgerScopedTables = []string{
 	"rooms", "tenants", "tenant_members", "contracts", "tenant_attachments", "tenant_fee_items",
 	"tenant_applications", "room_applications", "tenant_change_requests",
 	"meter_records", "meter_photos", "room_photos", "room_items", "room_item_photos",
-	"bills", "bill_items", "payments", "bill_payment_requests", "fee_items", "lease_renewals",
+	"bills", "bill_items", "payments", "payment_vouchers", "bill_payment_requests", "fee_items", "lease_renewals",
 	"checkout_settlements", "checkout_settlement_items", "custom_order_sources", "custom_order_payment_requests",
 	"rental_custom_meters", "rental_custom_meter_readings",
 	"rental_custom_meter_allocations", "rental_custom_meter_shares",

@@ -181,7 +181,14 @@ func seedBusinessConfigs(db *gorm.DB) error {
 	if err := seedMeterDueFirstConfig(db); err != nil {
 		return err
 	}
-	return seedBillDueFirstConfig(db)
+	if err := seedBillDueFirstConfig(db); err != nil {
+		return err
+	}
+	// 租客导入的同人识别与自动建档口径（2026-12-13 用户要求）。
+	if err := seedTenantImportConfigs(db); err != nil {
+		return err
+	}
+	return seedPaymentStatConfig(db)
 }
 
 // seedBillDueFirstConfig 幂等补种「账单按租约到期优先」开关。

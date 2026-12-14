@@ -137,6 +137,40 @@ func TestAdminCannotSetSuper(t *testing.T) {
 	}
 }
 
+// TestSetSuperRejectsInactiveTarget 停用账号不能接任唯一超管：原超管会被降级并清空权限，
+// 若目标又登不进管理后台，系统就再也没有可用的超管了。
+func TestSetSuperRejectsInactiveTarget(t *testing.T) {
+	env := setupPermEnv(t)
+	actor := env.makeUser("super-actor", RoleAdmin, true, nil)
+	target := env.makeUser("inactive-target", RoleAdmin, false, nil)
+	if err := env.db.Model(&database.User{}).Where("id = ?", target.ID).Update("status", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", actor.ID)
+		c.Set("role", actor.Role)
+		c.Next()
+	})
+	r.PUT("/admins/:id/super", handleSetSuper(env.db))
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/admins/%d/super", target.ID), strings.NewReader(`{"super":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("停用账号升超管应 400，实得 %d %s", w.Code, w.Body.String())
+	}
+	var actorAfter, targetAfter database.User
+	env.db.First(&actorAfter, actor.ID)
+	env.db.First(&targetAfter, target.ID)
+	if !actorAfter.IsSuper || targetAfter.IsSuper {
+		t.Fatalf("拒绝后超管归属不应变化: actor=%v target=%v", actorAfter.IsSuper, targetAfter.IsSuper)
+	}
+}
+
 // TestCancelSuperClearsPerms 取消超管身份后同时清空旧权限，必须由超管重新授权。
 func TestCancelSuperClearsPerms(t *testing.T) {
 	env := setupPermEnv(t)

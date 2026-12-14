@@ -99,6 +99,11 @@ const router = createRouter({
         { path: 'rooms', name: 'RentalRooms', component: () => import('../views/RoomsView.vue'), meta: { requiresAccess: true, module: 'rooms' } },
         { path: 'tenants', name: 'RentalTenants', component: () => import('../views/TenantsView.vue'), meta: { requiresAccess: true, module: 'tenants' } },
         { path: 'bills', name: 'RentalBills', component: () => import('../views/BillsView.vue'), meta: { requiresAccess: true, module: 'bills' } },
+        // 批量导入独立页面（2026-12-14 用户反馈弹窗显示不全）：三种导入共用一个视图，
+        // kind 与权限模块走 meta，与对应列表页门禁同口径。
+        { path: 'import/tenants', name: 'ImportTenants', component: () => import('../views/ImportPreviewView.vue'), meta: { requiresAccess: true, module: 'tenants', importKind: 'tenants' } },
+        { path: 'import/rooms', name: 'ImportRooms', component: () => import('../views/ImportPreviewView.vue'), meta: { requiresAccess: true, module: 'rooms', importKind: 'rooms' } },
+        { path: 'import/bills', name: 'ImportBills', component: () => import('../views/ImportPreviewView.vue'), meta: { requiresAccess: true, module: 'bills', importKind: 'bills' } },
         { path: 'meters', name: 'RentalMeters', component: () => import('../views/MeterRecordsView.vue'), meta: { requiresAccess: true, module: 'meters' } },
         { path: 'meters/custom', name: 'RentalCustomMeters', component: () => import('../views/CustomMetersView.vue'), meta: { requiresAccess: true, module: 'meters' } },
         { path: 'payments', name: 'RentalPayments', component: () => import('../views/PaymentsView.vue'), meta: { requiresAccess: true, module: 'payments' } },

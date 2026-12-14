@@ -341,19 +341,23 @@ type Bill struct {
 	CoverageEnd   string `json:"coverage_end"`
 	// BillingAnchorDay 出账日锚点快照（0=老数据未知）。首期短周期后续接周期时
 	// 需要知道原锚点，不能从 CoverageStart 的“日”反推（首期起点是入住日）。
-	BillingAnchorDay int     `gorm:"default:0" json:"billing_anchor_day"`
-	CalculationMode  string  `gorm:"size:20;default:'auto'" json:"calculation_mode"`
-	RoomNo           string  `gorm:"not null" json:"room_no"`
-	Community        string  `gorm:"-" json:"community"`
-	TenantName       string  `json:"tenant_name"`
-	Rent             float64 `json:"rent"`
-	WaterLast        float64 `json:"water_last"`
-	WaterNow         float64 `json:"water_now"`
-	ElecLast         float64 `json:"elec_last"`
-	ElecNow          float64 `json:"elec_now"`
-	GasLast          float64 `json:"gas_last"`
-	GasNow           float64 `json:"gas_now"`
-	PayCycle         string  `gorm:"default:monthly" json:"pay_cycle"` // 开票快照：monthly 月付 / quarterly 季付
+	BillingAnchorDay int    `gorm:"default:0" json:"billing_anchor_day"`
+	CalculationMode  string `gorm:"size:20;default:'auto'" json:"calculation_mode"`
+	RoomNo           string `gorm:"not null" json:"room_no"`
+	Community        string `gorm:"-" json:"community"`
+	// ActualReceived 实收合计（2026-12-14 用户要求：收款单据也要显示实收金额）：
+	// 该账单全部收款流水按「填了实收取实收、未填取入账」求和，由读取接口现算、不落库；
+	// 等于 paid_amount 时前端不加行，老单据外观与历史数据完全不变。
+	ActualReceived float64 `gorm:"-" json:"actual_received"`
+	TenantName     string  `json:"tenant_name"`
+	Rent           float64 `json:"rent"`
+	WaterLast      float64 `json:"water_last"`
+	WaterNow       float64 `json:"water_now"`
+	ElecLast       float64 `json:"elec_last"`
+	ElecNow        float64 `json:"elec_now"`
+	GasLast        float64 `json:"gas_last"`
+	GasNow         float64 `json:"gas_now"`
+	PayCycle       string  `gorm:"default:monthly" json:"pay_cycle"` // 开票快照：monthly 月付 / quarterly 季付
 
 	// CycleBilling 开票快照：这张单是否按「整单一个缴费周期」出的（见
 	// Tenant.CycleBilling）。为 true 时包月水费按周期月数计，覆盖区间恒为
@@ -895,6 +899,7 @@ func setupRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	setupMeterRoutes(scoped, db)
 	setupCustomMeterRoutes(scoped, db)
 	setupMeterPhotoRoutes(scoped, db)
+	setupPaymentVoucherRoutes(scoped, db)
 	setupBillRoutes(scoped, db)
 	setupCustomOrderRoutes(scoped, db)
 	setupDataRoutes(scoped, db)
