@@ -157,12 +157,12 @@ type BillItem struct {
 // Payment 收款流水。Items 是 []PaymentItem 的 JSON：某次收款缴了哪些项目、
 // 各缴了多少；空数组表示升级前的历史收款（未按项目分摊）。
 type Payment struct {
-	ID        uint      `gorm:"primarykey" json:"id"`
-	UserID    uint      `gorm:"index" json:"-"`
-	LedgerID  uint      `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
-	BillID    uint      `gorm:"index" json:"bill_id"`
-	PaidAt    time.Time `json:"paid_at"`
-	Amount    float64   `json:"amount"`
+	ID       uint      `gorm:"primarykey" json:"id"`
+	UserID   uint      `gorm:"index" json:"-"`
+	LedgerID uint      `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"` // 归属台账
+	BillID   uint      `gorm:"index" json:"bill_id"`
+	PaidAt   time.Time `json:"paid_at"`
+	Amount   float64   `json:"amount"`
 	// ActualAmount 实际到手金额（2026-12-13 粉丝需求：微信转账抹掉小数点）。
 	// 0 = 登记时未单独填写，等同 Amount；只参与「按实收」统计口径，不参与账单核销，
 	// 所以 SUM(amount) = bills.paid_amount 这条不变式与历史报表数字都不受影响。
@@ -688,6 +688,14 @@ func snapshotLedgerReceiptHidden(db *gorm.DB, ledgerID uint, items []BillItem) e
 	return nil
 }
 
+// billAmountMeterDetail 是「按账单金额计费」时的计费说明：金额照官方账单，
+// 但上期/本期读数与用量照旧列出，租户能核对用量（2026-12-15 粉丝群反馈）。
+func billAmountMeterDetail(last, now float64, unit string, amount float64) string {
+	return "读数 " + fmtAmount(last) + " → " + fmtAmount(now) + " " + unit +
+		" · 用量 " + fmtAmount(usage(last, now)) + " " + unit +
+		" · 按账单金额 " + fmtAmount(amount) + " 元"
+}
+
 // billBuiltInItems 由 bills 固定列生成内置六项明细（金额为 0 的项不生成，
 // 让"该账单收哪些项目"一目了然）。
 func billBuiltInItems(db *gorm.DB, b Bill) []BillItem {
@@ -718,7 +726,10 @@ func billBuiltInItems(db *gorm.DB, b Bill) []BillItem {
 	} else if b.WaterFee > 0 {
 		detail := "读数 " + fmtAmount(b.WaterLast) + " → " + fmtAmount(b.WaterNow) + " 吨 · 单价 " + fmtAmount(b.WaterPrice) + " 元/吨"
 		if b.BillWaterAmount > 0 {
-			detail = "按账单金额 " + fmtAmount(b.BillWaterAmount) + " 元（读数仅留存）"
+			// 按账单金额计费时，金额不按读数换算（阶梯价/附加费），但租户仍要能对上
+			// 「上期、本期读数、用了多少」——2026-12-15 粉丝群反馈：PDF 账单里
+			// 原来只剩一句「按账单金额 X 元（读数仅留存）」，把读数丢了。
+			detail = billAmountMeterDetail(b.WaterLast, b.WaterNow, "吨", b.BillWaterAmount)
 		}
 		items = append(items, BillItem{FeeKey: feeKeyWater, Name: "水费", Kind: feeKindMeter,
 			Amount: b.WaterFee, Cycle: payCycleMonthly, Detail: detail})
@@ -734,7 +745,11 @@ func billBuiltInItems(db *gorm.DB, b Bill) []BillItem {
 				" · 合计 " + fmtAmount(b.ElecLast) + "→" + fmtAmount(b.ElecNow) + " 度"
 		}
 		if b.BillElecAmount > 0 {
-			detail = "按账单金额 " + fmtAmount(b.BillElecAmount) + " 元（读数仅留存）"
+			if b.ElecTou {
+				detail += " · 按账单金额 " + fmtAmount(b.BillElecAmount) + " 元"
+			} else {
+				detail = billAmountMeterDetail(b.ElecLast, b.ElecNow, "度", b.BillElecAmount)
+			}
 		}
 		items = append(items, BillItem{FeeKey: feeKeyElec, Name: "电费", Kind: feeKindMeter,
 			Amount: b.ElecFee, Cycle: payCycleMonthly,
@@ -743,7 +758,7 @@ func billBuiltInItems(db *gorm.DB, b Bill) []BillItem {
 	if b.GasFee > 0 {
 		detail := "读数 " + fmtAmount(b.GasLast) + " → " + fmtAmount(b.GasNow) + " 方 · 单价 " + fmtAmount(b.GasPrice) + " 元/方"
 		if b.BillGasAmount > 0 {
-			detail = "按账单金额 " + fmtAmount(b.BillGasAmount) + " 元（读数仅留存）"
+			detail = billAmountMeterDetail(b.GasLast, b.GasNow, "方", b.BillGasAmount)
 		}
 		items = append(items, BillItem{FeeKey: feeKeyGas, Name: "燃气费", Kind: feeKindMeter,
 			Amount: b.GasFee, Cycle: payCycleMonthly,
@@ -1200,13 +1215,13 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 			result = append(result, gin.H{
 				"id": row.ID, "bill_id": row.BillID, "paid_at": row.PaidAt,
 				"amount": row.Amount, "note": row.Note,
-				"actual_amount":  paymentActualOf(row.Amount, row.ActualAmount),
-				"actual_filled":  row.ActualAmount > 0,
-				"pay_method":     row.PayMethod,
+				"actual_amount":    paymentActualOf(row.Amount, row.ActualAmount),
+				"actual_filled":    row.ActualAmount > 0,
+				"pay_method":       row.PayMethod,
 				"pay_method_label": paymentMethodLabel(row.PayMethod),
-				"voucher_count":  counts[row.ID],
-				"items":    paymentItems(row.Items),
-				"room_no":  row.RoomNo, "tenant_name": row.TenantName, "period": row.Period,
+				"voucher_count":    counts[row.ID],
+				"items":            paymentItems(row.Items),
+				"room_no":          row.RoomNo, "tenant_name": row.TenantName, "period": row.Period,
 			})
 		}
 		// 全量合计（不是本页）：按当前筛选条件一次聚合，口径由 basis 决定。
@@ -1229,10 +1244,10 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 			"page":     page,
 			"pageSize": pageSize,
 			"summary": gin.H{
-				"basis":          basis,
-				"paid":           sumPaid,
-				"actual":         sumActual,
-				"basis_amount":   pickBasisAmount(basis, sumPaid, sumActual),
+				"basis":        basis,
+				"paid":         sumPaid,
+				"actual":       sumActual,
+				"basis_amount": pickBasisAmount(basis, sumPaid, sumActual),
 			},
 		})
 	}
@@ -1358,7 +1373,7 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 		// 统计口径：默认按入账金额（与历史报表一致）；切到实收后按实际到手金额，
 		// 未填实收的老流水自动回落到入账金额，因此两种口径的合计差额就是抹零/短款。
 		basis := paymentStatBasisFromRequest(db, c)
-		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM(" + paymentAmountExpr(basis) + ") as paid").
+		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM("+paymentAmountExpr(basis)+") as paid").
 			Where("paid_at >= ?", start).
 			Where("org_id IN ?", ledgerIDs).
 			Where("(bill_id = 0 OR bill_id IN (?))", activeBills).

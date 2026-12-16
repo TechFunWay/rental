@@ -1,6 +1,6 @@
 <template>
   <!-- 收费单据：弹窗内预览，打印时仅保留本节点 -->
-  <div ref="receiptEl" class="receipt-wrap">
+  <div ref="receiptEl" class="receipt-wrap" :class="{ 'receipt-pdf-mode': pdf }">
     <div class="receipt surface rounded-2xl">
       <div class="px-6 py-7">
         <!-- 抬头 -->
@@ -73,7 +73,15 @@
               押金与自定义项只在「项目 + 金额」两列有值（其余列用 — 占位）。
             -->
             <tr v-for="row in receiptRows" :key="row.key">
-              <td class="receipt-td">{{ row.name }}</td>
+              <td class="receipt-td">
+                {{ row.name }}
+                <!-- 自定义表（issue #19）：单据上补一行读数/用量/单价/人头说明。
+                     内置水电燃气走的是真正的读数列，只有自定义表放在项目名下。 -->
+                <div
+                  v-if="!row.isReading && row.kind === 'meter' && row.detail"
+                  class="mt-0.5 text-[11px] font-normal leading-snug text-muted-foreground break-words"
+                >{{ row.detail }}</div>
+              </td>
               <template v-if="row.isReading">
                 <td v-if="show('readings')" class="receipt-td text-right tabular-nums">{{ row.lastText }}</td>
                 <td v-if="show('readings')" class="receipt-td text-right tabular-nums">{{ row.nowText }}</td>
@@ -200,6 +208,10 @@ const props = defineProps<{
   property: PropertyMeta
   /** 不传时保持旧版默认；房东侧由 SettingsView 保存的用户偏好传入。 */
   settings?: ReceiptSettings
+  /** 是否把自身克隆进 #print-root 供 Ctrl+P 打印；PDF 渲染用的隐藏副本传 false，避免重复打印页 */
+  printStage?: boolean
+  /** PDF 渲染：无视 viewport 的移动端断点，固定输出桌面表格版式 */
+  pdf?: boolean
   /** 后端费用明细（含自定义收费项目）；没有时回退由 bills 固定列生成 */
   items?: {
     key: string; name: string; kind: string; amount: number; detail: string
@@ -224,7 +236,7 @@ const maskedID = safeMaskedIDCard
 const receiptEl = ref<HTMLElement | null>(null)
 let removeStaged: (() => void) | null = null
 onMounted(() => {
-  if (receiptEl.value) removeStaged = appendPrintPage(receiptEl.value)
+  if (receiptEl.value && props.printStage !== false) removeStaged = appendPrintPage(receiptEl.value)
 })
 onBeforeUnmount(() => {
   removeStaged?.()
@@ -257,6 +269,7 @@ const today = computed(() => new Date().toISOString().slice(0, 10))
 interface ReceiptRow {
   key: string
   name: string
+  kind?: string
   detail: string
   amount: number
   isReading: boolean
@@ -347,7 +360,7 @@ const receiptRows = computed<ReceiptRow[]>(() => {
       } else if (it.key === 'gas') {
         rows.push(reading('gas', it.name, b.gas_last, b.gas_now, b.gas_price, it.amount, false))
       } else {
-        rows.push({ key: it.key, name: it.name, detail: it.detail, amount: it.amount, isReading: false })
+        rows.push({ key: it.key, name: it.name, kind: it.kind, detail: it.detail, amount: it.amount, isReading: false })
       }
     }
     if (hiddenTotal > 0) {
@@ -432,10 +445,12 @@ function fmtDate(s: string): string {
   @apply min-w-0 space-y-1.5;
 }
 .receipt-dates {
-  @apply min-w-0 justify-self-end pr-1 sm:pr-3;
+  /* 2026-12-15 粉丝反馈：收据基本信息的值都靠右、左右两栏错开，看着不齐。
+     标签后紧跟值、整组从左往右排（数值列仍保持右对齐，方便核对金额）。 */
+  @apply min-w-0 justify-self-start pr-1 sm:pr-3;
   display: grid;
   grid-template-columns: auto auto;
-  justify-content: end;
+  justify-content: start;
   column-gap: 1rem;
   row-gap: 0.375rem;
 }
@@ -449,7 +464,7 @@ function fmtDate(s: string): string {
    此前 truncate 会直接显示省略号、打印出来也缺字（2026-12-10 用户反馈打印显示不全）。 */
 .receipt-value {
   /* flex-1：占满标签右侧的剩余宽度，窄纸（58mm）下按行宽换行，而不是被挤成一行一个字。 */
-  @apply text-right min-w-0 flex-1;
+  @apply text-left min-w-0 flex-1;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -469,6 +484,13 @@ function fmtDate(s: string): string {
 .receipt-td.tabular-nums {
   white-space: nowrap;
 }
+
+/* PDF 渲染（BillPdfModal / 单张保存 PDF）：html2canvas 不吃 @media print，
+   手机视口下也不能退成卡片版——固定在 794px A4 画布上输出桌面表格版式。 */
+.receipt-pdf-mode .receipt-table { display: table !important; }
+.receipt-pdf-mode .receipt-mobile { display: none !important; }
+.receipt-pdf-mode .receipt-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
+.receipt-pdf-mode .receipt-dates { justify-self: start !important; }
 
 /* 打印：页面隔离由 print-root.ts（body 直属 #print-root + display 隔离）负责，
    这里只管单据本体——强制输出表格版明细、隐藏手机卡片、打印配色。

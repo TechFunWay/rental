@@ -498,7 +498,14 @@ func verifyUpgradeGuardSnapshotFile(snapshotPath, wantSHA256 string) error {
 		return fmt.Errorf("升级前快照校验和不匹配")
 	}
 
-	dsn := (&url.URL{Scheme: "file", Path: snapshotPath}).String() + "?mode=ro"
+	// 相对数据目录（默认 ./data）下 url.URL{Path: "data/x.db"} 会生成
+	// file:data/x.db，被 SQLite 当成 host=authority → invalid uri authority。
+	// 两个快照只读连接都必须先转成绝对路径再拼 file URL。
+	absSnapshot, absErr := filepath.Abs(snapshotPath)
+	if absErr != nil {
+		return fmt.Errorf("解析升级前快照路径失败: %w", absErr)
+	}
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absSnapshot)}).String() + "?mode=ro"
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return fmt.Errorf("打开升级前快照失败: %w", err)
@@ -555,7 +562,14 @@ func validateUpgradeGuardFiles(dataDir string, meta *upgradeGuardMetadata) error
 func validateUpgradeGuardFilesAtRoot(root, dataDir string, meta *upgradeGuardMetadata, requireRoots bool) error {
 	manifestPath := meta.FilesManifest
 	if !filepath.IsAbs(manifestPath) {
-		manifestPath = filepath.Join(dataDir, manifestPath)
+		// 相对路径是相对进程工作目录保存的（CreateUpgradeSnapshot 直接用
+		// dataDir 拼路径，dataDir 可能是默认的 ./data）。再 Join(dataDir)
+		// 会变成 data/data/...，升级校验直接找不到清单。按 cwd 转绝对路径。
+		manifestAbs, err := filepath.Abs(manifestPath)
+		if err != nil {
+			return err
+		}
+		manifestPath = manifestAbs
 	}
 	manifestAbs, err := filepath.Abs(manifestPath)
 	if err != nil {
@@ -629,7 +643,11 @@ func countUpgradeTables(db *gorm.DB, strict bool) (map[string]int64, error) {
 // countUpgradeTablesFromSnapshot 从只读快照库取基线，避免外部连接在快照后
 // 写入主库时把未进入快照的行数误记为可恢复点。
 func countUpgradeTablesFromSnapshot(snapshotPath string) (map[string]int64, error) {
-	dsn := (&url.URL{Scheme: "file", Path: snapshotPath}).String() + "?mode=ro&_pragma=query_only(ON)"
+	absSnapshot, err := filepath.Abs(snapshotPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析升级前快照路径失败: %w", err)
+	}
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absSnapshot)}).String() + "?mode=ro&_pragma=query_only(ON)"
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("打开升级数据库快照失败: %w", err)

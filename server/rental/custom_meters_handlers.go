@@ -4,6 +4,8 @@ package rental
 
 import (
 	"errors"
+	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -29,6 +31,7 @@ func setupCustomMeterRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/custom-meter-readings", view, handleCustomReadingList(db))
 	api.POST("/rental/custom-meter-readings", edit, handleCustomReadingUpsert(db))
 	api.DELETE("/rental/custom-meter-readings/:id", full, handleCustomReadingDelete(db))
+	api.GET("/rental/custom-meter-allocations", view, handleCustomMeterAllocationList(db))
 }
 
 // customMeterRow 出参：附加房间信息与上期读数，前端不必再查。
@@ -449,6 +452,52 @@ func ensureCustomMeterAllocations(db *gorm.DB, room *Room, period string) error 
 	return nil
 }
 
+// customMeterChargeDetail 生成自定义表账单明细的「计费说明」快照（issue #19）。
+// 账单详情、开票预览与收费单据共用这段文字，直接回答「上期多少、本期多少、
+// 用了多少、单价多少、本房占几个人头（如 2/3 人）」。
+func customMeterChargeDetail(unit string, price float64, shared, splitByHead bool, roomCount, totalHeads, heads int, rec *CustomMeterReading) string {
+	unit = strings.TrimSpace(unit)
+	if unit == "" {
+		unit = "度"
+	}
+	prefix := "自定义表"
+	if shared {
+		if splitByHead {
+			prefix = "共用表按人头分摊"
+		} else {
+			prefix = "共用表按房间均分"
+		}
+	}
+	if rec == nil {
+		return prefix
+	}
+	usage := rec.Now - rec.Last
+	if usage < 0 {
+		usage = 0
+	}
+	parts := []string{
+		"读数 " + fmtAmount(rec.Last) + " → " + fmtAmount(rec.Now) + " " + unit,
+		"用量 " + fmtAmount(usage) + " " + unit,
+	}
+	if rec.Amount > 0 {
+		parts = append(parts, "按金额 "+fmtAmount(rec.Amount)+" 元")
+	}
+	if price > 0 {
+		parts = append(parts, "单价 "+fmtAmount(price)+" 元/"+unit)
+	}
+	detail := prefix + " · " + strings.Join(parts, " · ")
+	if shared && splitByHead && totalHeads > 0 {
+		if heads > 0 {
+			detail += fmt.Sprintf(" · 本房 %d/%d 人", heads, totalHeads)
+		} else {
+			detail += fmt.Sprintf(" · 共 %d 人", totalHeads)
+		}
+	} else if shared && !splitByHead && roomCount > 0 {
+		detail += fmt.Sprintf(" · 共 %d 间房", roomCount)
+	}
+	return detail
+}
+
 // customMeterCharges 某房某期应摊的自定义表费用（issue #10）。
 // 优先读固定分摊快照；快照不存在时按当前口径临时计算（仅供预览/尚未集成 ensure 的旧调用方）。
 // 真正建房必须由调用方先调 ensureCustomMeterAllocations，避免人数变化导致同账期漂移。
@@ -472,14 +521,13 @@ func customMeterCharges(db *gorm.DB, room *Room, period string) []BillItem {
 		if share.Amount <= 0 {
 			continue
 		}
-		detail := "自定义表"
-		if len(alloc.RoomIDs) > 1 {
-			if alloc.SplitByHead {
-				detail = "共用表按人头分摊"
-			} else {
-				detail = "共用表按房间均分"
-			}
+		var rec CustomMeterReading
+		var recPtr *CustomMeterReading
+		if err := db.Where("meter_id = ? AND period = ? AND org_id = ?", alloc.MeterID, period, room.LedgerID).First(&rec).Error; err == nil {
+			recPtr = &rec
 		}
+		detail := customMeterChargeDetail(alloc.Unit, alloc.Price, len(alloc.RoomIDs) > 1, alloc.SplitByHead,
+			len(alloc.RoomIDs), alloc.TotalHeads, share.Heads, recPtr)
 		name := alloc.Name
 		if name == "" {
 			name = "自定义表"
@@ -516,14 +564,20 @@ func customMeterCharges(db *gorm.DB, room *Room, period string) []BillItem {
 		if amount <= 0 {
 			continue
 		}
-		detail := "自定义表"
+		totalHeads, heads := 0, 0
 		if m.isShared() {
-			if m.SplitByHead {
-				detail = "共用表按人头分摊"
-			} else {
-				detail = "共用表按房间均分"
+			for _, rid := range m.RoomIDs {
+				h := int(roomHeadCount(db, m.LedgerID, rid))
+				if h > 0 {
+					totalHeads += h
+				}
+				if rid == room.ID {
+					heads = h
+				}
 			}
 		}
+		detail := customMeterChargeDetail(m.Unit, m.Price, m.isShared(), m.SplitByHead,
+			len(m.RoomIDs), totalHeads, heads, &rec)
 		items = append(items, BillItem{
 			FeeKey: customMeterBillKey(m), Name: m.Name, Kind: feeKindMeter,
 			Amount: round2(amount), Cycle: payCycleMonthly, Detail: detail,
@@ -544,4 +598,73 @@ func containsUint(list []uint, v uint) bool {
 		}
 	}
 	return false
+}
+
+// customMeterAllocationShareView 分摊快照里的单个房间（带房号，前端不用再查）。
+type customMeterAllocationShareView struct {
+	RoomID uint    `json:"room_id"`
+	RoomNo string  `json:"room_no"`
+	Amount float64 `json:"amount"`
+	Heads  int     `json:"heads"`
+}
+
+// customMeterAllocationView 自定义表某账期的分摊快照（issue #19 抄表页展示人头数据）。
+type customMeterAllocationView struct {
+	CustomMeterAllocation
+	Shares []customMeterAllocationShareView `json:"shares"`
+}
+
+func handleCustomMeterAllocationList(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		query, empty := scopeLedger(db.Model(&CustomMeterAllocation{}), c)
+		if empty {
+			response.Success(c, []customMeterAllocationView{})
+			return
+		}
+		if v := strings.TrimSpace(c.Query("meter_id")); v != "" {
+			query = query.Where("meter_id = ?", utils.Atoi(v, 0))
+		}
+		if v := strings.TrimSpace(c.Query("period")); v != "" {
+			query = query.Where("period = ?", v)
+		}
+		var allocs []CustomMeterAllocation
+		if err := query.Order("period DESC, id DESC").Limit(500).Find(&allocs).Error; err != nil {
+			response.ErrorInternal(c, "读取分摊快照失败")
+			return
+		}
+		if len(allocs) == 0 {
+			response.Success(c, []customMeterAllocationView{})
+			return
+		}
+		rooms := map[uint]string{}
+		var all []Room
+		db.Select("id", "room_no").Where("org_id IN ?", ledgerIDsOf(c, db)).Find(&all)
+		for _, r := range all {
+			rooms[r.ID] = r.RoomNo
+		}
+		meterIDs := make([]uint, 0, len(allocs))
+		for _, a := range allocs {
+			meterIDs = append(meterIDs, a.MeterID)
+		}
+		var shares []CustomMeterShare
+		db.Where("org_id IN ? AND meter_id IN ?", ledgerIDsOf(c, db), meterIDs).Find(&shares)
+		byMeterPeriod := map[string][]customMeterAllocationShareView{}
+		for _, s := range shares {
+			key := strconv.FormatUint(uint64(s.MeterID), 10) + "|" + s.Period
+			byMeterPeriod[key] = append(byMeterPeriod[key], customMeterAllocationShareView{
+				RoomID: s.RoomID, RoomNo: rooms[s.RoomID], Amount: s.Amount, Heads: s.Heads,
+			})
+		}
+		rows := make([]customMeterAllocationView, 0, len(allocs))
+		for _, a := range allocs {
+			row := customMeterAllocationView{CustomMeterAllocation: a}
+			row.Shares = byMeterPeriod[strconv.FormatUint(uint64(a.MeterID), 10)+"|"+a.Period]
+			if row.Shares == nil {
+				row.Shares = []customMeterAllocationShareView{}
+			}
+			sort.Slice(row.Shares, func(i, j int) bool { return row.Shares[i].RoomID < row.Shares[j].RoomID })
+			rows = append(rows, row)
+		}
+		response.Success(c, rows)
+	}
 }

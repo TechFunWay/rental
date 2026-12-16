@@ -101,6 +101,9 @@ export interface Room {
   referral_mode: '' | 'fixed' | 'percent'
   /** 介绍费取值（固定金额元数，或百分比数字） */
   referral_value: number
+  /** 已归档：解除合作但有历史账单的房源，默认列表/下拉隐藏，数据保留可恢复（2026-12-15） */
+  archived?: boolean
+  archived_at?: string | null
 }
 
 /** 房间当前生效的计费与缴费设置（后端按在租租户 → 全局默认解析，v0.2.3 起）。 */
@@ -851,6 +854,16 @@ export function updateRoom(id: number, data: Partial<Room>) {
 
 export function deleteRoom(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/rooms/${id}`))
+}
+
+/** 归档房源：从列表/下拉隐藏，历史账单与收款记录保留，可恢复。 */
+export function archiveRoom(id: number) {
+  return request.post(withLedgerUrl(`/api/rental/rooms/${id}/archive`))
+}
+
+/** 恢复已归档房源。 */
+export function restoreRoom(id: number) {
+  return request.post(withLedgerUrl(`/api/rental/rooms/${id}/restore`))
 }
 
 /**
@@ -2327,6 +2340,28 @@ export interface CustomMeterReading {
   note: string
 }
 
+export interface CustomMeterAllocationShare {
+  room_id: number
+  room_no: string
+  amount: number
+  heads: number
+}
+
+/** 某账期自定义表的分摊快照（issue #19：抄表页显示人头数据） */
+export interface CustomMeterAllocation {
+  id: number
+  meter_id: number
+  period: string
+  total_amount: number
+  unit: string
+  price: number
+  split_by_head: boolean
+  room_ids: number[]
+  total_heads: number
+  unallocated_amount: number
+  shares: CustomMeterAllocationShare[]
+}
+
 export function getCustomMeters() {
   return request.get(withLedgerUrl("/api/rental/custom-meters"))
 }
@@ -2345,6 +2380,14 @@ export function getCustomMeterReadings(params: { meter_id?: number; period?: str
     .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
     .join("&")
   return request.get(withLedgerUrl(`/api/rental/custom-meter-readings${qs ? "?" + qs : ""}`))
+}
+
+export function getCustomMeterAllocations(params: { meter_id?: number; period?: string } = {}) {
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+    .join("&")
+  return request.get(withLedgerUrl(`/api/rental/custom-meter-allocations${qs ? "?" + qs : ""}`))
 }
 
 export function upsertCustomMeterReading(data: {

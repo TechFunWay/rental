@@ -49,7 +49,7 @@ func handleStats(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		var roomsTotal, tenantsActive, membersActive, occupied int64
-		if failStats("rooms_total", db.Model(&Room{}).Where("org_id IN ?", ledgerIDs).Count(&roomsTotal).Error) {
+		if failStats("rooms_total", db.Model(&Room{}).Where("org_id IN ? AND COALESCE(archived, 0) = ?", ledgerIDs, false).Count(&roomsTotal).Error) {
 			return
 		}
 		if failStats("tenants_active", db.Model(&Tenant{}).Where("active = ? AND org_id IN ?", true, ledgerIDs).Count(&tenantsActive).Error) {
@@ -62,8 +62,8 @@ func handleStats(db *gorm.DB) gin.HandlerFunc {
 		}
 		// 在租判定同样限定台账：跨台账的孤儿租户不能让本台账的房算作「已出租」。
 		if failStats("rooms_occupied", db.Model(&Room{}).Where(
-			"org_id IN ? AND id IN (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
-			ledgerIDs, true, ledgerIDs).Count(&occupied).Error) {
+			"org_id IN ? AND COALESCE(archived, 0) = ? AND id IN (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
+			ledgerIDs, false, true, ledgerIDs).Count(&occupied).Error) {
 			return
 		}
 

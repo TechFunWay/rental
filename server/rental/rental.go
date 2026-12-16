@@ -146,6 +146,14 @@ type Room struct {
 	// 放在末尾自成一组，改动一眼看得清。
 	Address  string  `json:"address"`
 	AreaSize float64 `gorm:"default:0" json:"area_size"`
+
+	// Archived 归档（2026-12-15 粉丝反馈）：已解除合作、但有历史账单的房源
+	// 不能硬删（收款流水是资金事实），也不能一直堆在列表里。归档后默认列表
+	// /下拉不显示，历史账单、收款、抄表照常可查，可一键恢复。
+	// 用独立布尔标记而不是 GORM 软删除：账单/抄表按 room_id 回查房源
+	// （比如单据上的小区名）时仍需要能找到归档房源。
+	Archived   bool       `gorm:"default:false;index" json:"archived"`
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
 }
 
 // Tenant 租户。宿舍场景同一房间可登记多名在租租户；

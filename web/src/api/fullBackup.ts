@@ -21,6 +21,31 @@ export interface FullBackupList {
   keep_count: number
 }
 
+/** 全盘备份设置（issue #17：自动计划 / 存储目录 / WebDAV 异地备份） */
+export interface FullBackupSettings {
+  auto_enabled: boolean
+  interval_hours: number
+  keep_count: number
+  dir: string
+  default_dir: string
+  effective_dir: string
+  webdav_enabled: boolean
+  webdav_url: string
+  webdav_user: string
+  webdav_password_set: boolean
+}
+
+export interface FullBackupSettingsPayload {
+  auto_enabled: boolean
+  interval_hours: number
+  dir: string
+  webdav_enabled: boolean
+  webdav_url: string
+  webdav_user: string
+  webdav_password?: string
+  clear_webdav_password?: boolean
+}
+
 const largeFileTimeout = 30 * 60 * 1000
 
 export function listFullBackups() {
@@ -31,10 +56,31 @@ export function listFullBackups() {
 }
 
 export function createFullBackup() {
-  return request.post<{ code: number; message: string; data: { name: string; missing_files?: number } }>(
+  return request.post<{ code: number; message: string; data: { name: string; missing_files?: number; webdav_uploaded?: boolean; webdav_error?: string } }>(
     '/api/rental/backups/full',
     undefined,
     { timeout: largeFileTimeout },
+  )
+}
+
+export function getFullBackupSettings() {
+  return request.get<{ code: number; message: string; data: FullBackupSettings }>(
+    '/api/rental/backups/full/settings',
+  )
+}
+
+export function updateFullBackupSettings(payload: FullBackupSettingsPayload) {
+  return request.put<{ code: number; message: string; data: FullBackupSettings }>(
+    '/api/rental/backups/full/settings',
+    payload,
+  )
+}
+
+export function testFullBackupWebdav(payload: { webdav_url?: string; webdav_user?: string; webdav_password?: string }) {
+  return request.post<{ code: number; message: string; data: { ok: boolean; message: string } }>(
+    '/api/rental/backups/full/webdav/test',
+    payload,
+    { timeout: 60000 },
   )
 }
 
