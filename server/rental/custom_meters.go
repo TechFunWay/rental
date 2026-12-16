@@ -95,6 +95,11 @@ type CustomMeterAllocation struct {
 	// UnallocatedAmount 没有任何在租房间参与分摊时，由房东承担的金额。
 	UnallocatedAmount float64 `gorm:"default:0" json:"unallocated_amount"`
 	SplitByHead       bool    `gorm:"default:true" json:"split_by_head"`
+	// Price 首次分摊时的单价快照（issue #19：账单明细要显示单价，之后改价不影响旧账单）。
+	Price float64 `gorm:"default:0" json:"price"`
+	// TotalHeads 首次分摊时参与分摊的在租人数合计（按人头分摊时用于「2/3 人」）。
+	// 旧快照没有这个字段，值为 0 时不显示人数，不追溯回填。
+	TotalHeads int `gorm:"default:0" json:"total_heads"`
 	// RoomIDs 是首次计算时的参与房间快照（一房一表也写一行），用于审计与空置房语义说明。
 	RoomIDs   []uint    `gorm:"serializer:json" json:"room_ids"`
 	CreatedAt time.Time `json:"created_at"`
@@ -106,13 +111,15 @@ type CustomMeterAllocation struct {
 // (meter_id, period, room_id) 唯一；只有参与分摊的房间才有行。快照存在但某房没有行，
 // 表示该房在首次计算时是空置房（或不在表关联房间列表里），该账期不应再补摊。
 type CustomMeterShare struct {
-	ID        uint      `gorm:"primarykey" json:"id"`
-	UserID    uint      `gorm:"index" json:"-"`
-	LedgerID  uint      `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"`
-	MeterID   uint      `gorm:"index;not null;uniqueIndex:idx_custom_meter_share_room_period" json:"meter_id"`
-	Period    string    `gorm:"not null;index;uniqueIndex:idx_custom_meter_share_room_period" json:"period"`
-	RoomID    uint      `gorm:"not null;uniqueIndex:idx_custom_meter_share_room_period" json:"room_id"`
-	Amount    float64   `gorm:"default:0" json:"amount"`
+	ID       uint    `gorm:"primarykey" json:"id"`
+	UserID   uint    `gorm:"index" json:"-"`
+	LedgerID uint    `gorm:"column:org_id;index;not null;default:0" json:"ledger_id"`
+	MeterID  uint    `gorm:"index;not null;uniqueIndex:idx_custom_meter_share_room_period" json:"meter_id"`
+	Period   string  `gorm:"not null;index;uniqueIndex:idx_custom_meter_share_room_period" json:"period"`
+	RoomID   uint    `gorm:"not null;uniqueIndex:idx_custom_meter_share_room_period" json:"room_id"`
+	Amount   float64 `gorm:"default:0" json:"amount"`
+	// Heads 该房在首次分摊时计入的人数（按人头分摊时用于「本房 2/3 人」展示）。
+	Heads     int       `gorm:"default:0" json:"heads"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -287,9 +294,18 @@ func ensureCustomMeterAllocation(db *gorm.DB, m CustomMeter, period string, tota
 		for _, amount := range amounts {
 			allocated = round2(allocated + amount)
 		}
+		// issue #19：首次分摊时把参与人数一起固定下来，账单/单据上的「2/3 人」
+		// 来自快照而不是展示时现查——之后租客增减不能改写旧账单的说明。
+		heads := make(map[uint]int, len(amounts))
+		totalHeads := 0
+		for roomID := range amounts {
+			heads[roomID] = int(roomHeadCount(tx, m.LedgerID, roomID))
+			totalHeads += heads[roomID]
+		}
 		alloc := CustomMeterAllocation{
 			UserID: m.UserID, LedgerID: m.LedgerID, MeterID: m.ID, Period: period,
 			TotalAmount: round2(total), Name: m.Name, Unit: m.Unit, FeeKey: m.FeeKey, SplitByHead: m.SplitByHead,
+			Price: m.Price, TotalHeads: totalHeads,
 			UnallocatedAmount: round2(total - allocated),
 			RoomIDs:           customMeterParticipants(m),
 		}
@@ -311,6 +327,7 @@ func ensureCustomMeterAllocation(db *gorm.DB, m CustomMeter, period string, tota
 			share := CustomMeterShare{
 				UserID: m.UserID, LedgerID: m.LedgerID, MeterID: m.ID,
 				Period: period, RoomID: roomID, Amount: round2(amounts[roomID]),
+				Heads: heads[roomID],
 			}
 			if err := tx.Create(&share).Error; err != nil {
 				return err

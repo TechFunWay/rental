@@ -4,6 +4,7 @@ package rental
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"smallgo/server/response"
 	"smallgo/server/utils"
@@ -130,6 +131,9 @@ func setupRoomRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/rooms", edit, handleRoomCreate(db))
 	api.PUT("/rental/rooms/:id", edit, handleRoomUpdate(db))
 	api.DELETE("/rental/rooms/:id", full, handleRoomDelete(db))
+	// 归档/恢复：权限与删除同档（full）。有历史账单的房源走归档，不再硬删。
+	api.POST("/rental/rooms/:id/archive", full, handleRoomArchive(db))
+	api.POST("/rental/rooms/:id/restore", full, handleRoomRestore(db))
 }
 
 func currentUserID(c *gin.Context) uint {
@@ -167,13 +171,20 @@ func roomListQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
 	if roomID := utils.Atoi(c.Query("room_id"), 0); roomID > 0 {
 		query = query.Where("id = ?", roomID)
 	}
-	if status := c.Query("status"); status == "occupied" || status == "vacant" {
-		op := "IN"
-		if status == "vacant" {
-			op = "NOT IN"
+	status := strings.TrimSpace(c.Query("status"))
+	if status == "archived" {
+		query = query.Where("COALESCE(archived, 0) = ?", true)
+	} else {
+		// 归档房源默认从列表/下拉里隐藏（包含选租户、开票等所有取数入口）。
+		query = query.Where("COALESCE(archived, 0) = ?", false)
+		if status == "occupied" || status == "vacant" {
+			op := "IN"
+			if status == "vacant" {
+				op = "NOT IN"
+			}
+			query = query.Where("id "+op+" (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
+				true, visibleLedgerIDs(c))
 		}
-		query = query.Where("id "+op+" (SELECT room_id FROM tenants WHERE active = ? AND org_id IN ?)",
-			true, visibleLedgerIDs(c))
 	}
 	return query, false
 }
@@ -443,6 +454,76 @@ func handleRoomDelete(db *gorm.DB) gin.HandlerFunc {
 		}
 		flushFileCleanupOutbox(db)
 		response.Success(c, nil)
+	}
+}
+
+// handleRoomArchive / handleRoomRestore 归档与恢复（2026-12-15 粉丝反馈）。
+// 有历史账单的房源硬删会带走资金证据，所以旧逻辑一律拦下；但解除合作后
+// 一直堆在列表里也不是办法——归档让它在默认列表/下拉里消失，数据不动，
+// 随时可以恢复，历史账单、收款流水、抄表仍可照常查询。
+func handleRoomArchive(db *gorm.DB) gin.HandlerFunc { return handleRoomSetArchived(db, true) }
+func handleRoomRestore(db *gorm.DB) gin.HandlerFunc { return handleRoomSetArchived(db, false) }
+
+func handleRoomSetArchived(db *gorm.DB, archived bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		room, ok := findUserRoom(db, c)
+		if !ok {
+			return
+		}
+		if !requireLedgerWrite(db, c, room.LedgerID, ModuleRooms, PermFull) {
+			return
+		}
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			var current Room
+			if err := tx.First(&current, room.ID).Error; err != nil {
+				return err
+			}
+			if current.LedgerID != room.LedgerID {
+				return errDeleteTargetChanged
+			}
+			if archived {
+				var activeTenants int64
+				if err := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true).Count(&activeTenants).Error; err != nil {
+					return err
+				}
+				if activeTenants > 0 {
+					return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租后再归档"}
+				}
+			} else {
+				// 同台账同位置房号唯一：恢复前先查有没有被后来新建的房源占了位。
+				var dup int64
+				if err := tx.Model(&Room{}).Where(
+					"id <> ? AND org_id = ? AND community = ? AND building = ? AND unit = ? AND room_no = ?",
+					current.ID, current.LedgerID, current.Community, current.Building, current.Unit, current.RoomNo,
+				).Count(&dup).Error; err != nil {
+					return err
+				}
+				if dup > 0 {
+					return &tenantDeleteProtectionError{message: "已有同小区、同楼栋、同单元同房号的其他房源，无法恢复"}
+				}
+			}
+			if current.Archived == archived {
+				return nil // 幂等：已归档再点归档、已恢复再点恢复都按成功
+			}
+			updates := map[string]interface{}{"archived": archived, "archived_at": nil}
+			if archived {
+				now := time.Now()
+				updates["archived_at"] = &now
+			}
+			res := tx.Model(&Room{}).Where("id = ?", current.ID).Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return errDeleteTargetChanged
+			}
+			return nil
+		})
+		if err != nil {
+			handleDeleteTransactionError(c, "房源不存在", "更新房源归档状态失败", err)
+			return
+		}
+		response.Success(c, gin.H{"archived": archived})
 	}
 }
 

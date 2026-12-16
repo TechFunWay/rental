@@ -39,6 +39,7 @@
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">上期读数</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">用量</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">单价（元/{{ currentMeter?.unit || '单位' }}）</th>
+              <th class="py-2.5 px-3 font-medium whitespace-nowrap">分摊人数</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">本期金额（元）</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">抄表时间</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">备注</th>
@@ -47,15 +48,16 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loading"><td colspan="10" class="py-8 text-center text-muted-foreground">加载中…</td></tr>
-            <tr v-else-if="!currentMeter"><td colspan="10" class="py-8 text-center text-muted-foreground">请先选择一个自定义表</td></tr>
-            <tr v-else-if="!filteredRows.length"><td colspan="10" class="py-8 text-center text-muted-foreground">该表暂无读数记录</td></tr>
+            <tr v-if="loading"><td colspan="11" class="py-8 text-center text-muted-foreground">加载中…</td></tr>
+            <tr v-else-if="!currentMeter"><td colspan="11" class="py-8 text-center text-muted-foreground">请先选择一个自定义表</td></tr>
+            <tr v-else-if="!filteredRows.length"><td colspan="11" class="py-8 text-center text-muted-foreground">该表暂无读数记录</td></tr>
             <tr v-for="r in filteredRows" :key="r.id" class="border-b border-border/60">
               <td class="py-2.5 px-3 whitespace-nowrap">{{ r.period }}</td>
               <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ num(r.now) }}</td>
               <td class="py-2.5 px-3 tabular-nums text-muted-foreground whitespace-nowrap">{{ num(r.last) }}</td>
               <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ num(Math.max(0, r.now - r.last)) }}</td>
               <td class="py-2.5 px-3 tabular-nums text-muted-foreground whitespace-nowrap">{{ num(currentMeter?.price || 0) }}</td>
+              <td class="py-2.5 px-3 tabular-nums text-muted-foreground whitespace-nowrap" :title="allocTitle(r)">{{ allocSummary(r) }}</td>
               <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ money(rowAmount(r)) }}</td>
               <td class="py-2.5 px-3 text-muted-foreground whitespace-nowrap">{{ r.read_at || '—' }}</td>
               <td class="py-2.5 px-3 max-w-[200px] truncate" :title="r.note">{{ r.note || '—' }}</td>
@@ -162,8 +164,8 @@ import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
 import {
   getCustomMeters, getCustomMeterReadings, upsertCustomMeterReading, deleteCustomMeterReading,
-  getMeterPhotos, uploadMeterPhotos, deleteMeterPhoto, fetchMeterPhotoBlob,
-  generateBillsForRooms, type CustomMeter, type CustomMeterReading, type MeterPhoto,
+  getCustomMeterAllocations, getMeterPhotos, uploadMeterPhotos, deleteMeterPhoto, fetchMeterPhotoBlob,
+  generateBillsForRooms, type CustomMeter, type CustomMeterAllocation, type CustomMeterReading, type MeterPhoto,
 } from '../api/rental'
 
 const router = useRouter()
@@ -177,9 +179,31 @@ const meterID = ref(0)
 const periodFrom = ref('')
 const periodTo = ref('')
 const rows = ref<CustomMeterReading[]>([])
+const allocations = ref<CustomMeterAllocation[]>([])
 const loading = ref(false)
 const photoCounts = reactive<Record<string, number>>({})
 const currentMeter = computed(() => meters.value.find((m) => m.id === meterID.value) || null)
+const allocByPeriod = computed(() => {
+  const map: Record<string, CustomMeterAllocation> = {}
+  for (const a of allocations.value) map[a.period] = a
+  return map
+})
+
+function allocSummary(r: CustomMeterReading) {
+  const a = allocByPeriod.value[r.period]
+  if (!a) return '—'
+  if (a.split_by_head) return a.total_heads > 0 ? `共 ${a.total_heads} 人` : '—'
+  return `按房间 · ${a.shares?.length || a.room_ids?.length || 0} 间`
+}
+function allocTitle(r: CustomMeterReading) {
+  const a = allocByPeriod.value[r.period]
+  if (!a) return '开票后生成分摊快照'
+  if (a.split_by_head) {
+    if (!a.total_heads) return '旧分摊快照未记录人数'
+    return (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${s.heads}/${a.total_heads} 人`).join(' · ')
+  }
+  return (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${money(s.amount)} 元`).join(' · ')
+}
 
 const summary = computed(() => currentMeter.value ? currentMeter.value.name : '未选择自定义表')
 const activeCount = computed(() => (meterID.value ? 1 : 0) + (periodFrom.value ? 1 : 0) + (periodTo.value ? 1 : 0))
@@ -205,11 +229,15 @@ async function loadMeters() {
 }
 
 async function loadReadings() {
-  if (!meterID.value) { rows.value = []; return }
+  if (!meterID.value) { rows.value = []; allocations.value = []; return }
   loading.value = true
   try {
     const res = await getCustomMeterReadings({ meter_id: meterID.value })
     rows.value = (res.data?.code === 0 ? (res.data.data || []) : []) as CustomMeterReading[]
+    try {
+      const allocRes = await getCustomMeterAllocations({ meter_id: meterID.value })
+      allocations.value = (allocRes.data?.code === 0 ? (allocRes.data.data || []) : []) as CustomMeterAllocation[]
+    } catch { allocations.value = [] }
     await loadPhotoCounts()
   } catch {
     toast('读取自定义表读数失败', 'error')

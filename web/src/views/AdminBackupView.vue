@@ -132,6 +132,68 @@
       </div>
     </div>
 
+    <!-- 自动全盘备份与异地存放（GitHub issue #17） -->
+    <div class="surface rounded-2xl p-4 sm:p-6 space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl bg-brand-500/10 text-brand-500 dark:text-brand-300 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 18a4 4 0 01-.9-7.9A5 5 0 0115.7 8 4.5 4.5 0 0117 17H7zm6-1V9m0 0l-3 3m3-3l3 3"/></svg>
+        </div>
+        <div class="min-w-0 flex-1">
+          <h3 class="text-sm font-bold text-foreground">自动全盘备份与异地存放</h3>
+          <p class="text-xs sm:text-sm text-muted-foreground mt-1 leading-relaxed">
+            全盘备份 ZIP 跨平台通用：Windows、macOS、Linux、飞牛、Docker 之间都可以上传后恢复。
+            可设置自动执行间隔、备份存放目录，并通过 WebDAV 再传一份到网盘或另一台 NAS 兜底。
+          </p>
+        </div>
+        <span class="badge shrink-0" :class="fullSettings.auto_enabled ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-muted text-muted-foreground'">
+          自动全盘备份{{ fullSettings.auto_enabled ? '已开启' : '未开启' }}
+        </span>
+      </div>
+
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex items-center gap-2 text-sm text-foreground">
+          <input v-model="fullSettings.auto_enabled" type="checkbox" class="rounded" />
+          开启自动全盘备份
+        </label>
+        <label class="block">
+          <span class="text-xs text-muted-foreground block mb-1">间隔（小时，1–720）</span>
+          <input v-model.number="fullSettings.interval_hours" type="number" min="1" max="720" class="input-field" />
+        </label>
+      </div>
+      <label class="block">
+        <span class="text-xs text-muted-foreground block mb-1">备份存储目录（留空用默认目录）</span>
+        <input v-model="fullSettings.dir" type="text" class="input-field" :placeholder="fullSettings.default_dir || ''" />
+        <span class="text-[11px] text-muted-foreground block mt-1">可填外接硬盘或 NAS 存储空间的绝对路径。当前生效：{{ fullSettings.effective_dir || fullBackupDir || '—' }}</span>
+      </label>
+
+      <div class="rounded-xl border border-border p-3 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="flex items-center gap-2 text-sm text-foreground">
+            <input v-model="fullSettings.webdav_enabled" type="checkbox" class="rounded" />
+            WebDAV 异地备份（新建全盘备份后自动上传）
+          </label>
+          <span v-if="fullSettings.webdav_password_set" class="text-[11px] text-muted-foreground">已保存密码</span>
+        </div>
+        <div class="grid gap-2 sm:grid-cols-2">
+          <input v-model="fullSettings.webdav_url" type="url" class="input-field" placeholder="WebDAV 目录地址，如 https://dav.example.com/rental" />
+          <div class="grid grid-cols-2 gap-2">
+            <input v-model="fullSettings.webdav_user" type="text" class="input-field" placeholder="用户名（选填）" autocomplete="off" />
+            <input v-model="fullSettings.webdav_password" type="password" class="input-field" placeholder="密码（留空保持不变）" autocomplete="new-password" />
+          </div>
+        </div>
+        <p class="text-[11px] text-muted-foreground">
+          只上传全盘备份 ZIP（数据库 + 合同 + 附件）；远端目录里的旧 fullbackup_*.zip 会按「备份保留份数」自动清理。
+        </p>
+      </div>
+
+      <p v-if="fullSettingsError" class="text-xs text-rose-500">{{ fullSettingsError }}</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <button class="btn-brand !px-4 !py-2" :disabled="savingFullSettings" @click="saveFullBackupSettings">{{ savingFullSettings ? '保存中…' : '保存备份设置' }}</button>
+        <button class="btn-ghost !px-4 !py-2" :disabled="testingWebdav" @click="testWebdavConnection">{{ testingWebdav ? '测试中…' : '测试 WebDAV 连接' }}</button>
+        <span v-if="fullSettingsMessage" class="text-xs text-muted-foreground">{{ fullSettingsMessage }}</span>
+      </div>
+    </div>
+
     <!-- 自动备份说明 -->
     <div class="surface rounded-2xl p-5 sm:p-6">
       <div class="flex flex-wrap items-start justify-between gap-4">
@@ -531,7 +593,11 @@ import {
   downloadFullBackup,
   uploadFullBackup,
   restoreFullBackup,
+  getFullBackupSettings,
+  updateFullBackupSettings,
+  testFullBackupWebdav,
   type FullBackupItem,
+  type FullBackupSettings,
 } from '../api/fullBackup'
 import { updateConfig } from '../api/config'
 import { useResizableColumns } from '../composables/useResizableColumns'
@@ -602,6 +668,25 @@ const fullFileInput = ref<HTMLInputElement | null>(null)
 const confirmFullDelete = ref({ show: false, name: '' })
 const confirmFullRestore = ref({ show: false, name: '' })
 
+// 自动全盘备份与 WebDAV 异地备份（issue #17）。密码框始终留空表示保持原密码。
+const fullSettings = ref<FullBackupSettings & { webdav_password?: string }>({
+  auto_enabled: false,
+  interval_hours: 24,
+  keep_count: 7,
+  dir: '',
+  default_dir: '',
+  effective_dir: '',
+  webdav_enabled: false,
+  webdav_url: '',
+  webdav_user: '',
+  webdav_password_set: false,
+  webdav_password: '',
+})
+const savingFullSettings = ref(false)
+const testingWebdav = ref(false)
+const fullSettingsError = ref('')
+const fullSettingsMessage = ref('')
+
 // ---------- 定时导出存档 ----------
 
 const exportItems = ref<ExportArchiveItem[]>([])
@@ -631,8 +716,77 @@ async function toast(message: string, type: 'success' | 'error' = 'success') {
 onMounted(() => {
   load()
   loadFull()
+  loadFullSettings()
   loadExports()
 })
+
+async function loadFullSettings() {
+  try {
+    const res = await getFullBackupSettings()
+    if (res.data?.code === 0 && res.data.data) {
+      fullSettings.value = { ...res.data.data, webdav_password: '' }
+    }
+  } catch (e: any) {
+    fullSettingsError.value = e?.response?.data?.message || '读取全盘备份设置失败'
+  }
+}
+
+async function saveFullBackupSettings() {
+  fullSettingsError.value = ''
+  fullSettingsMessage.value = ''
+  const s = fullSettings.value
+  const hours = Number(s.interval_hours)
+  if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
+    fullSettingsError.value = '备份间隔需在 1–720 小时之间'
+    return
+  }
+  savingFullSettings.value = true
+  try {
+    const res = await updateFullBackupSettings({
+      auto_enabled: !!s.auto_enabled,
+      interval_hours: hours,
+      dir: s.dir || '',
+      webdav_enabled: !!s.webdav_enabled,
+      webdav_url: s.webdav_url || '',
+      webdav_user: s.webdav_user || '',
+      webdav_password: s.webdav_password || '',
+    })
+    if (res.data?.code === 0 && res.data.data) {
+      fullSettings.value = { ...res.data.data, webdav_password: '' }
+      fullSettingsMessage.value = s.auto_enabled ? '已保存，到期会自动在后台备份' : '已保存'
+      await loadFull()
+    } else {
+      fullSettingsError.value = res.data?.message || '保存备份设置失败'
+    }
+  } catch (e: any) {
+    fullSettingsError.value = e?.response?.data?.message || '保存备份设置失败'
+  } finally {
+    savingFullSettings.value = false
+  }
+}
+
+async function testWebdavConnection() {
+  fullSettingsError.value = ''
+  fullSettingsMessage.value = ''
+  testingWebdav.value = true
+  try {
+    const s = fullSettings.value
+    const res = await testFullBackupWebdav({
+      webdav_url: s.webdav_url || '',
+      webdav_user: s.webdav_user || '',
+      webdav_password: s.webdav_password || '',
+    })
+    if (res.data?.code === 0) {
+      fullSettingsMessage.value = res.data.data?.message || 'WebDAV 连接成功'
+    } else {
+      fullSettingsError.value = res.data?.message || 'WebDAV 连接失败'
+    }
+  } catch (e: any) {
+    fullSettingsError.value = e?.response?.data?.message || 'WebDAV 连接失败'
+  } finally {
+    testingWebdav.value = false
+  }
+}
 
 async function loadFull() {
   try {
@@ -653,7 +807,15 @@ async function handleFullCreate() {
     const res = await createFullBackup()
     if (res.data?.code === 0) {
       const missing = res.data.data?.missing_files || 0
-      await toast(missing ? `全盘备份创建成功，但 ${missing} 个历史附件/合同文件缺失，未包含在备份中` : '全盘备份创建成功', missing ? 'error' : 'success')
+      const wdErr = res.data.data?.webdav_error || ''
+      const wdOK = res.data.data?.webdav_uploaded
+      if (wdErr) {
+        await toast(`全盘备份已创建到本地，但上传 WebDAV 失败：${wdErr}`, 'error')
+      } else if (wdOK) {
+        await toast(missing ? `全盘备份创建成功并已上传 WebDAV，但 ${missing} 个历史附件/合同文件缺失` : '全盘备份创建成功，已上传 WebDAV', missing ? 'error' : 'success')
+      } else {
+        await toast(missing ? `全盘备份创建成功，但 ${missing} 个历史附件/合同文件缺失，未包含在备份中` : '全盘备份创建成功', missing ? 'error' : 'success')
+      }
       await loadFull()
     } else {
       await toast(res.data?.message || '全盘备份失败', 'error')

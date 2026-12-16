@@ -658,7 +658,8 @@
           <button class="btn-ghost" @click="copyReceiptText">📋 复制文本</button>
           <button class="btn-ghost" @click="downloadReceiptText">⬇ 导出 TXT</button>
           <ReceiptShareButton :bill="receiptBill" :items="receiptItems" :property="receiptProperty" :settings="receiptSettings" />
-          <button class="btn-brand" @click="printReceipt">🖨 打印 / 另存 PDF</button>
+          <button class="btn-ghost" :disabled="savingReceiptPdf" @click="downloadReceiptPdf">{{ savingReceiptPdf ? '生成中…' : '⬇ 保存 PDF' }}</button>
+          <button class="btn-brand" @click="printReceipt">🖨 打印</button>
         </div>
       </div>
     </Modal>
@@ -752,6 +753,11 @@
       @confirm="confirmState.action?.()"
     />
     <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" />
+
+    <!-- 单张「保存 PDF」的隐藏渲染台：与批量 PDF 共用同一个 BillPdfDocument / RentalReceipt 模板 -->
+    <div v-if="showReceipt && receiptBill" ref="receiptPdfStage" class="bill-pdf-stage" aria-hidden="true">
+      <BillPdfDocument :bill="receiptBill" :property="receiptProperty" :items="receiptItems" />
+    </div>
   </div>
 </template>
 
@@ -765,6 +771,7 @@ import FilterPanel from '../components/FilterPanel.vue'
 import MeterReadingModal from '../components/MeterReadingModal.vue'
 import BillDetail from '../components/BillDetail.vue'
 import BillPdfModal from '../components/BillPdfModal.vue'
+import BillPdfDocument from '../components/BillPdfDocument.vue'
 import BillExtraItemsEditor from '../components/BillExtraItemsEditor.vue'
 import Modal from '../components/Modal.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -785,6 +792,7 @@ import RentalReceipt from '../components/RentalReceipt.vue'
 import ReceiptPaperPicker from '../components/ReceiptPaperPicker.vue'
 import ReceiptShareButton from '../components/ReceiptShareButton.vue'
 import { toast } from '../utils/toast'
+import { billPdfFilename, downloadBlob, elementToPdfBlob } from '../utils/billPdf'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { billToText, downloadTextFile, safeTextFilename } from '../utils/receipt-text'
 import { amountInputStep, formatMeterNumber, meterInputStep, meterUnitSuffix } from '../utils/meterDisplay'
@@ -1656,6 +1664,28 @@ function printReceipt() {
   window.print()
 }
 
+// 2026-12-15 粉丝反馈：原来的「打印 / 另存 PDF」只能唤起系统打印框，Windows 还得
+// 自己选 Microsoft Print to PDF。这里补一个真正下载 PDF 的入口（和批量 PDF
+// 共用同一张 BillPdfDocument / RentalReceipt 模板，设置、读数、版式完全一致）。
+const receiptPdfStage = ref<HTMLElement | null>(null)
+const savingReceiptPdf = ref(false)
+async function downloadReceiptPdf() {
+  if (!receiptBill.value || savingReceiptPdf.value) return
+  savingReceiptPdf.value = true
+  try {
+    await nextTick()
+    const element = receiptPdfStage.value?.querySelector<HTMLElement>('.bill-pdf-document')
+    if (!element) throw new Error('单据渲染失败')
+    const blob = await elementToPdfBlob(element)
+    downloadBlob(blob, billPdfFilename({ bill: receiptBill.value, items: receiptItems.value } as unknown as ReceiptEntry))
+    toast('已保存 PDF')
+  } catch (e: any) {
+    toast(e?.message || '生成 PDF 失败，请重试', 'error')
+  } finally {
+    savingReceiptPdf.value = false
+  }
+}
+
 // ---------- 一键生成账单（2026-11-18 粉丝需求） ----------
 // 接口早已存在（POST /rental/bills/generate）但没有界面入口——这次接上。
 // 后端复用手动开票同一条建账链（newBillFromRoom → 自定义项目 → recalc），
@@ -1841,3 +1871,15 @@ onMounted(async () => {
   await Promise.all([businessConfigStore.load(), receiptStore.load(), loadRooms(), load(1)])
 })
 </script>
+
+<style scoped>
+/* 单张 PDF 的离屏渲染台：屏幕看不到，但 html2canvas 能按 794px A4 宽抓到它 */
+.bill-pdf-stage {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 794px;
+  background: #fff;
+  pointer-events: none;
+}
+</style>

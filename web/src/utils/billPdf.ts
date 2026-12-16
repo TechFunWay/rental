@@ -20,13 +20,22 @@ export function sanitizeFilename(value: string): string {
 export async function elementToPdfBlob(element: HTMLElement): Promise<Blob> {
   const { default: html2pdf } = await import('html2pdf.js')
   await document.fonts?.ready
-  return await html2pdf().set({
-    margin: 0,
-    filename: 'bill.pdf',
-    image: { type: 'jpeg', quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-  }).from(element).outputPdf('blob')
+  // PDF 一律白底深字。html2canvas 不走 @media print 的强制白底规则，暗色主题下
+  // 直接截会把深色卡片 + 白字印进 PDF——抓图前临时摘掉 .dark，结束恢复。
+  const root = document.documentElement
+  const wasDark = root.classList.contains('dark')
+  if (wasDark) root.classList.remove('dark')
+  try {
+    return await html2pdf().set({
+      margin: 0,
+      filename: 'bill.pdf',
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false, windowWidth: 794 },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+    }).from(element).outputPdf('blob')
+  } finally {
+    if (wasDark) root.classList.add('dark')
+  }
 }
 
 export function downloadBlob(blob: Blob, filename: string) {

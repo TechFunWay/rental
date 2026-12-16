@@ -60,6 +60,32 @@
     <!-- 缴费提醒通知：钉钉 / 邮箱 / 短信 / QQ 机器人渠道绑定与测试 -->
     <NotifyChannelsCard v-if="ledgerStore.canRead" class="mt-4" />
 
+    <!-- 帮助与反馈（issue #19）：页面内直接打开 GitHub 主页与 issues -->
+    <section class="surface rounded-2xl p-3.5 sm:p-6 mt-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="text-sm font-bold text-foreground">帮助与反馈</h3>
+          <p class="text-[11px] sm:text-sm text-muted-foreground mt-0.5">
+            使用中遇到问题或有新点子，欢迎到 GitHub 提 issue，也欢迎查看项目主页与更新。
+          </p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <a
+            href="https://github.com/TechFunWay/rental"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-ghost !px-3 !py-2 text-xs"
+          >GitHub 项目主页</a>
+          <a
+            href="https://github.com/TechFunWay/rental/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-ghost !px-3 !py-2 text-xs"
+          >问题反馈</a>
+        </div>
+      </div>
+    </section>
+
     <!-- 支持开发者（仅管理员可见，赞赏完全自愿） -->
     <div v-if="authStore.isAdmin" class="surface rounded-2xl p-3.5 sm:p-6">
       <div class="flex flex-wrap items-center justify-between gap-4">

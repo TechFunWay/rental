@@ -138,6 +138,20 @@
           </button>
         </div>
 
+        <!-- GitHub 入口（issue #19）：随时可以跳转项目主页与问题反馈 -->
+        <div class="px-4 pb-3">
+          <a
+            href="https://github.com/TechFunWay/rental"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            title="在 GitHub 查看租房管理项目主页、更新与问题反馈"
+          >
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.4 7.87 10.93.58.1.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.53-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.75 2.68 1.24 3.33.95.1-.74.4-1.24.72-1.53-2.56-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 015.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.43-2.69 5.41-5.25 5.7.41.35.77 1.05.77 2.11 0 1.53-.01 2.76-.01 3.13 0 .31.21.67.8.55C20.71 21.4 24 17.08 24 12c0-6.35-5.15-11.5-11.5-11.5z"/></svg>
+            GitHub 项目主页
+          </a>
+        </div>
+
         <!-- 版本号已移至顶栏左上角 -->
       </div>
     </aside>

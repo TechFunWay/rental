@@ -66,6 +66,10 @@ var fullBackupNamePattern = regexp.MustCompile(`^fullbackup_\d{8}_\d{6}(?:-\d+)?
 
 var fullBackupRunning int32
 
+// fullBackupDB 供 fullBackupsDir 读取「备份存储目录」设置用（issue #17）。
+// 测试可能不经过路由注册，所以为 nil 时回退默认目录。
+var fullBackupDB *gorm.DB
+
 var fullBackupVerificationCache sync.Map
 
 // pauseFullBackupScheduler 由生产代码指向 scheduler.Pause/Resume；测试可注入屏障，
@@ -207,6 +211,7 @@ func init() {
 }
 
 func setupFullBackupRoutes(admin *gin.RouterGroup, db *gorm.DB) {
+	fullBackupDB = db
 	backupAdmin := admin.Group("")
 	backupAdmin.Use(user.RequireAdminPerm(db, user.AdminPermBackup))
 	backupAdmin.GET("/rental/backups/full", handleListFullBackups(db))
@@ -216,10 +221,24 @@ func setupFullBackupRoutes(admin *gin.RouterGroup, db *gorm.DB) {
 	backupAdmin.DELETE("/rental/backups/full/:name", handleDeleteFullBackup(db))
 	backupAdmin.POST("/rental/backups/full/upload", handleUploadFullBackup(db))
 	backupAdmin.POST("/rental/backups/full/:name/restore", handleRestoreFullBackup(db))
+	backupAdmin.GET("/rental/backups/full/settings", handleGetFullBackupSettings(db))
+	backupAdmin.PUT("/rental/backups/full/settings", handleUpdateFullBackupSettings(db))
+	backupAdmin.POST("/rental/backups/full/webdav/test", handleTestFullBackupWebdav(db))
+	backupAdmin.POST("/rental/backups/full/:name/webdav", handleUploadFullBackupWebdav(db))
+}
+
+// defaultFullBackupsDir 未设置自定义存储目录时的默认全盘备份目录。
+func defaultFullBackupsDir() string {
+	return filepath.Join(config.C.DataDir, fullBackupDirName)
 }
 
 func fullBackupsDir() string {
-	dir := filepath.Join(config.C.DataDir, fullBackupDirName)
+	dir := defaultFullBackupsDir()
+	if fullBackupDB != nil {
+		if custom := fullBackupDirSetting(fullBackupDB); custom != "" {
+			dir = custom
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		logger.Error("创建全盘备份目录失败 %s: %v", dir, err)
 	}
@@ -441,9 +460,15 @@ func createFullBackupArchiveLocked(db *gorm.DB, reason string) (name string, err
 }
 
 func validateFullBackupTreeRoots() error {
+	return validateFullBackupTreeRootsFor(fullBackupsDir())
+}
+
+// validateFullBackupTreeRootsFor 校验指定备份目录不能与附件/合同/上传/导出目录重叠，
+// 也不能包含受保护文件（设置自定义备份目录前先拿候选路径做同一套校验）。
+func validateFullBackupTreeRootsFor(backupDirArg string) error {
 	specs := fullBackupTreeSpecs()
 	roots := make([]string, 0, len(specs))
-	backupDir, err := filepath.Abs(fullBackupsDir())
+	backupDir, err := filepath.Abs(backupDirArg)
 	if err != nil {
 		return err
 	}
@@ -469,6 +494,9 @@ func validateFullBackupTreeRoots() error {
 		}
 		if fullBackupPathWithin(backupDir, root) {
 			return fmt.Errorf("全盘备份目录树 %s 不能位于备份目录内", spec.name)
+		}
+		if fullBackupPathWithin(root, backupDir) {
+			return fmt.Errorf("全盘备份目录不能位于 %s 目录内", spec.name)
 		}
 		roots = append(roots, root)
 	}
@@ -1290,7 +1318,19 @@ func handleCreateFullBackup(db *gorm.DB) gin.HandlerFunc {
 			missingFiles = len(manifest.MissingFiles)
 			missingFileDetails = append(missingFileDetails, manifest.MissingFiles...)
 		}
-		response.Success(c, gin.H{"name": name, "missing_files": missingFiles, "missing_file_details": missingFileDetails})
+		webdavUploaded, webdavErr := false, ""
+		if fullBackupWebdavReady(db) {
+			if err := uploadFullBackupToWebdav(db, name); err != nil {
+				webdavErr = err.Error()
+				logger.Error("全盘备份上传 WebDAV 失败 %s: %v", name, err)
+			} else {
+				webdavUploaded = true
+			}
+		}
+		response.Success(c, gin.H{
+			"name": name, "missing_files": missingFiles, "missing_file_details": missingFileDetails,
+			"webdav_uploaded": webdavUploaded, "webdav_error": webdavErr,
+		})
 	}
 }
 

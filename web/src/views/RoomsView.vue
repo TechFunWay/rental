@@ -31,6 +31,7 @@
           <option value="">全部状态</option>
           <option value="occupied">在租</option>
           <option value="vacant">空闲</option>
+          <option value="archived">已归档</option>
         </select>
         <button class="btn-brand !py-2" @click="applyFilters">搜索</button>
         <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
@@ -146,6 +147,7 @@
                   {{ r.room_no }}
                   <span v-if="r.photo_count" class="text-[11px] font-normal text-muted-foreground">📷 {{ r.photo_count }}</span>
                   <span class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] font-normal bg-muted text-muted-foreground">{{ houseTypeLabel(houseTypeOf(r)) }}</span>
+                  <span v-if="r.archived" class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] bg-amber-500/15 text-amber-600 dark:text-amber-300">已归档</span>
                 </div>
                 <div class="text-xs text-muted-foreground">{{ locationText(r) }}</div>
                 <div v-if="r.tags?.length || roomReferralText(r) || r.landlord_name" class="flex flex-wrap gap-1 mt-1">
@@ -176,7 +178,9 @@
                 <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openApplyLink(r)">登记链接</button>
                 <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openEdit(r)">编辑</button>
                 <button v-if="ledgerStore.canFull('rooms')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openMove(r)">移动</button>
-                <button v-if="ledgerStore.canFull('rooms')" class="text-destructive hover:underline" @click="remove(r)">删除</button>
+                <button v-if="ledgerStore.canFull('rooms') && r.has_bills && !r.archived" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="archive(r)">归档</button>
+                <button v-if="ledgerStore.canFull('rooms') && !r.has_bills && !r.archived" class="text-destructive hover:underline mr-3" @click="remove(r)">删除</button>
+                <button v-if="ledgerStore.canFull('rooms') && r.archived" class="text-brand-600 dark:text-brand-300 hover:underline" @click="restore(r)">恢复</button>
               </TableActionColumn>
             </tr>
           </tbody>
@@ -194,6 +198,7 @@
               <span class="text-sm font-semibold text-foreground">{{ r.room_no }}</span>
               <span v-if="r.photo_count" class="text-[11px] text-muted-foreground ml-1.5">📷 {{ r.photo_count }}</span>
               <span class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] bg-muted text-muted-foreground">{{ houseTypeLabel(houseTypeOf(r)) }}</span>
+              <span v-if="r.archived" class="badge ml-1.5 !px-1.5 !py-0.5 text-[11px] bg-amber-500/15 text-amber-600 dark:text-amber-300">已归档</span>
               <span class="text-[11px] text-muted-foreground ml-1.5">{{ locationText(r) }}</span>
               <div v-if="r.building || r.unit || r.floor" class="text-[11px] text-muted-foreground">
                 楼栋 {{ r.building || '—' }} · 单元 {{ r.unit || '—' }} · 楼层 {{ r.floor || '—' }}
@@ -222,7 +227,9 @@
             <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300" @click="openApplyLink(r)">登记链接</button>
             <button v-if="ledgerStore.canEdit('rooms')" class="text-brand-600 dark:text-brand-300" @click="openEdit(r)">编辑</button>
             <button v-if="ledgerStore.canFull('rooms')" class="text-brand-600 dark:text-brand-300" @click="openMove(r)">移动</button>
-            <button v-if="ledgerStore.canFull('rooms')" class="text-destructive ml-auto" @click="remove(r)">删除</button>
+            <button v-if="ledgerStore.canFull('rooms') && r.has_bills && !r.archived" class="text-brand-600 dark:text-brand-300 ml-auto" @click="archive(r)">归档</button>
+            <button v-if="ledgerStore.canFull('rooms') && !r.has_bills && !r.archived" class="text-destructive ml-auto" @click="remove(r)">删除</button>
+            <button v-if="ledgerStore.canFull('rooms') && r.archived" class="text-brand-600 dark:text-brand-300 ml-auto" @click="restore(r)">恢复</button>
           </div>
             </div>
           </div>
@@ -578,7 +585,7 @@
 
     <ConfirmDialog
       v-model="confirmState.show"
-      title="删除房源"
+      :title="confirmState.title || '删除房源'"
       :message="confirmState.message"
       confirm-type="danger"
       @confirm="confirmState.action?.()"
@@ -619,7 +626,7 @@ import {
   type BillingDefaults,
 } from '../utils/billing'
 import {
-  createRoom, deleteRoom, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney,
+  archiveRoom, createRoom, deleteRoom, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney, restoreRoom,
   getAllRooms, getRoomApplyLink, roomApplyQRCodeDownloadUrl,
   getRoomApplications, getRooms, updateRoom,
   type HouseType, type Room, type RoomApplyLink, type RoomView, type SortOrder,
@@ -687,7 +694,7 @@ const roomsFilterSummary = computed(() =>
     cascade.value.floor || '全部楼层',
     filterRoomId.value ? (allRooms.value.find((room) => room.id === filterRoomId.value)?.room_no || '指定房源') : '全部房源',
     filterTag.value ? `#${filterTag.value}` : '全部标签',
-    status.value === 'occupied' ? '在租' : status.value === 'vacant' ? '空闲' : '全部状态',
+    status.value === 'occupied' ? '在租' : status.value === 'vacant' ? '空闲' : status.value === 'archived' ? '已归档' : '全部状态',
   ].join(' · '),
 )
 const roomsFilterCount = computed(() => (keyword.value ? 1 : 0) + (filterHouseType.value ? 1 : 0) + roomCascadeFilterCount(cascade.value) + (filterTag.value ? 1 : 0) + (status.value ? 1 : 0))
@@ -1142,7 +1149,7 @@ async function save() {
   }
 }
 
-const confirmState = ref({ show: false, message: '', action: null as null | (() => Promise<void>) })
+const confirmState = ref({ show: false, title: '', message: '', action: null as null | (() => Promise<void>) })
 
 // 批量导入：选文件 → 上传 → 展示新建/更新/失败与错误行明细
 // 批量导入改由 /admin/import/* 独立页面承载（2026-12-14 用户反馈弹窗显示不全），
@@ -1150,11 +1157,15 @@ const confirmState = ref({ show: false, message: '', action: null as null | (() 
 
 
 function remove(r: RoomView) {
+  if (r.has_bills) {
+    // 有账单的房源不能硬删（历史收款是资金事实），改走归档
+    archive(r)
+    return
+  }
   confirmState.value = {
     show: true,
-    message: r.has_bills
-      ? `房源 ${r.room_no} 存在账单记录，系统将拒绝删除。仍要尝试吗？`
-      : `确定删除房源 ${r.room_no}？`,
+    title: '删除房源',
+    message: `确定删除房源 ${r.room_no}？`,
     action: async () => {
       const res = await deleteRoom(r.id)
       if (res.data?.code !== 0) {
@@ -1163,6 +1174,46 @@ function remove(r: RoomView) {
       }
       toast('已删除')
       await load(page.value)
+      await loadAllRooms()
+    },
+  }
+}
+
+// 2026-12-15 粉丝反馈：开过单的房源删不掉，越积越多。有历史账单的不能硬删
+// （收款流水/账单是资金证据），改为归档——默认列表、下拉里都隐藏，数据原样
+// 保留，状态筛选「已归档」里随时能找回来点恢复。
+function archive(r: RoomView) {
+  confirmState.value = {
+    show: true,
+    title: '归档房源',
+    message: `确定归档房源 ${r.room_no}？归档后默认列表和下拉都看不到它，历史账单、收款与抄表记录全部保留；在状态筛选里选「已归档」可随时恢复。`,
+    action: async () => {
+      const res = await archiveRoom(r.id)
+      if (res.data?.code !== 0) {
+        toast(res.data?.message || '归档失败', 'error')
+        return
+      }
+      toast('已归档，历史账单与收款记录已保留')
+      await load(page.value)
+      await loadAllRooms()
+    },
+  }
+}
+
+function restore(r: RoomView) {
+  confirmState.value = {
+    show: true,
+    title: '恢复房源',
+    message: `恢复房源 ${r.room_no} 到正常列表？`,
+    action: async () => {
+      const res = await restoreRoom(r.id)
+      if (res.data?.code !== 0) {
+        toast(res.data?.message || '恢复失败', 'error')
+        return
+      }
+      toast('已恢复')
+      await load(page.value)
+      await loadAllRooms()
     },
   }
 }
