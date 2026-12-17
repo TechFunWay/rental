@@ -105,6 +105,7 @@ func TestTenantFeeItemValidation(t *testing.T) {
 		{"name": "负数", "amount": -1},
 		{"name": "超出上限", "amount": maxTenantFeeAmount + 0.01},
 		{"name": "非法周期", "amount": 1, "cycle": "weekly"},
+		{"name": "非法方向", "amount": 1, "direction": "minus"},
 		{"name": "非法开始", "amount": 1, "start_period": "2026-13"},
 		{"name": "非法结束", "amount": 1, "end_period": "2026-1"},
 		{"name": "窗口倒置", "amount": 1, "start_period": "2026-12", "end_period": "2026-10"},
@@ -126,7 +127,7 @@ func TestTenantFeeItemValidation(t *testing.T) {
 		}
 	}
 	zero := createTenantFeeForTest(t, env, tenantID, map[string]interface{}{"name": "零金额", "amount": 0, "cycle": ""})
-	if !almostEqual(zero.Amount, 0) || zero.Cycle != payCycleMonthly {
+	if !almostEqual(zero.Amount, 0) || zero.Cycle != payCycleMonthly || zero.Direction != billExtraDirectionAdd {
 		t.Fatalf("zero/default tenant fee = %+v", zero)
 	}
 	limit := createTenantFeeForTest(t, env, tenantID, map[string]interface{}{"name": "上限金额", "amount": maxTenantFeeAmount})
@@ -539,5 +540,78 @@ func TestTenantSpecialDepositItemChargedOnlyOnce(t *testing.T) {
 	}
 	if num(second["extra_amount"]) != 0 || num(second["total_amount"]) != 310 {
 		t.Fatalf("second extra/total = %v/%v, want 0/310", second["extra_amount"], second["total_amount"])
+	}
+}
+
+func TestTenantSpecialFeesSubtractDirection(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("TF-SUB", 1000, 0)
+	tenantID := env.seedTenant(roomID, "减项租户")
+	discount := createTenantFeeForTest(t, env, tenantID, map[string]interface{}{
+		"fee_key": "longstay-discount", "name": "长租优惠", "amount": 30, "direction": "subtract",
+	})
+	if discount.Direction != billExtraDirectionSubtract {
+		t.Fatalf("created direction = %q, want subtract", discount.Direction)
+	}
+	if w := env.do(http.MethodPost, "/api/rental/bills/generate", map[string]interface{}{"period": "2026-10"}); w.Code != http.StatusOK {
+		t.Fatalf("generate with subtract fee: %d %s", w.Code, w.Body.String())
+	}
+	bill := env.fetchBill("2026-10", "TF-SUB")
+	if !almostEqual(num(bill["extra_amount"]), -30) || !almostEqual(num(bill["total_amount"]), 970) {
+		t.Fatalf("subtract extra/total = %v/%v, want -30/970", bill["extra_amount"], bill["total_amount"])
+	}
+	if !almostEqual(num(bill["payable"]), 970) {
+		t.Fatalf("subtract payable = %v, want 970", bill["payable"])
+	}
+	detail := field(t, decodeBody(t, env.do(http.MethodGet, fmt.Sprintf("/api/rental/bills/%d", uint(num(bill["id"]))), nil)), "data").(map[string]interface{})
+	found := false
+	for _, raw := range detail["items"].([]interface{}) {
+		row := raw.(map[string]interface{})
+		if row["key"] == "longstay-discount" {
+			found = true
+			if !almostEqual(num(row["amount"]), -30) || !contains(fmt.Sprint(row["detail"]), "减项抵扣") {
+				t.Fatalf("subtract item = %+v, want amount -30 and 减项抵扣 detail", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("subtract tenant fee item missing from bill detail")
+	}
+	// 编辑方向后下一张新账单按加项计；改的是后续新账单，不改已开出的 2026-10。
+	if w := env.do(http.MethodPut, fmt.Sprintf("/api/rental/tenants/%d/fee-items/%d", tenantID, discount.ID), map[string]interface{}{"direction": "add"}); w.Code != http.StatusOK {
+		t.Fatalf("change tenant fee direction: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/api/rental/bills/generate", map[string]interface{}{"period": "2026-11"}); w.Code != http.StatusOK {
+		t.Fatalf("generate after direction change: %d %s", w.Code, w.Body.String())
+	}
+	next := env.fetchBill("2026-11", "TF-SUB")
+	if !almostEqual(num(next["extra_amount"]), 30) || !almostEqual(num(next["total_amount"]), 1030) {
+		t.Fatalf("add-direction extra/total = %v/%v, want 30/1030", next["extra_amount"], next["total_amount"])
+	}
+	if got := num(env.fetchBill("2026-10", "TF-SUB")["total_amount"]); !almostEqual(got, 970) {
+		t.Fatalf("old bill total changed to %v, want 970 snapshot", got)
+	}
+	if w := env.do(http.MethodPut, fmt.Sprintf("/api/rental/tenants/%d/fee-items/%d", tenantID, discount.ID), map[string]interface{}{"direction": "minus"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid direction = %d, want 400: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTenantSpecialFeeSubtractCannotMakeNegativeTotal(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoom("TF-NEG", 100, 0)
+	tenantID := env.seedTenant(roomID, "负合计租户")
+	createTenantFeeForTest(t, env, tenantID, map[string]interface{}{
+		"fee_key": "over-discount", "name": "过大优惠", "amount": 200, "direction": "subtract",
+	})
+	w := env.do(http.MethodPost, "/api/rental/bills/generate", map[string]interface{}{"period": "2026-10"})
+	if w.Code == http.StatusOK {
+		t.Fatalf("generate with oversized subtract returned 200: %s", w.Body.String())
+	}
+	var count int64
+	if err := env.db.Model(&Bill{}).Where("room_id = ? AND period = ?", roomID, "2026-10").Count(&count).Error; err != nil {
+		t.Fatalf("count bills: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("negative-total bill persisted: %d", count)
 	}
 }

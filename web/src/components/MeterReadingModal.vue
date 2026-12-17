@@ -300,15 +300,19 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <p class="text-xs font-semibold text-muted-foreground">本单自定义费用</p>
-              <p class="text-[11px] text-muted-foreground mt-0.5">未添加时使用收费项目默认；添加后完全替换默认自定义明细。</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">未添加时使用收费项目默认；添加后完全替换默认自定义明细。每项可选加或减，金额填正数，合计按加减自动计算。</p>
             </div>
             <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] shrink-0" @click="addExtraItem">+ 添加</button>
           </div>
           <div v-for="(item, index) in readingForm.extra_items || []" :key="index" class="rounded-lg bg-muted/60 p-2 space-y-1.5">
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
               <input v-model="item.key" class="input-field !px-2 !py-1.5" placeholder="可选 key" @input="markEdited" />
               <input v-model="item.name" class="input-field !px-2 !py-1.5" placeholder="费用名称" @input="markEdited" />
-              <input v-model.number="item.amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="金额" @input="markEdited" />
+              <select v-model="item.direction" class="input-field !px-1.5 !py-1.5" aria-label="加减方向" @change="markEdited">
+                <option value="add">加（+）</option>
+                <option value="subtract">减（−）</option>
+              </select>
+              <input v-model.number="item.amount" type="number" :step="amountInputStep()" min="0" class="input-field !px-2 !py-1.5 text-right" placeholder="金额（正数）" @input="markEdited" />
               <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] text-destructive" @click="removeExtraItem(index)">删除</button>
             </div>
             <input v-model="item.detail" class="input-field !px-2 !py-1.5" placeholder="说明（选填）" @input="markEdited" />
@@ -365,7 +369,7 @@ import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
 import { amountInputStep, formatMeterNumber, meterInputStep } from '../utils/meterDisplay'
 import { cycleLabel, cycleMonths, monthsBetween, normalizeCycle } from '../utils/cycle'
 import {
-  createBill, fmtMoney, getAllBills, getAllRooms, previewBill, updateBill,
+  billExtraSignedAmount, createBill, fmtMoney, getAllBills, getAllRooms, previewBill, updateBill,
   type Bill, type BillExtraItemInput, type BillItemDetail, type RoomView,
 } from '../api/rental'
 
@@ -445,7 +449,7 @@ const additionalRows = computed<AdditionalRow[]>(() => {
   // 金额仍然准确（只是不再逐项列出自定义项目名称）。押金始终单独计入合计。
   const f = readingForm.value
   if (!f || readingIsNew.value) return rows
-  if ((f.extra_amount || 0) > 0) {
+  if (Math.abs(f.extra_amount || 0) > 0.005) {
     rows.push({ key: 'custom', name: '其他费用（自定义收费项目）', detail: '自定义收费项目合计', amount: f.extra_amount })
   }
   return rows
@@ -559,7 +563,7 @@ function addExtraItem() {
   const f = readingForm.value
   if (!f) return
   if (!f.extra_items) f.extra_items = []
-  const item: BillExtraItemInput = { name: "", amount: 0 }
+  const item: BillExtraItemInput = { name: "", amount: 0, direction: "add" }
   f.extra_items.push(item)
   markEdited()
 }
@@ -926,7 +930,7 @@ function readingTotal(): number {
     (feeExcluded('management') ? 0 : (f.management_fee || 0))
   // 自定义收费项目（显式本单费用或默认预览）+ 押金 + 上期结转。
   const extra = f.extra_items !== undefined
-    ? f.extra_items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+    ? f.extra_items.reduce((sum, item) => sum + billExtraSignedAmount(item), 0)
     : additionalRows.value.reduce((sum, row) => sum + (row.amount || 0), 0)
   const t = builtin + extra + (f.deposit_fee || 0) + previewCarry.value
   return Math.round(t * 100) / 100

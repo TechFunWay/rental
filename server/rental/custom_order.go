@@ -77,6 +77,10 @@ type customOrderRequest struct {
 	SourceBillIDs []uint  `json:"source_bill_ids" binding:"required"`
 	SettledAmount float64 `json:"settled_amount"`
 	Note          string  `json:"note"`
+	// IncludeRegularCharges 为 true 时，目标账期的正常费用（租金、固定费、水电气、
+	// 租户特殊费用、自定义表等）也按正常出账口径计算并加到本单，再叠加来源欠款。
+	// 不传/false 保持原行为：自定义订单只承接历史欠款。
+	IncludeRegularCharges bool `json:"include_regular_charges"`
 }
 
 type customOrderUpdateRequest struct {
@@ -91,8 +95,8 @@ type customOrderPayRequest struct {
 	Items     []payItemReq `json:"items"`
 	// 实收 / 收款方式 / 凭证与账单收款同口径（代管用户的合并欠账单也要能记实收）。
 	ActualAmount *float64 `json:"actual_amount"`
-	PayMethod    string  `json:"pay_method"`
-	VoucherIDs   []uint  `json:"voucher_ids"`
+	PayMethod    string   `json:"pay_method"`
+	VoucherIDs   []uint   `json:"voucher_ids"`
 }
 
 // customOrderSourceOption 是合并欠账弹窗的来源单选项。copied_to_custom_order
@@ -106,20 +110,21 @@ type customOrderSourceOption struct {
 }
 
 type customOrderAuditDetail struct {
-	RequestID     string  `json:"request_id"`
-	Result        string  `json:"result"`
-	Message       string  `json:"message,omitempty"`
-	BillID        uint    `json:"bill_id,omitempty"`
-	RoomID        uint    `json:"room_id,omitempty"`
-	Period        string  `json:"period,omitempty"`
-	SourceBillIDs []uint  `json:"source_bill_ids,omitempty"`
-	CopiedArrears float64 `json:"copied_arrears,omitempty"`
-	SettledAmount float64 `json:"settled_amount,omitempty"`
-	Amount        float64 `json:"amount,omitempty"`
-	Note          string  `json:"note,omitempty"`
-	Replayed      bool    `json:"replayed,omitempty"`
-	OldRemark     string  `json:"old_remark,omitempty"`
-	NewRemark     string  `json:"new_remark,omitempty"`
+	RequestID      string  `json:"request_id"`
+	Result         string  `json:"result"`
+	Message        string  `json:"message,omitempty"`
+	BillID         uint    `json:"bill_id,omitempty"`
+	RoomID         uint    `json:"room_id,omitempty"`
+	Period         string  `json:"period,omitempty"`
+	SourceBillIDs  []uint  `json:"source_bill_ids,omitempty"`
+	CopiedArrears  float64 `json:"copied_arrears,omitempty"`
+	RegularCharges float64 `json:"regular_charges,omitempty"`
+	SettledAmount  float64 `json:"settled_amount,omitempty"`
+	Amount         float64 `json:"amount,omitempty"`
+	Note           string  `json:"note,omitempty"`
+	Replayed       bool    `json:"replayed,omitempty"`
+	OldRemark      string  `json:"old_remark,omitempty"`
+	NewRemark      string  `json:"new_remark,omitempty"`
 }
 
 // customOrderSourceSnapshot 是来源账单的只读审计快照。Items 保留原账单费用明细，
@@ -273,9 +278,14 @@ func handleCustomOrderCreate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorInternal(c, "创建自定义订单失败")
 			return
 		}
+		copiedArrears := customOrderCopiedArrearsByBillID(db, bill.ID)
+		if copiedArrears <= 0 {
+			copiedArrears = bill.TotalAmount
+		}
 		auditCustomOrderAction(db, c, customOrderCreateAuditAction, bill.ID, customOrderAuditDetail{
 			Result: "success", BillID: bill.ID, RoomID: bill.RoomID, Period: bill.Period,
-			SourceBillIDs: req.SourceBillIDs, CopiedArrears: bill.TotalAmount, SettledAmount: bill.PaidAmount,
+			SourceBillIDs: req.SourceBillIDs, CopiedArrears: copiedArrears, SettledAmount: bill.PaidAmount,
+			RegularCharges: round2(bill.TotalAmount - copiedArrears),
 		})
 		response.Success(c, bill)
 	}
@@ -763,6 +773,22 @@ func customOrderSourceIDs(links []CustomOrderSource) []uint {
 	return ids
 }
 
+// customOrderCopiedArrearsByBillID 从本单的历史欠款明细汇总欠款；计入本期正常费用后
+// bill.TotalAmount 会含正常费用，审计的 copied_arrears 仍需保留历史欠款原值。
+// 用 bill_items 而不是 custom_order_sources，避免打破合并创建的批量查询预算。
+func customOrderCopiedArrearsByBillID(db *gorm.DB, billID uint) float64 {
+	items := make([]BillItem, 0)
+	if err := db.Select("amount").Where("bill_id = ? AND fee_key LIKE ?", billID, "custom-order-source:%").
+		Find(&items).Error; err != nil {
+		return 0
+	}
+	var total float64
+	for i := range items {
+		total = round2(total + items[i].Amount)
+	}
+	return total
+}
+
 func validateCustomOrderCoverage(req *customOrderRequest) error {
 	start := strings.TrimSpace(req.CoverageStart)
 	end := strings.TrimSpace(req.CoverageEnd)
@@ -931,31 +957,79 @@ func createCustomOrderBill(db *gorm.DB, c *gin.Context, room *Room, req *customO
 			})
 		}
 
-		if req.SettledAmount > copiedDebt+feeTolerance {
-			return customOrderBadRequest("已结算金额不能大于复制欠账")
-		}
-		if req.SettledAmount > copiedDebt {
-			req.SettledAmount = copiedDebt
-		}
+		settledMax := copiedDebt
+		syncItems := customItems
+		if req.IncludeRegularCharges {
+			regularBill, err := newBillFromRoomChecked(tx, room, req.Period)
+			if err != nil {
+				if isBillWriteError(err) || isBillConflict(err) || isTenantBillingConflict(err) || isTenantFeeBusinessError(err) {
+					return customOrderBadRequest(err.Error())
+				}
+				return err
+			}
+			if err := validateBillCreationConflict(tx, regularBill, 0, false); err != nil {
+				return customOrderBadRequest(err.Error())
+			}
+			if err := ensureCustomMeterAllocations(tx, room, req.Period); err != nil {
+				return err
+			}
+			regularCustomItems, err := applyCustomFees(tx, room, regularBill)
+			if err != nil {
+				return err
+			}
+			if regularBill.SkipCustomFees {
+				regularCustomItems = nil
+				regularBill.ExtraAmount = 0
+			}
+			regularBill.ExtraAmount = round2(regularBill.ExtraAmount + copiedDebt)
+			// 来源欠款已经逐张转入本单，不能再让上期结转重复带入一遍。
+			regularBill.CarryIn = 0
+			regularBill.recalc()
+			if regularBill.TotalAmount < -feeTolerance {
+				return customOrderBadRequest("本期费用合计不能为负数，请调小减项金额")
+			}
+			regularBill.CalculationMode = calculationModeManual
+			regularBill.syncPayable()
+			regularBill.UserID = currentUserID(c)
+			regularBill.Remark = customOrderRemark(req.Title, req.Note)
+			bill = regularBill
+			settledMax = regularBill.TotalAmount
+			syncItems = append(regularCustomItems, customItems...)
+		} else {
+			if req.SettledAmount > copiedDebt+feeTolerance {
+				return customOrderBadRequest("已结算金额不能大于复制欠账")
+			}
+			if req.SettledAmount > copiedDebt {
+				req.SettledAmount = copiedDebt
+			}
 
-		bill = &Bill{
-			UserID: currentUserID(c), LedgerID: room.LedgerID, RoomID: room.ID,
-			Period: req.Period, CoverageStart: req.CoverageStart, CoverageEnd: req.CoverageEnd,
-			BillingAnchorDay: 1, CalculationMode: calculationModeManual,
-			RoomNo: room.RoomNo, TenantName: activeTenantNames(tx, room.ID, room.LedgerID),
-			PayCycle: payCycleMonthly, WaterMode: waterModeMeter,
-			ExtraAmount: copiedDebt, TotalAmount: copiedDebt, CarryIn: 0, Payable: copiedDebt,
-			PaidAmount: req.SettledAmount, Status: billStatus(copiedDebt, req.SettledAmount),
-			Remark: customOrderRemark(req.Title, req.Note),
-		}
-		if len(tenantIDs) == 1 {
-			for tenantID := range tenantIDs {
-				bill.TenantID = tenantID
+			bill = &Bill{
+				UserID: currentUserID(c), LedgerID: room.LedgerID, RoomID: room.ID,
+				Period: req.Period, CoverageStart: req.CoverageStart, CoverageEnd: req.CoverageEnd,
+				BillingAnchorDay: 1, CalculationMode: calculationModeManual,
+				RoomNo: room.RoomNo, TenantName: activeTenantNames(tx, room.ID, room.LedgerID),
+				PayCycle: payCycleMonthly, WaterMode: waterModeMeter,
+				ExtraAmount: copiedDebt, TotalAmount: copiedDebt, CarryIn: 0, Payable: copiedDebt,
+				PaidAmount: req.SettledAmount, Status: billStatus(copiedDebt, req.SettledAmount),
+				Remark: customOrderRemark(req.Title, req.Note),
+			}
+			if len(tenantIDs) == 1 {
+				for tenantID := range tenantIDs {
+					bill.TenantID = tenantID
+				}
+			}
+			if bill.TenantName == "" && len(sources) > 0 {
+				bill.TenantName = sources[0].TenantName
 			}
 		}
-		if bill.TenantName == "" && len(sources) > 0 {
-			bill.TenantName = sources[0].TenantName
+		if req.SettledAmount > settledMax+feeTolerance {
+			return customOrderBadRequest("已结算金额不能大于本期应付合计")
 		}
+		if req.SettledAmount > settledMax {
+			req.SettledAmount = settledMax
+		}
+		bill.PaidAmount = req.SettledAmount
+		bill.Status = billStatus(bill.Payable, req.SettledAmount)
 		if req.SettledAmount > feeTolerance {
 			now := time.Now()
 			bill.PaidAt = &now
@@ -968,14 +1042,22 @@ func createCustomOrderBill(db *gorm.DB, c *gin.Context, room *Room, req *customO
 		if err := tx.Model(bill).UpdateColumn("receipt_no", bill.ReceiptNo).Error; err != nil {
 			return err
 		}
-		if err := syncBillItems(tx, bill, customItems); err != nil {
+		if err := syncBillItems(tx, bill, syncItems); err != nil {
 			return err
 		}
 		if req.SettledAmount > feeTolerance {
+			allocationItems := customItems
+			if req.IncludeRegularCharges {
+				allocationItems = make([]BillItem, 0)
+				if err := tx.Where("bill_id = ? AND org_id = ?", bill.ID, bill.LedgerID).
+					Order("id ASC").Find(&allocationItems).Error; err != nil {
+					return err
+				}
+			}
 			payment := Payment{
 				UserID: bill.UserID, LedgerID: bill.LedgerID, BillID: bill.ID,
 				PaidAt: time.Now(), Amount: req.SettledAmount,
-				Items: paymentItemsJSON(customOrderPaymentItems(customItems, req.SettledAmount)),
+				Items: paymentItemsJSON(customOrderPaymentItems(allocationItems, req.SettledAmount)),
 				Note:  "自定义订单已结算金额",
 			}
 			if err := tx.Create(&payment).Error; err != nil {

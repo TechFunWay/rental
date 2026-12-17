@@ -184,8 +184,19 @@ docker buildx build \
   --output "type=oci,dest=${OCI_FILE}" \
   "${CONTEXT_DIR}"
 
-echo "Multi-platform OCI image archive completed: ${OCI_FILE}"
-echo "Load it on a target with: docker load -i ${OCI_FILE}"
+# Docker Desktop 的「添加镜像 / 导入文件」按 docker save 归档格式校验，只认带
+# manifest.json 的包；buildx 的 --output type=oci 只有 index.json，UI 会报「导入文件无效」。
+# buildx 的 docker exporter 不支持多平台，所以把刚导出的 OCI 归档 load 回本机，再用
+# docker save --platform 导出：同时保留 OCI index 和 manifest.json，docker load 与
+# Docker Desktop 的导入入口都能用。
+echo "Converting OCI archive to Docker Desktop-compatible docker save archive..."
+docker load -i "${OCI_FILE}" > /dev/null
+docker save --platform linux/amd64,linux/arm64 -o "${OCI_FILE}.docker-save" \
+  "${IMAGE_NAME}:v${VERSION}" "${IMAGE_NAME}:latest"
+mv "${OCI_FILE}.docker-save" "${OCI_FILE}"
+
+echo "Multi-platform Docker image archive completed: ${OCI_FILE}"
+echo "Load it on a target with: docker load -i ${OCI_FILE} (or Docker Desktop -> Add image -> Import)"
 write_sha256sums "${RELEASE_DIR}"
 
 # PUSH=1：把同一份多平台合并 manifest 推到 Docker Hub（需已 docker login）

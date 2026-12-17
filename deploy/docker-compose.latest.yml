@@ -1,80 +1,156 @@
-# 部署文件（latest 自动更新，随发行产物分发）
-# 使用 latest 标签镜像，配合 Watchtower 自动拉取新版本并重启容器，保持始终最新。
+# =============================================================================
+# 租房管理 · Docker Compose 部署文件（latest + Watchtower 自动更新版）
+# =============================================================================
 #
-# 用法：
-#   cd release/<VERSION>
-#   docker compose -f docker-compose.latest.yml pull
-#   docker compose -f docker-compose.latest.yml up -d
+# 【这个文件和固定版本的区别】
+#   本文件使用 latest 镜像，并多启动一个 Watchtower 容器，自动检查 Docker Hub 的新版本；
+#   发现新版后先备份、再更新、再重启。适合想“装上后自动跟着新版走”的人。
+#   想稳一点、不自动升级：请用固定版本 docker-compose.v<版本>.yml / docker-compose.version.yml。
 #
-# 镜像说明：
-#   - latest 模式需要镜像可从仓库拉取；本地构建的 latest 镜像不会自动更新，
-#     需先将 techfunways/rental:latest 推送到镜像仓库
+# 【完全没用过 Docker 的，按这 5 步做】
+#   1. 先装 Docker Desktop（Windows / macOS）或 Docker Engine + Compose（Linux），
+#      确认终端里 docker compose version 能输出版本号。
+#   2. 把本文件放在自己准备的一个文件夹里，用命令行进入这个文件夹。
+#   3. 执行：docker compose -f docker-compose.latest.yml pull
+#   4. 执行：docker compose -f docker-compose.latest.yml up -d
+#   5. 浏览器打开 http://localhost:8910 （改过 ports 左边端口就用你改的那个端口）。
+#   查看状态：docker compose -f docker-compose.latest.yml ps
+#   查看日志：docker compose -f docker-compose.latest.yml logs -f rental
+#   （下面写 docker compose 的命令时，都记得把 -f docker-compose.latest.yml 带上。）
 #
-# Watchtower 默认每 24 小时（86400 秒）检查一次更新，仅监控 techfunway-rental 容器，
-# 更新后自动清理旧镜像。调整检查频率请修改 watchtower 的 --interval 参数（单位：秒）。
-# 更新前先调用应用本地全盘备份接口（写闸 + SQLite VACUUM INTO），再独立校验
-# manifest、每个文件的 SHA256 与数据库 integrity_check，通过后发布到
-# /app/data/backups/watchtower-*.zip 并写入 .sha256；失败会以非 0 退出并中止升级。
-# 旧版本若使用项目前缀卷，需先把旧卷数据迁移到 techfunway-rental-data。
+# 【数据放在哪里？（默认就在本文件旁边！）】
+#   默认把数据存在本文件同级的 data 文件夹：本文件在哪里，data 就在哪里。
+#   文件夹会在第一次 up -d 时自动创建；里面是数据库、上传文件和日志，请一起备份。
+#   - 保留数据升级：本文件的 Watchtower 会自动做；想手动就 docker compose pull + up -d。
+#   - 彻底清空、重新开始（会丢掉全部数据，先备份！）：
+#       1) 先停掉服务：docker compose -f docker-compose.latest.yml down
+#       2) 删除本文件旁边的 data 文件夹（Windows 在文件管理器里删；macOS/Linux：rm -rf ./data）
+#       3) 再启动：docker compose -f docker-compose.latest.yml up -d
+#     注意：默认是绑定文件夹，docker compose down -v 不会删这个 data 文件夹；要手动删它。
+#   - 备份：登录应用后「系统管理 → 备份管理 → 全盘备份」。
+#   - 新版默认绑定目录 ./data；旧版曾用 Docker 命名卷 techfunway-rental-data，
+#     旧版本的旧卷还在，想保留旧数据请先看下面的「旧版命名卷迁移」。
+#
+# 【自动升级前会不会丢数据？】
+#   不会直接丢：Watchtower 在停止旧容器前，会先在容器里运行 /usr/local/bin/watchtower-backup，
+#   通过应用本地接口做全盘备份（写入 /app/data/backups/watchtower-*.zip），失败就不升级。
+#   下面 labels 里的 pre-update 与 pre-update-timeout 就是给这一步用的，普通固定版本不用设。
+#
+# 【旧版命名卷迁移（旧版用户才需要）】
+#   旧版 compose 用的是 Docker 命名卷 techfunway-rental-data；新版默认读写本文件旁的 ./data。
+#   想保留旧版数据：先在本文件目录 docker compose -f docker-compose.latest.yml down，然后在本目录执行：
+#     docker run --rm -v techfunway-rental-data:/from -v "$PWD/data":/to alpine sh -c "cp -av /from/. /to/"
+#   Windows PowerShell 把 $PWD 换成当前目录完整路径，例如 D:/Docker/rental（路径用 / 也可）。
+#   然后 docker compose up -d。确认迁移成功后旧卷可自行 docker volume rm techfunway-rental-data。
+#   没有旧卷或不要旧数据：不用迁移，直接 up -d 就会新建空 ./data 文件夹。
+#
+# 【遇到问题】
+#   - 端口被占用（bind: address already in use）：把下面 ports 左边的 8910 改成 8911 等空端口。
+#   - 拉不到镜像：先确认能访问 Docker Hub，或看 docker compose pull 的报错。
+#   - 打不开页面：先 docker compose ps 看是否 Running，再 docker compose logs --tail 100 rental。
+#   - 升级后起不来：看 docker compose logs rental；本文件会在升级前自动留存全盘备份。
+#   - 本文件里 # 开头都是注释，Docker 会忽略；要启用某条被注释的配置，删掉行首的“# ”。
+# =============================================================================
+
+# Compose 文件格式版本。Docker Compose v2 会忽略它，保持原样即可。
 version: '3.8'
+
+# 本文件要启动的容器服务列表（下面两个缩进块：rental 主程序 + watchtower 自动更新器）。
 services:
   rental:
+    # latest 标签镜像：一直跟着仓库最新版；自动更新交给下面的 watchtower。
     image: techfunways/rental:latest
+
+    # 容器名字，在 Docker Desktop 和 docker ps 里看到的就是它。同机不能和别的容器重名。
     container_name: techfunway-rental
+
+    # 端口映射 "宿主机端口:容器内端口"。
+    # 左边是浏览器访问用端口，可以改；右边是容器里的应用端口，默认 8910，通常不要动。
+    # 左边被占用就改成 "8911:8910"：浏览器访问 http://localhost:8911。
+    # 若连右边也改，要启用下面 environment 的 PORT 并改成同一个数，同时改掉左边映射。
     ports:
       - "8910:8910"
+
+    # 数据绑定挂载 "宿主机文件夹:容器内目录"。
+    # 默认挂本文件同级的 ./data 文件夹（Docker 会自动创建），数据库、上传文件和日志都在这里。
+    # 删除本文件旁边的 data 文件夹并重启，就是全新空数据；升级时别删它。
+    # 右边 /app/data 必须和 environment 的 DATA_DIR 一致，一般不要改。
     volumes:
-      # 运行时数据/配置目录：数据库、上传文件、日志均存放于此。
-      # 持久化该目录即可在重建/升级后保留全部账号、配置与数据。
-      - techfunway-rental-data:/app/data
+      - ./data:/app/data
+
+    # 给 Watchtower 读的两个标签（自动更新专用）。普通固定版本不用这些，也别改。
     labels:
-      # Watchtower 发现新镜像后、停止旧容器前执行静态备份助手。
-      # 备份失败会以非 0 退出，Watchtower 将中止本次升级。
+      # 升级前要运行的备份命令：Watchtower 停止旧容器前先调用它。
+      # 备份失败会返回非 0，Watchtower 就会中止这次升级（防止没备份就换新版）。
       com.centurylinklabs.watchtower.lifecycle.pre-update: /usr/local/bin/watchtower-backup
-      # 单位是分钟（不是秒）。默认 30 分钟，覆盖较大数据库与附件目录；
-      # 数据量特别大时可在启动 Compose 前设置 WATCHTOWER_BACKUP_TIMEOUT_MINUTES。
+      # 升级前备份最多等多少分钟（不是秒！）。默认 30；数据很大可把它调大。
+      # 这里用的是 Docker Compose 的变量默认值语法：变量没设就用后面的 30。
       com.centurylinklabs.watchtower.lifecycle.pre-update-timeout: "${WATCHTOWER_BACKUP_TIMEOUT_MINUTES:-30}"
+
+    # 环境变量（KEY=值）。上面的默认值不写也行。要启用被注释的项：删掉行首“# - ”里的“# ”。
     environment:
-      # 日志模式：release 或 debug
+      # 运行日志模式：release = 正式使用（默认，推荐）；debug = 排查问题用，日志更详细。
       - ENV=release
-      # 数据目录（容器内路径，需与上方 volume 挂载点一致）
+
+      # 容器内的数据目录。必须和上面 volumes 的右侧（/app/data）一致；一般不要改。
       - DATA_DIR=/app/data
-      # 升级前备份发布目录；应用原生全盘备份仍保留在 /app/data/full-backups。
+
+      # 自动升级前的备份文件放在这个容器内目录（默认 /app/data/backups）。
+      # 它同样保存在数据卷里；不要随便改。
       - BACKUP_DIR=/app/data/backups
-      # helper 内部 HTTP 超时；Watchtower 的 hook 超时见上方 label，两者都按真实数据量调整。
-      - WATCHTOWER_BACKUP_TIMEOUT=${WATCHTOWER_BACKUP_TIMEOUT:-${WATCHTOWER_BACKUP_TIMEOUT_MINUTES:-30}m}
-      # 本地一致备份接口。修改 PORT 时 Compose 会自动同步。
+
+      # 给备份助手用的超时时间（带单位，如 30m、2h），默认 30m；
+      # 没单独写这个变量时，会沿用上面的 WATCHTOWER_BACKUP_TIMEOUT_MINUTES 分钟数。
+      - WATCHTOWER_BACKUP_TIMEOUT=${WATCHTOWER_BACKUP_TIMEOUT:-${WATCHTOWER_BACKUP_TIMEOUT_MINUTES:-30}}m
+
+      # 备份程序调用的本机接口地址。端口会自动跟着下面可选的 PORT 走；一般不要改。
       - WATCHTOWER_BACKUP_API_URL=http://127.0.0.1:${PORT:-8910}/api/rental/backups/full
-      # 可选：显式提供管理员 API Key；未提供时 helper 从本地 SQLite 自动读取。
+
+      # 可选：管理员 API Key。不写时备份程序会从本地数据库自动读取，通常不用填。
+      # 真要填就写在这行（注意：不要把真实密钥提交/发给别人）。
       # - WATCHTOWER_BACKUP_API_TOKEN=replace-with-admin-api-key
-      # 服务端口（修改时需同步调整上方 ports 映射）
+
+      # 应用在容器里监听的端口。默认 8910；改它就要同时改上面 ports 的右侧。
       # - PORT=8910
-      # 公开接口每分钟限流，0 表示不限
+
+      # 对外公开接口每分钟限流次数，0 = 不限。
       # - RATE_LIMIT=20
-      # 允许的 CORS 来源，* 表示全部
+
+      # 允许跨域访问的来源，* = 全部允许。
       # - CORS_ORIGIN=*
-      # 日志保留天数，0 表示永久保留
+
+      # 日志保留天数，0 = 永久保留。
       # - LOG_RETENTION_DAYS=30
+
+      # 时区，镜像默认已设 Asia/Shanghai，一般不用改。
+      # - TZ=Asia/Shanghai
+
+    # 容器退出后自动重启：unless-stopped = 除非你手动停止，否则总是自动重启（推荐）。
     restart: unless-stopped
 
-  # Watchtower：监控 rental 容器，发现新镜像自动拉取并滚动重启。
-  #
-  # 镜像用 nickfedor/watchtower 而不是 containrrr/watchtower：后者已停止维护，
-  # 最后的镜像停在 2023-11（Docker API 1.25），在 Docker 24+ 上会一直报
-  # 「client version 1.25 is too old. Minimum supported API version is 1.40」
-  # 并无限重启（2026-12-02 实测）。nickfedor 是原项目的活跃分支，已适配新 API。
+  # 自动更新器：定时检查 Docker Hub 上的 rental:latest，有新版本就拉取并替换上面容器。
+  # 文档：https://containrrr.dev/watchtower（本项目用的是 nickfedor 的活跃分支）。
   watchtower:
+    # 自动更新器自己的镜像。原版 containrrr/watchtower 已停更（2023 年后 Docker API 太旧会报错），
+    # 所以用 nickfedor/watchtower 这个持续维护的分支。latest 会跟着更新，一般不用改。
     image: nickfedor/watchtower:latest
+
+    # 自动更新器容器名字，同机不能重名。
     container_name: techfunway-rental-watchtower
+
+    # 把宿主机的 Docker 控制通道挂给 Watchtower，它才能拉镜像、停旧容器、起新容器。
+    # 这等于给 Watchtower 宿主机 Docker 的管理权限：只在你自己信任的机器开启，
+    # 不要在共享主机或陌生人能改这份文件的地方用。左右两边路径都不要改。
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-    # --cleanup：更新后删除旧镜像
-    # --enable-lifecycle-hooks：启用 rental 容器上的升级前备份 hook
-    # --interval 86400：检查间隔（秒），86400 = 24 小时
-    # techfunway-rental：仅监控该容器，不影响宿主机上其他容器
-    command: --cleanup --enable-lifecycle-hooks --interval 86400 techfunway-rental
-    restart: unless-stopped
 
-volumes:
-  techfunway-rental-data:
-    name: techfunway-rental-data
+    # Watchtower 的启动参数：
+    #   --cleanup                 更新成功后删掉旧镜像，节省磁盘
+    #   --enable-lifecycle-hooks  启用 rental 上那两条升级前备份的 label
+    #   --interval 86400          每隔 86400 秒（24 小时）检查一次新版本
+    #   techfunway-rental         只监控这个容器，不动同机其他容器
+    # 改检查频率就改 --interval 的数字（单位是秒），别删最后那个容器名。
+    command: --cleanup --enable-lifecycle-hooks --interval 86400 techfunway-rental
+
+    # 容器退出后自动重启（跟上面一样）。
+    restart: unless-stopped

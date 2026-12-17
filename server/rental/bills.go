@@ -91,13 +91,21 @@ func handleBillUnsettledCount(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
+// 本单自定义费用的加减方向。amount 始终填正数（金额大小），
+// direction=subtract 时入账为负数；不传（老客户端）沿用 amount 正负号兼容。
+const (
+	billExtraDirectionAdd      = "add"
+	billExtraDirectionSubtract = "subtract"
+)
+
 // billExtraItem 本单显式自定义费用；key 用于覆盖同 key 的默认自定义项目。
 type billExtraItem struct {
-	Key    string  `json:"key"`
-	Name   string  `json:"name"`
-	Amount float64 `json:"amount"`
-	Detail string  `json:"detail,omitempty"`
-	Cycle  string  `json:"cycle,omitempty"`
+	Key       string  `json:"key"`
+	Name      string  `json:"name"`
+	Amount    float64 `json:"amount"`
+	Direction string  `json:"direction,omitempty"` // add（默认，加项）| subtract（减项）
+	Detail    string  `json:"detail,omitempty"`
+	Cycle     string  `json:"cycle,omitempty"`
 }
 
 // billRequest 是编辑/开票的入参。读数类费用与合计默认由服务端重算；
@@ -1847,6 +1855,10 @@ func handleBillPreview(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		bill.recalc()
+		if bill.TotalAmount < -feeTolerance {
+			response.ErrorBadRequest(c, "本期费用合计不能为负数，请调小减项金额")
+			return
+		}
 		filterBillTenantContactsForViewer(db, c.GetUint("userID"), bill)
 		items := billBuiltInItems(db, *bill)
 		items = append(items, customs...)
@@ -2045,6 +2057,10 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		bill.recalc()
+		if bill.TotalAmount < -feeTolerance {
+			response.ErrorBadRequest(c, "本期费用合计不能为负数，请调小减项金额")
+			return
+		}
 		explicitStatement := bill.Statement
 		err = withImmediateTx(db, func(tx *gorm.DB) error {
 			// 事务内复检：两个并发请求可能都在事务外看到“尚无账单”。
@@ -2245,6 +2261,9 @@ func generateBillForRoomTx(db *gorm.DB, room *Room, period string, userID uint) 
 		bill.ExtraAmount = 0
 	}
 	bill.recalc()
+	if bill.TotalAmount < -feeTolerance {
+		return nil, false, newBillWriteError("本期费用合计不能为负数，请调小减项金额")
+	}
 	if err := db.Create(bill).Error; err != nil {
 		// 并发竞态的收口（2026-11-18 测试矩阵设计时发现）：非事务调用方
 		// （一键生成）里「查已有 → 插入」两步之间存在窗口，两个并发请求可能
@@ -2652,6 +2671,9 @@ func applyBillUpdateTx(tx *gorm.DB, c *gin.Context, bill *Bill, room *Room, req 
 		}
 	}
 	bill.recalc()
+	if bill.TotalAmount < -feeTolerance {
+		return newBillWriteError("本期费用合计不能为负数，请调小减项金额")
+	}
 	if err := tx.Save(bill).Error; err != nil {
 		return err
 	}

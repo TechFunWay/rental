@@ -26,7 +26,6 @@
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm font-semibold text-foreground">{{ item.label }}</span>
-              <code class="text-xs text-muted-foreground">{{ item.key }}</code>
               <span
                 v-if="isDirty(item)"
                 class="badge bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"

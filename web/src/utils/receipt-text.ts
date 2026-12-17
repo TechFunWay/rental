@@ -93,7 +93,7 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   let hiddenCount = 0
   const shown = (items || []).filter((it) => {
     if (!it.receipt_hidden) return true
-    if (it.amount > 0) {
+    if (Math.abs(it.amount) > 0.005) {
       hiddenTotal += it.amount
       hiddenCount++
     }

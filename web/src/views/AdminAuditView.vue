@@ -68,13 +68,13 @@
                 </div>
               </td>
               <td v-if="isVisible('action')" class="py-3.5 px-4">
-                <span class="badge" :class="actionClass(log.action)">{{ log.action }}</span>
+                <span class="badge" :class="actionClass(log.action)">{{ displayAuditText(log.action) }}</span>
               </td>
               <td v-if="isVisible('target')" class="py-3.5 px-4 text-muted-foreground">
-                <span v-if="log.target_type">{{ log.target_type }}<span v-if="log.target_id" class="text-muted-foreground">/{{ log.target_id }}</span></span>
+                <span v-if="log.target_type">{{ displayAuditText(log.target_type) }}<span v-if="log.target_id" class="text-muted-foreground">/{{ log.target_id }}</span></span>
                 <span v-else>—</span>
               </td>
-              <td v-if="isVisible('detail')" class="py-3.5 px-4 text-foreground/80 max-w-xs truncate">{{ log.detail || '—' }}</td>
+              <td v-if="isVisible('detail')" class="py-3.5 px-4 text-foreground/80 max-w-xs truncate">{{ log.detail ? displayAuditText(log.detail) : '—' }}</td>
               <td v-if="isVisible('ip')" class="py-3.5 px-6">
                 <code class="text-xs text-muted-foreground">{{ log.ip }}</code>
               </td>
@@ -109,6 +109,12 @@ import { ref, computed, onMounted } from 'vue'
 import { getAuditLogs, exportAuditLogs } from '../api/audit'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { useResizableColumns } from '../composables/useResizableColumns'
+
+// 审计动作名 / 路径 / 详情是内部英文标识（rental_xxx、/api/rental/...）。
+// 页面显示时统一把 rental 本地化为「租房」，底层日志数据保持原样。
+function displayAuditText(value: unknown): string {
+  return String(value ?? '').replace(/rental/gi, '租房')
+}
 
 const logs = ref<any[]>([])
 const page = ref(1)

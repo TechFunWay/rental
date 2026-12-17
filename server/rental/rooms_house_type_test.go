@@ -229,7 +229,13 @@ func TestRoomHouseTypeImportExportAndTemplates(t *testing.T) {
 		t.Fatalf("export rooms: %d %s", w.Code, w.Body.String())
 	}
 	records := parseRoomHouseTypeCSV(t, w.Body.String())
-	if len(records) < 2 || records[0][len(records[0])-1] != "房源类型" {
+	hasHouseType := false
+	for _, h := range records[0] {
+		if h == "房源类型" {
+			hasHouseType = true
+		}
+	}
+	if len(records) < 2 || !hasHouseType {
 		t.Fatalf("export header missing new house type column: %#v", records)
 	}
 	legacyExport := strings.Replace(w.Body.String(), "房源类型", "房源形态", 1)

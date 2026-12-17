@@ -318,7 +318,7 @@ const receiptRows = computed<ReceiptRow[]>(() => {
     let hiddenTotal = 0
     for (const it of props.items) {
       if (it.receipt_hidden) {
-        if (it.amount > 0) {
+        if (Math.abs(it.amount) > 0.005) {
           hidden.push({ name: it.name, amount: it.amount })
           hiddenTotal += it.amount
         }
@@ -363,7 +363,7 @@ const receiptRows = computed<ReceiptRow[]>(() => {
         rows.push({ key: it.key, name: it.name, kind: it.kind, detail: it.detail, amount: it.amount, isReading: false })
       }
     }
-    if (hiddenTotal > 0) {
+    if (hidden.length) {
       // 逐项名称刻意不写进明细说明：房东选择「单据不显示」往往就是不想让租户
       // 看到具体名目（例如平台服务费），列出来等于没隐藏。
       rows.push({
@@ -421,7 +421,7 @@ const receiptRows = computed<ReceiptRow[]>(() => {
   if (b.deposit_fee > 0) {
     rows.push({ key: 'deposit', name: '押金', detail: '入住押金，退租时结算退还', amount: b.deposit_fee, isReading: false })
   }
-  if (b.extra_amount > 0) {
+  if (Math.abs(b.extra_amount || 0) > 0.005) {
     rows.push({ key: 'custom', name: '其他费用', detail: '自定义收费项目合计', amount: b.extra_amount, isReading: false })
   }
   return rows

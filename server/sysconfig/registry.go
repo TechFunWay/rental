@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-
-	"smallgo/server/version"
 )
 
 // Scope identifies who a config belongs to: the whole installation (system,
@@ -122,7 +120,10 @@ func Validate(def ConfigDef, value string) error {
 func init() {
 	RegisterConfig(ConfigDef{
 		Key: "site_title", Scope: ScopeSystem, Type: TypeString,
-		Default: version.AppName, Public: true,
+		// 默认站名必须是中文「租房管理」：version.AppName 是内部应用名
+		// （"rental"，用于统计/更新 UA 等，不能改），直接拿它当默认值会让
+		// 浏览器标题、登录页和侧栏都显示英文 rental（用户 2026-12-16 反馈）。
+		Default: "租房管理", Public: true,
 		Group: "general", Label: "站点标题",
 		Description: "显示在浏览器标题和页面头部的站点名称",
 	})

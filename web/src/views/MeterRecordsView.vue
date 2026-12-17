@@ -13,6 +13,11 @@
         <span class="text-xs text-muted-foreground shrink-0">至</span>
         <DateField v-model="periodTo" type="month" class="!py-2 !w-[140px]" placeholder="账期结束" @change="load(1)" />
         <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
+        <select v-model="billStatus" class="input-field !py-2 !w-[132px]" aria-label="开票状态" @change="load(1)">
+          <option value="">开票状态</option>
+          <option value="billed">已开票</option>
+          <option value="unbilled">未开票</option>
+        </select>
         <button class="btn-brand !py-2" @click="applyFilters">查询</button>
         <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
         <span class="ml-auto text-xs text-muted-foreground hidden sm:block">开票时会自动沉淀当期读数；读数倒挂（换表）按 0 计用量</span>
@@ -146,7 +151,7 @@
                 <td v-if="isVisible('bill_total')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">
                   <template v-if="r.bill_id">
                     <div class="text-foreground">￥{{ formatMoney(r.bill_total) }}</div>
-                    <div v-if="r.bill_extra > 0" class="text-[11px] text-brand-600 dark:text-brand-300">含其他 ￥{{ formatMoney(r.bill_extra) }}</div>
+                    <div v-if="Math.abs(r.bill_extra) > 0.005" class="text-[11px] text-brand-600 dark:text-brand-300">含其他 {{ r.bill_extra < 0 ? '-' : '' }}￥{{ formatMoney(Math.abs(r.bill_extra)) }}</div>
                   </template>
                   <span v-else class="text-xs text-muted-foreground">未开票</span>
                 </td>
@@ -201,7 +206,7 @@
               <div v-if="gasEnabled">燃气 {{ fmtReading(r.gas, 'gas') }}{{ meterUnitSuffix('方') }} <span :class="usageClass(r, r.gas, r.prev_gas)">· 用 {{ fmtReading(r.usage_gas, 'gas') }}{{ meterUnitSuffix('方') }}</span></div>
               <div v-if="r.read_at" class="text-muted-foreground">抄表时间 {{ r.read_at }}</div>
               <div v-if="r.bill_id" class="text-brand-600 dark:text-brand-300">
-                账单 ￥{{ formatMoney(r.bill_total) }}<span v-if="r.bill_extra > 0"> · 含其他 ￥{{ formatMoney(r.bill_extra) }}</span>
+                账单 ￥{{ formatMoney(r.bill_total) }}<span v-if="Math.abs(r.bill_extra) > 0.005"> · 含其他 {{ r.bill_extra < 0 ? '-' : '' }}￥{{ formatMoney(Math.abs(r.bill_extra)) }}</span>
               </div>
               <div v-else class="text-muted-foreground">未开票</div>
               <div v-if="r.note" class="truncate" :title="r.note">备注 {{ r.note }}</div>
@@ -231,8 +236,12 @@
             <DateField v-model="form.period" type="month" @change="onFormRoomOrPeriodChange" />
           </div>
           <div>
-            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">房间 *</label>
-            <RoomSelect v-model.number="form.room_id" :rooms="allRooms" placeholder="请选择房间" required @update:model-value="onFormRoomOrPeriodChange" />
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <label class="text-xs font-semibold text-muted-foreground">房间 *</label>
+              <button type="button" class="rounded-md border px-2 py-0.5 text-[11px] shrink-0" :class="formOnlyRented ? 'border-brand-500 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'" :aria-pressed="formOnlyRented" title="只显示当前有在租租户的房间" @click="toggleFormOnlyRented">只看租出房间</button>
+            </div>
+            <RoomSelect v-model.number="form.room_id" :rooms="formRoomOptions" placeholder="请选择房间" required @update:model-value="onFormRoomOrPeriodChange" />
+            <p v-if="formOnlyRented && formRoomOptions.length === 0" class="text-[11px] text-amber-600 dark:text-amber-300 mt-1">暂无租出房间，请取消「只看租出房间」查看全部。</p>
           </div>
         </div>
         <!-- 抄表时间（2026-10-30 粉丝反馈「水表能不能添加上抄时间」）：
@@ -499,6 +508,7 @@ const visibleMeterColumnKeys = computed(() => visibleMeterColumns.value.map((col
 // 账期区间（YYYY-MM 闭区间，两端可留空）+ 小区/楼栋/单元/楼层/房源级联
 const periodFrom = ref('')
 const periodTo = ref('')
+const billStatus = ref<'' | 'billed' | 'unbilled'>('')
 const cascade = ref<RoomCascadeValue>(emptyRoomCascade())
 const community = computed(() => cascade.value.community)
 const roomId = computed(() => cascade.value.roomId)
@@ -513,11 +523,12 @@ const metersFilterSummary = computed(() =>
     cascade.value.unit || '全部单元',
     cascade.value.floor || '全部楼层',
     roomId.value ? (allRooms.value.find((r) => r.id === roomId.value)?.room_no || '指定房源') : '全部房源',
+    billStatus.value === 'unbilled' ? '未开票' : billStatus.value === 'billed' ? '已开票' : '全部开票状态',
   ].join(' · '),
 )
 // 徽标统计非默认条件：账期区间此前漏算（只填区间时徽标为 0）。
 const metersFilterCount = computed(() =>
-  (periodFrom.value || periodTo.value ? 1 : 0) + roomCascadeFilterCount(cascade.value))
+  (periodFrom.value || periodTo.value ? 1 : 0) + roomCascadeFilterCount(cascade.value) + (billStatus.value ? 1 : 0))
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 
@@ -530,6 +541,7 @@ function resetFilters() {
   const cascadeChanged = roomCascadeFilterCount(cascade.value) > 0
   periodFrom.value = ''
   periodTo.value = ''
+  billStatus.value = ''
   cascade.value = emptyRoomCascade()
   if (!cascadeChanged) load(1)
   filterRef.value?.collapse()
@@ -555,6 +567,17 @@ function sortMark(key: string) {
 }
 
 const showForm = ref(false)
+const formOnlyRented = ref(false)
+const formRoomOptions = computed(() => formOnlyRented.value
+  ? allRooms.value.filter((room) => (room.current_tenants || []).length > 0)
+  : allRooms.value)
+function toggleFormOnlyRented() {
+  formOnlyRented.value = !formOnlyRented.value
+  if (formOnlyRented.value && !formRoomOptions.value.some((room) => room.id === form.room_id)) {
+    form.room_id = formRoomOptions.value[0]?.id ?? 0
+    if (form.room_id) guessPrev(form.room_id, form.period)
+  }
+}
 const showMetering = ref(false)
 const showBatchMeter = ref(false)
 // 批量开票（核对）：只对选中的抄表记录开票
@@ -626,6 +649,7 @@ function usageClass(r: MeterRecord, now: number, prev: number): string {
 
 function openForm(r?: MeterRecord) {
   formError.value = ''
+  formOnlyRented.value = false
   formPrev.value = null
   formTouched.value = false
   if (r) {
@@ -732,6 +756,7 @@ async function load(p = page.value) {
       page: p, pageSize,
       period_from: periodFrom.value || undefined,
       period_to: periodTo.value || undefined,
+      bill_status: billStatus.value || undefined,
       ...roomCascadeParams(cascade.value),
       sort: sortKey.value || undefined,
       order: sortKey.value ? sortOrder.value : undefined,
@@ -754,6 +779,7 @@ function doExport() {
   exportMeterRecords({
     period_from: periodFrom.value || undefined,
     period_to: periodTo.value || undefined,
+    bill_status: billStatus.value || undefined,
     ...roomCascadeParams(cascade.value),
     ids: selectedIds.value.length ? [...selectedIds.value] : undefined,
   })

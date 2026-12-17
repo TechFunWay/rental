@@ -114,7 +114,7 @@
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整押金列宽" @pointerdown="startResize($event, 'deposit')" @keydown="resizeKeydown($event, 'deposit')" @dblclick.stop="resetColumn('deposit')" @click.stop></span>
               </th>
               <th v-if="isVisible('payable')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('payable')">
-                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('payable')">本月租金（元）<span class="text-[10px]">{{ sortMark('payable') }}</span></button>
+				<button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" title="应缴 = 本期租金、水电气与其他费用 + 上期结转；自定义订单为合并欠账金额" @click="toggleSort('payable')">本月应缴（元）<span class="text-[10px]">{{ sortMark('payable') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整本月应缴列宽" @pointerdown="startResize($event, 'payable')" @keydown="resizeKeydown($event, 'payable')" @dblclick.stop="resetColumn('payable')" @click.stop></span>
               </th>
               <th v-if="isVisible('paid')" rowspan="2" class="relative py-2.5 px-3 font-medium text-right align-bottom" :aria-sort="sortAria('paid_amount')">
@@ -807,7 +807,7 @@ import {
 } from '../utils/billing'
 import { billTypeLabel, coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
 import {
-  arrearsOf, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
+  arrearsOf, billExtraSignedAmount, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
   generateBills, getAllRooms, getBillDetail, getBillReceipts, getBills, getFeeItems, getRooms, isArrears,
   payableOf, payBill, payCustomOrder,
   PAY_METHOD_OPTIONS, type PayMethod, type PayExtras, previewBill, updateBill, updateCustomOrder,
@@ -932,7 +932,8 @@ function customItemsFromDetail(items: BillItemDetail[] | undefined): BillExtraIt
     .map((item) => ({
       key: item.key,
       name: item.name,
-      amount: item.amount,
+      amount: Math.abs(item.amount),
+      direction: item.amount < 0 ? ('subtract' as const) : ('add' as const),
       detail: item.detail,
       cycle: item.cycle,
     }))
@@ -944,9 +945,7 @@ function extraItemsTotal(items: BillExtraItemInput[] | undefined): number {
   const total = items.reduce((sum, item, index) => {
     const key = item.key?.trim() || `extra_${index + 1}`
     if (excluded.has(key)) return sum
-    const amount = Number(item.amount)
-    if (!Number.isFinite(amount) || amount <= 0) return sum
-    return sum + Math.round(amount * 100) / 100
+    return sum + billExtraSignedAmount(item)
   }, 0)
   return Math.round(total * 100) / 100
 }
@@ -1408,11 +1407,13 @@ async function openEdit(b: Bill) {
     const extraItems = customItemsFromDetail(res.data.data.items)
     // 兼容历史账单只有 extra_amount、没有 bill_items 的情况：补一条可见的
     // 占位自定义项，避免打开编辑后空数组把原金额直接清零。
-    if (extraItems.length === 0 && Number(bill.extra_amount || 0) > 0) {
+    if (extraItems.length === 0 && Math.abs(Number(bill.extra_amount || 0)) > 0.005) {
+      const legacyExtra = Number(bill.extra_amount || 0)
       extraItems.push({
         key: 'legacy_extra',
         name: '历史自定义费用',
-        amount: Number(bill.extra_amount || 0),
+        amount: Math.abs(legacyExtra),
+        direction: legacyExtra < 0 ? 'subtract' : 'add',
         detail: '历史账单未留存费用明细，按原金额保留',
         cycle: 'monthly',
       })
@@ -1487,7 +1488,7 @@ async function saveEdit() {
     confirmState.value = {
       show: true,
       title: '修改已收款账单',
-      message: '该账单已收款。修改自定义收取项目或其他费用会重算应付金额，并可能影响按项目收款记录；请确认已核对收款流水后再保存。',
+      message: '该账单已收款。修改本单自定义费用或其他费用会重算应付金额，并可能影响按项目收款记录；请确认已核对收款流水后再保存。',
       action: persistEdit,
     }
     return
@@ -1508,9 +1509,9 @@ async function persistEdit() {
     } else {
       editError.value = res.data?.message || '保存失败'
     }
-  } catch {
-    editError.value = '保存失败，请重试'
-  } finally {
+	} catch (err: any) {
+		editError.value = err.response?.data?.message || '保存失败，请重试'
+	} finally {
     saving.value = false
   }
 }

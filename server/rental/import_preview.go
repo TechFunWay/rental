@@ -82,10 +82,24 @@ type tenantImportRow struct {
 	Name               string
 	Phone              string
 	IDCard             string
+	Address            string
+	EmergencyContact   string
+	EmergencyPhone     string
+	Tags               []string
+	TagsSet            bool
 	MoveInDate         string
 	LeaseEndDate       string
+	MoveOutDate        string
 	Deposit            float64
 	DepositSet         bool
+	DepositItems       []DepositItem
+	DepositItemsSet    bool
+	InitWater          float64
+	InitWaterSet       bool
+	InitElec           float64
+	InitElecSet        bool
+	InitGas            float64
+	InitGasSet         bool
 	WaterMode          string
 	WaterPrice         float64
 	WaterPriceSet      bool
@@ -96,6 +110,12 @@ type tenantImportRow struct {
 	PayDaySet          bool
 	RemindDays         int
 	RemindSet          bool
+	BillingAnchorDay   int
+	BillingAnchorSet   bool
+	CycleBilling       bool
+	CycleBillingSet    bool
+	ExcludedFeeNames   []string
+	ExcludedFeesSet    bool
 	Notes              string
 }
 
@@ -220,7 +240,7 @@ func importPreviewColumnsOf(kind string) []ImportPreviewColumn {
 		case col == "月份":
 			item.Type = "month"
 			item.Hint = "留空为当前月"
-		case col == "入住日期" || col == "租约到期日":
+		case col == "入住日期" || col == "租约到期日" || col == "退租日期":
 			item.Type = "date"
 		case col == "水费模式":
 			item.Type = "select"
@@ -230,6 +250,10 @@ func importPreviewColumnsOf(kind string) []ImportPreviewColumn {
 			item.Type = "select"
 			item.Options = []string{"月付", "季付", "半年付", "年付"}
 			item.Hint = "留空跟随全局默认"
+		case col == "整单按周期出账":
+			item.Type = "select"
+			item.Options = []string{"是", "否"}
+			item.Hint = "留空不改"
 		case col == "房源类型":
 			item.Type = "select"
 			item.Options = []string{roomHouseTypeEstate, roomHouseTypeRural}
@@ -248,7 +272,8 @@ func importColumnIsNumeric(col string) bool {
 	case "租金", "上月水表", "本月水表", "上月电表", "本月电表", "上月燃气表", "本月燃气表",
 		"水费单价", "电费单价", "燃气单价", "卫生费", "管理费", "已收金额",
 		"默认租金", "默认卫生费", "默认管理费", "水表底数", "电表底数", "燃气表底数", "面积(㎡)",
-		"押金", "水费包月金额", "缴费日", "提前提醒天数":
+		"押金", "水费包月金额", "缴费日", "提前提醒天数",
+		"入住水表", "入住电表", "入住燃气表", "出账日锚点":
 		return true
 	}
 	return false
@@ -1053,7 +1078,7 @@ func readImportUpload(c *gin.Context, spec importKindSpec) (records [][]string, 
 	statusIdx := -1
 	for i, h := range headerRow {
 		n := normalizeHeaderCell(h)
-		if n == "状态" || n == "租约状态" || n == "租户状态" {
+		if n == "状态" || n == "租约状态" || n == "租户状态" || n == "在租状态" {
 			statusIdx = i
 			break
 		}
@@ -1477,7 +1502,7 @@ func commitTenantImportRow(db *gorm.DB, c *gin.Context, rec []string, lineNo int
 		status = importStatusUpdated
 		tenant = *target
 	}
-	applyTenantImportRow(&tenant, imported, isNew)
+	applyTenantImportRow(&tenant, imported, isNew, db)
 	err := withImmediateTx(db, func(tx *gorm.DB) error {
 		if err := validateTenantBillingOverrideConflicts(tx, &room, tenant); err != nil {
 			return err

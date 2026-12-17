@@ -10,6 +10,7 @@
 package rental
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -338,7 +339,7 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 		// 含结转、自定义收费或合并欠账的账单使用真实应付；普通周期账单仍保留
 		// 既有周期预计口径（例如年付中间月提醒展示整年固定费 + 当月包月水费）。
 		if normalizeCalculationMode(existing.CalculationMode) == calculationModeManual ||
-			existing.CarryIn != 0 || existing.ExtraAmount > feeTolerance {
+			existing.CarryIn != 0 || math.Abs(existing.ExtraAmount) > feeTolerance {
 			item.ExpectedAmount = existing.Payable
 		}
 		if (cfg.AnchorDay > 1 || normalizeCalculationMode(existing.CalculationMode) == calculationModeManual) && len(existing.CoverageEnd) == 10 {

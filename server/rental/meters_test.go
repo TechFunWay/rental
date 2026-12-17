@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -300,6 +301,56 @@ func TestMeterListPrevAndUsage(t *testing.T) {
 	w = env.do(http.MethodGet, fmt.Sprintf("/api/rental/meter-records?room_id=%d", roomID), nil)
 	if got := len(env.items(decodeBody(t, w))); got != 2 {
 		t.Errorf("rows after delete = %d, want 2", got)
+	}
+}
+
+func TestMeterListBillStatusFilterAndExport(t *testing.T) {
+	env := setupEnv(t)
+	roomID := env.seedRoomWithFees("M-FILTER", 1000, 10, 100)
+	env.seedTenant(roomID, "开票筛选租户")
+	for _, period := range []string{"2026-08", "2026-09", "2026-10"} {
+		if w := env.do(http.MethodPost, "/api/rental/meter-records", map[string]interface{}{
+			"room_id": roomID, "period": period, "water": 20, "elec": 120,
+		}); w.Code != http.StatusOK {
+			t.Fatalf("seed meter %s: %d %s", period, w.Code, w.Body.String())
+		}
+	}
+	if w := env.do(http.MethodPost, "/api/rental/bills/generate", map[string]interface{}{"period": "2026-09"}); w.Code != http.StatusOK {
+		t.Fatalf("generate bill for 2026-09: %d %s", w.Code, w.Body.String())
+	}
+	base := fmt.Sprintf("/api/rental/meter-records?room_id=%d", roomID)
+	if rows := env.items(decodeBody(t, env.do(http.MethodGet, base, nil))); len(rows) != 3 {
+		t.Fatalf("unfiltered rows = %d, want 3", len(rows))
+	}
+	if rows := env.items(decodeBody(t, env.do(http.MethodGet, base+"&bill_status=billed", nil))); len(rows) != 1 || rows[0].(map[string]interface{})["period"] != "2026-09" {
+		t.Fatalf("billed rows = %+v, want only 2026-09", rows)
+	} else if num(rows[0].(map[string]interface{})["bill_id"]) == 0 {
+		t.Fatalf("billed row missing bill_id: %+v", rows[0])
+	}
+	rows := env.items(decodeBody(t, env.do(http.MethodGet, base+"&bill_status=unbilled", nil)))
+	if len(rows) != 2 {
+		t.Fatalf("unbilled rows = %d, want 2", len(rows))
+	}
+	for _, raw := range rows {
+		row := raw.(map[string]interface{})
+		if row["period"] == "2026-09" {
+			t.Fatalf("billed 2026-09 leaked into unbilled rows: %+v", rows)
+		}
+	}
+	// 与账期等其它筛选叠加，且导出也按同一筛选口径。
+	if rows = env.items(decodeBody(t, env.do(http.MethodGet, base+"&bill_status=unbilled&period=2026-08", nil))); len(rows) != 1 || rows[0].(map[string]interface{})["period"] != "2026-08" {
+		t.Fatalf("unbilled+period rows = %+v, want only 2026-08", rows)
+	}
+	if rows = env.items(decodeBody(t, env.do(http.MethodGet, base+"&bill_status=ignored", nil))); len(rows) != 3 {
+		t.Fatalf("invalid bill_status rows = %d, want ignored and 3", len(rows))
+	}
+	w := env.do(http.MethodGet, fmt.Sprintf("/api/rental/meter-records/export?room_id=%d&bill_status=unbilled", roomID), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export unbilled: %d %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "2026-08") || !strings.Contains(body, "2026-10") || strings.Contains(body, "2026-09") {
+		t.Fatalf("export unbilled rows wrong: %s", body)
 	}
 }
 

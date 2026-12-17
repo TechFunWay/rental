@@ -16,7 +16,8 @@
 ├─────────────────────────────────────┼──────────────────────────────────────┤
 │ <应用>-v<版本>-docker-multiarch.oci.tar │ Docker 镜像归档（amd64 + arm64 两架构）  │
 │                                     │ 不是能直接运行的程序，也**不能装飞牛**。  │
-│                                     │ → docker load -i 这个文件，再 compose up │
+│                                     │ → Docker Desktop「添加镜像 → 导入」直接选 │
+│                                     │   或 docker load -i 导入，再 compose up │
 │                                     │ → 适合离线 / 内网镜像仓库场景            │
 ├─────────────────────────────────────┼──────────────────────────────────────┤
 │ <应用>-v<版本>-windows-amd64.zip      │ Windows 64 位，解压即用                  │
@@ -36,8 +37,9 @@
 1. .fpk 才能装进飞牛。把 .oci.tar 或 .tar.gz 往飞牛应用中心里导入，
    会提示「格式错误」——那不是文件坏了，是它根本不是飞牛安装包。
 
-2. .oci.tar 是 Docker 镜像归档。它要先 docker load 导进 Docker，
-   然后靠 docker-compose.yml 启动，全程和飞牛没关系。
+2. .oci.tar 是 Docker 镜像归档。Docker Desktop 的「镜像管理 → 添加镜像 →
+   导入文件」可直接选它；命令行用 docker load -i 导进 Docker，然后靠
+   docker-compose.yml 启动，全程和飞牛没关系。
 
 3. macOS 的包现在叫 macos-xxx，不再叫 darwin-xxx。
    darwin 是 Go 编译器的内部叫法，对用户没意义，已统一改掉。
