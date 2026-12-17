@@ -32,7 +32,7 @@ func TestTenantExportRoundTrip(t *testing.T) {
 		t.Fatalf("解析导出 xlsx: %v", err)
 	}
 	header := strings.Join(rows[0], ",")
-	if !strings.Contains(header, "房源") || !strings.Contains(header, "姓名") {
+	if !strings.Contains(header, "房号") || !strings.Contains(header, "姓名") {
 		t.Fatalf("导出表头缺少身份列: %v", rows[0])
 	}
 

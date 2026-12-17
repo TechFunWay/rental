@@ -321,6 +321,9 @@ func buildMeterImportBill(db *gorm.DB, room *Room, period string, userID uint, i
 		return nil, nil, err
 	}
 	bill.recalc()
+	if bill.TotalAmount < -feeTolerance {
+		return nil, nil, newBillWriteError("本期费用合计不能为负数，请调小减项金额")
+	}
 	bill.PaidAmount = 0
 	bill.PaidAt = nil
 	bill.Status = billStatus(bill.Payable, 0)
@@ -611,7 +614,7 @@ func handleMeterImportTemplate(db *gorm.DB) gin.HandlerFunc {
 		}
 		audit.Log(db, c, "rental_meter_import_template", "meter_import", 0,
 			fmt.Sprintf("台账 %d，账期 %s，导出 %d 间", ledgerID, period, len(rows)-1))
-		writeCSV(c, utils.ExportFilename("rental_meter_import_template", "csv"), rows)
+		writeCSV(c, utils.ExportFilename("租房管理-抄表导入模板", "csv"), rows)
 	}
 }
 

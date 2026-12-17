@@ -167,6 +167,10 @@ export interface Tenant {
   emergency_contact: string
   /** 紧急联系人电话（v0.6.10） */
   emergency_phone: string
+  /** 出生日期（由身份证号派生的快照，YYYY-MM-DD；15 位老号段为空） */
+  birthday?: string
+  /** 性别（由身份证号派生的快照：male / female；空 = 未填） */
+  gender?: string
   /**
    * 绑定的租户登录账号 id（v0.6.10），0 = 未关联。
    * 与 UserID（录入人/房东）语义不同：这是租客本人登录门户用的账号。
@@ -398,13 +402,27 @@ export interface BillTenantContact {
   id_card_masked: string
 }
 
+/** 本单自定义费用的方向：add=加项，subtract=减项。 */
+export type BillExtraItemDirection = 'add' | 'subtract'
+
 /** 本单显式自定义费用；key 传了会替换同 key 的默认自定义项目。 */
 export interface BillExtraItemInput {
   key?: string
   name: string
   amount: number
+  /** 加/减方向；不传沿用 amount 正负号（旧调用兼容）。 */
+  direction?: BillExtraItemDirection
   detail?: string
   cycle?: PayCycle
+}
+
+/** 本单自定义费用计入合计时的带符号金额（减项为负）。 */
+export function billExtraSignedAmount(item: Pick<BillExtraItemInput, 'amount' | 'direction'>): number {
+  const raw = Number(item?.amount)
+  if (!Number.isFinite(raw) || raw === 0) return 0
+  if (item.direction === 'subtract') return -Math.abs(raw)
+  if (item.direction === 'add') return Math.abs(raw)
+  return raw
 }
 
 export interface Bill {
@@ -521,6 +539,8 @@ export interface CustomOrderInput {
   source_bill_ids: number[]
   /** 已结算金额：从复制欠账合计中扣除，并作为新账单已收金额 */
   settled_amount: number
+  /** 是否把目标账期的正常费用（租金、固定费、水电气、特殊费用等）一起计入；缺省 false 保持旧行为 */
+  include_regular_charges?: boolean
   note: string
 }
 
@@ -1227,7 +1247,7 @@ export async function downloadAttachment(id: number, fileName: string) {
 
 // ---------- 抄表台账 ----------
 
-export function getMeterRecords(params: { page?: number; pageSize?: number; period?: string; period_from?: string; period_to?: string; sort?: string; order?: SortOrder } & RoomLocationFilters) {
+export function getMeterRecords(params: { page?: number; pageSize?: number; period?: string; period_from?: string; period_to?: string; sort?: string; order?: SortOrder; bill_status?: '' | 'billed' | 'unbilled' } & RoomLocationFilters) {
   return request.get('/api/rental/meter-records', { params: withLedger(params) })
 }
 
@@ -1529,7 +1549,7 @@ export interface MeterImportCommitResult {
 
 export function downloadMeterImportTemplate(period: string) {
   const qs = new URLSearchParams({ period })
-  download(withLedgerUrl(`/api/rental/meter-import/template?${qs.toString()}`), exportFilename('rental_meter_import_template'), true)
+  download(withLedgerUrl(`/api/rental/meter-import/template?${qs.toString()}`), exportFilename('租房管理-抄表导入模板'), true)
 }
 
 export function previewMeterImport(file: File, period: string) {
@@ -1555,7 +1575,7 @@ export function commitMeterImport(file: File, period: string) {
 // ---------- 导入导出 ----------
 
 export function downloadTemplate() {
-  download(withLedgerUrl('/api/rental/template?format=xlsx'), exportFilename('rental_import_template', 'xlsx'))
+  download(withLedgerUrl('/api/rental/template?format=xlsx'), exportFilename('租房管理-账单导入模板', 'xlsx'))
 }
 
 export function exportBills(
@@ -1594,7 +1614,7 @@ export function exportBills(
   if (filters.floor) qs.set('floor', filters.floor)
   if (filters.room_id) qs.set('room_id', String(filters.room_id))
   const q = qs.toString()
-  download(withLedgerUrl(`/api/rental/export${q ? `?${q}` : ''}`), exportFilename('rental_bills', 'xlsx'), true)
+  download(withLedgerUrl(`/api/rental/export${q ? `?${q}` : ''}`), exportFilename('租房管理-账单', 'xlsx'), true)
 }
 
 export function exportRooms(params: { keyword?: string; status?: string; house_type?: HouseType; tag?: string; ids?: string } & RoomLocationFilters = {}) {
@@ -1631,10 +1651,10 @@ export function downloadTenantTemplate() {
 }
 
 /**
- * 导出租户（派出所场景）：筛选参数与 getTenants 完全一致，
- * 「列表看到什么就导出什么」。传 columns（列表当前勾选的显示列，按列表顺序）
- * 时导出与列表一致的列（含楼栋/单元/楼层，format=xlsx 输出 Excel）；
- * 不传 columns 时仍是租客模板 15 列 + 只读 4 列的回导兼容 CSV。
+ * 导出租户：筛选参数与 getTenants 完全一致。租户页导出不传 columns，
+ * 输出与导入模板逐字一致的「全量租住信息」表头（身份证号、住址、紧急联系人、
+ * 出生日期性别年龄、押金明细、入住表底、缴费设置等），导出的文件可直接再导入。
+ * 传 columns 时仍按列表列导出（老调用方/自动化脚本兼容）。
  */
 export function exportTenants(params: {
   keyword?: string; active?: string; tag?: string
@@ -1658,12 +1678,15 @@ export function exportTenants(params: {
 
 // ---------- 租户级特殊费用与收据偏好 ----------
 
+export type TenantFeeDirection = 'add' | 'subtract'
+
 export interface TenantFeeItem {
   id: number
   tenant_id: number
   fee_key: string
   name: string
   amount: number
+  direction: TenantFeeDirection
   cycle: PayCycle
   enabled: boolean
   receipt_hidden: boolean

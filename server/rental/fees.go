@@ -340,8 +340,8 @@ func cycleAnchorDue(db *gorm.DB, room *Room, period string, months int) bool {
 	}
 	var last Bill
 	q := db.Where(
-		"room_id = ? AND (rent > ? OR sanitation_fee > ? OR management_fee > ? OR extra_amount > ?)",
-		room.ID, 0, 0, 0, 0,
+		"room_id = ? AND (rent > 0 OR sanitation_fee > 0 OR management_fee > 0 OR extra_amount <> 0)",
+		room.ID,
 	)
 	if ledgerColumnReady(db, "bills") {
 		q = q.Where("org_id = ?", room.LedgerID)
@@ -1003,6 +1003,10 @@ func normalizeBillExtraItems(items []billExtraItem, excluded map[string]bool) ([
 		if excluded[key] {
 			continue
 		}
+		direction := strings.ToLower(strings.TrimSpace(item.Direction))
+		if direction != "" && direction != billExtraDirectionAdd && direction != billExtraDirectionSubtract {
+			return nil, 0, fmt.Errorf("extra_items 的加减方向无效：%s", item.Direction)
+		}
 		name := strings.TrimSpace(item.Name)
 		if name == "" {
 			name = "其他费用"
@@ -1011,13 +1015,26 @@ func normalizeBillExtraItems(items []billExtraItem, excluded map[string]bool) ([
 		if cycle == "" {
 			cycle = payCycleMonthly
 		}
-		detail := strings.TrimSpace(item.Detail)
-		if detail == "" {
-			detail = "本单自定义费用"
+		// direction=subtract 把正数金额记为负数；不传 direction 时沿用 amount
+		// 正负号（允许直接传负数做减项，兼容绕过界面的调用方）。
+		signedInput := item.Amount
+		if direction == billExtraDirectionSubtract {
+			signedInput = -math.Abs(item.Amount)
 		}
-		amount, err := feeChargeAmount(item.Amount, 1)
+		amount, err := feeChargeAmount(math.Abs(signedInput), 1)
 		if err != nil {
 			return nil, 0, fmt.Errorf("extra_items 金额无效：%w", err)
+		}
+		if signedInput < 0 {
+			amount = -amount
+		}
+		detail := strings.TrimSpace(item.Detail)
+		if detail == "" {
+			if amount < 0 {
+				detail = "本单自定义减项"
+			} else {
+				detail = "本单自定义费用"
+			}
 		}
 		out = append(out, BillItem{FeeKey: key, Name: name, Kind: feeKindFixed, Amount: amount, Detail: detail, Cycle: cycle})
 		total, err = addFeeAmount(total, amount)
@@ -1284,7 +1301,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			query = query.Where("payments.id IN ?", selectedIDs)
 		}
 		if empty {
-			writeCSV(c, utils.ExportFilename("rental_payments", "csv"), rows)
+			writeCSV(c, utils.ExportFilename("租房管理-收款记录", "csv"), rows)
 			return
 		}
 
@@ -1315,7 +1332,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 				row.Note,
 			})
 		}
-		writeCSV(c, utils.ExportFilename("rental_payments", "csv"), rows)
+		writeCSV(c, utils.ExportFilename("租房管理-收款记录", "csv"), rows)
 	}
 }
 

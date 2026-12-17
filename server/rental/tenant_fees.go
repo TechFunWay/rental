@@ -28,13 +28,16 @@ import (
 // TenantFeeItem 是租户级常设特殊费用。Amount 为每个 Cycle 周期的金额，
 // StartPeriod/EndPeriod 是含边界的 YYYY-MM 窗口；空表示不限。
 type TenantFeeItem struct {
-	ID            uint      `gorm:"primarykey" json:"id"`
-	UserID        uint      `gorm:"index" json:"-"`
-	LedgerID      uint      `gorm:"column:org_id;index;not null;default:0;uniqueIndex:idx_rental_tenant_fee_key" json:"ledger_id"`
-	TenantID      uint      `gorm:"index;not null;uniqueIndex:idx_rental_tenant_fee_key" json:"tenant_id"`
-	FeeKey        string    `gorm:"not null;uniqueIndex:idx_rental_tenant_fee_key" json:"fee_key"`
-	Name          string    `gorm:"not null" json:"name"`
-	Amount        float64   `gorm:"default:0" json:"amount"`
+	ID       uint    `gorm:"primarykey" json:"id"`
+	UserID   uint    `gorm:"index" json:"-"`
+	LedgerID uint    `gorm:"column:org_id;index;not null;default:0;uniqueIndex:idx_rental_tenant_fee_key" json:"ledger_id"`
+	TenantID uint    `gorm:"index;not null;uniqueIndex:idx_rental_tenant_fee_key" json:"tenant_id"`
+	FeeKey   string  `gorm:"not null;uniqueIndex:idx_rental_tenant_fee_key" json:"fee_key"`
+	Name     string  `gorm:"not null" json:"name"`
+	Amount   float64 `gorm:"default:0" json:"amount"`
+	// Direction 是常设特殊费用的加减方向：add（默认，加费）或 subtract（减费/优惠）。
+	// 金额仍保存正数，生成账单明细时按方向转成带符号的 BillItem.Amount。
+	Direction     string    `gorm:"size:16;default:add" json:"direction"`
 	Cycle         string    `gorm:"default:monthly" json:"cycle"`
 	Enabled       bool      `json:"enabled"`
 	ReceiptHidden bool      `gorm:"default:false" json:"receipt_hidden"`
@@ -76,6 +79,7 @@ type tenantFeeItemRequest struct {
 	FeeKey        *string  `json:"fee_key"`
 	Name          *string  `json:"name"`
 	Amount        *float64 `json:"amount"`
+	Direction     *string  `json:"direction"`
 	Cycle         *string  `json:"cycle"`
 	Enabled       *bool    `json:"enabled"`
 	ReceiptHidden *bool    `json:"receipt_hidden"`
@@ -85,13 +89,14 @@ type tenantFeeItemRequest struct {
 }
 
 type tenantFeeAuditDetail struct {
-	TenantID uint    `json:"tenant_id"`
-	LedgerID uint    `json:"ledger_id"`
-	ItemID   uint    `json:"item_id"`
-	FeeKey   string  `json:"fee_key"`
-	Name     string  `json:"name"`
-	Amount   float64 `json:"amount"`
-	Result   string  `json:"result"`
+	TenantID  uint    `json:"tenant_id"`
+	LedgerID  uint    `json:"ledger_id"`
+	ItemID    uint    `json:"item_id"`
+	FeeKey    string  `json:"fee_key"`
+	Name      string  `json:"name"`
+	Amount    float64 `json:"amount"`
+	Direction string  `json:"direction"`
+	Result    string  `json:"result"`
 }
 
 func setupTenantFeeRoutes(api *gin.RouterGroup, db *gorm.DB) {
@@ -158,6 +163,11 @@ func handleTenantFeeItemList(db *gorm.DB) gin.HandlerFunc {
 			Order("sort ASC, id ASC").Find(&items).Error; err != nil {
 			response.ErrorInternal(c, "查询租户特殊费用失败")
 			return
+		}
+		for i := range items {
+			if strings.TrimSpace(items[i].Direction) == "" {
+				items[i].Direction = billExtraDirectionAdd
+			}
 		}
 		response.Success(c, gin.H{"items": items})
 	}
@@ -359,6 +369,18 @@ func applyTenantFeeItemRequest(item *TenantFeeItem, req *tenantFeeItemRequest, c
 	} else if creating {
 		item.Amount = 0
 	}
+	if req.Direction != nil {
+		direction := strings.ToLower(strings.TrimSpace(*req.Direction))
+		if direction == "" {
+			direction = billExtraDirectionAdd
+		}
+		if direction != billExtraDirectionAdd && direction != billExtraDirectionSubtract {
+			return fmt.Errorf("加减方向无效，应为 add 或 subtract")
+		}
+		item.Direction = direction
+	} else if creating || strings.TrimSpace(item.Direction) == "" {
+		item.Direction = billExtraDirectionAdd
+	}
 	if err := validateTenantFeeAmount(item.Amount); err != nil {
 		return err
 	}
@@ -513,6 +535,7 @@ func logTenantFeeAudit(db *gorm.DB, c *gin.Context, action string, item *TenantF
 	detail, _ := json.Marshal(tenantFeeAuditDetail{
 		TenantID: item.TenantID, LedgerID: item.LedgerID, ItemID: item.ID,
 		FeeKey: item.FeeKey, Name: item.Name, Amount: item.Amount, Result: "success",
+		Direction: item.Direction,
 	})
 	audit.Log(db, c, action, "tenant_fee_item", item.ID, string(detail))
 }
@@ -642,13 +665,19 @@ func tenantSpecialBillItemsForTenants(db *gorm.DB, room *Room, period string, te
 		if err != nil {
 			return nil, 0, nil, fmt.Errorf("租户特殊费用 %s 金额无效：%w", fee.FeeKey, err)
 		}
-		if amount <= 0 {
+		if amount == 0 {
 			continue
+		}
+		if strings.ToLower(strings.TrimSpace(fee.Direction)) == billExtraDirectionSubtract {
+			amount = -amount
 		}
 		covered := coveredPeriodText(period, fee.Cycle)
 		detail := coveredItemDetail(covered, months, "租户特殊费用")
 		if window := tenantFeeWindowText(fee); window != "" {
 			detail += " · 仅 " + window + " 收取"
+		}
+		if amount < 0 {
+			detail += " · 减项抵扣"
 		}
 		hidden := fee.ReceiptHidden
 		items = append(items, BillItem{FeeKey: fee.FeeKey, Name: fee.Name, Kind: feeKindFixed, Amount: amount, Cycle: fee.Cycle, Detail: detail, ReceiptHidden: &hidden})

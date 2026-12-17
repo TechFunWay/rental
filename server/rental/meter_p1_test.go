@@ -136,8 +136,10 @@ func TestMeterExportFiltersSelectedIDsAndScope(t *testing.T) {
 	}
 	foundFormulaCell := false
 	for _, row := range records[1:] {
-		if row[len(row)-1] == "'=SUM(A1)" {
-			foundFormulaCell = true
+		for _, cell := range row {
+			if cell == "'=SUM(A1)" {
+				foundFormulaCell = true
+			}
 		}
 	}
 	if !foundFormulaCell {

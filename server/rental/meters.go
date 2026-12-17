@@ -232,6 +232,16 @@ func meterListQuery(db *gorm.DB, c *gin.Context, ids []uint) (*gorm.DB, bool) {
 	if roomID := utils.Atoi(c.Query("room_id"), 0); roomID > 0 {
 		query = query.Where("room_id = ?", roomID)
 	}
+	// 开票状态筛选（抄表记录页的“未开票的订单筛选”）：与 fillMeterRows 的账单
+	// 匹配口径一致（同房间、同账期、同台账），列表与导出共用本筛选入口。
+	if billStatus := strings.TrimSpace(c.Query("bill_status")); billStatus == "billed" || billStatus == "unbilled" {
+		existsBill := "EXISTS (SELECT 1 FROM bills WHERE bills.room_id = meter_records.room_id AND bills.period = meter_records.period AND bills.org_id = meter_records.org_id)"
+		if billStatus == "unbilled" {
+			query = query.Where("NOT " + existsBill)
+		} else {
+			query = query.Where(existsBill)
+		}
+	}
 	query = applyRoomDimensionFilters(db, c, query, "room_id")
 	return query, false
 }
@@ -261,6 +271,9 @@ var meterExportColumns = [...]string{
 	"电表读数", "上期电表", "用电量（度）",
 	"燃气读数", "上期燃气", "用气量（方）",
 	"账单ID", "账单金额（元）", "其他收费（元）", "表盘照片数", "备注",
+	// 2026-12-16「其他列表导出也核对」追加：列表的到期时间、按金额计费字段、
+	// 是否随账单自动生成的占位记录。追加在末尾，导出句柄不依赖列下标。
+	"到期时间", "是否自动生成", "按金额计水费", "按金额计电费", "按金额计燃气费",
 }
 
 // handleMeterExport 导出当前筛选或勾选的抄表记录。权限与列表同档（view），
@@ -274,7 +287,7 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 		rows := [][]string{meterExportColumns[:]}
 		query, empty := meterListQuery(db, c, ids)
 		if empty {
-			writeCSV(c, utils.ExportFilename("rental_meter_records", "csv"), rows)
+			writeCSV(c, utils.ExportFilename("租房管理-抄表记录", "csv"), rows)
 			return
 		}
 		records := make([]meterRow, 0)
@@ -292,9 +305,11 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 				formatter.exportReading(meterKindGas, rec.Gas), formatter.exportReading(meterKindGas, rec.PrevGas), formatter.exportReading(meterKindGas, rec.UsageGas),
 				strconv.FormatUint(uint64(rec.BillID), 10), formatter.exportAmount(rec.BillTotal), formatter.exportAmount(rec.BillExtra),
 				strconv.FormatInt(rec.PhotoCount, 10), rec.Note,
+				rec.LeaseEndDate, billExportBoolLabel(rec.AutoSettled),
+				formatter.exportAmount(rec.BillWaterAmount), formatter.exportAmount(rec.BillElecAmount), formatter.exportAmount(rec.BillGasAmount),
 			})
 		}
-		writeCSV(c, utils.ExportFilename("rental_meter_records", "csv"), rows)
+		writeCSV(c, utils.ExportFilename("租房管理-抄表记录", "csv"), rows)
 	}
 }
 

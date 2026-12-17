@@ -2,8 +2,8 @@
   <section class="rounded-xl border border-border p-2.5 sm:p-4 space-y-2" aria-labelledby="tenant-fee-items-title">
     <div class="flex items-start justify-between gap-2">
       <div class="min-w-0">
-        <h4 id="tenant-fee-items-title" class="text-xs font-semibold text-muted-foreground">常设特殊费用</h4>
-        <p class="text-[11px] text-muted-foreground mt-0.5">仅用于该租户的新账单；已开账单保留原明细。</p>
+        <h4 id="tenant-fee-items-title" class="text-xs font-semibold text-muted-foreground">常设特殊费用（可加可减）</h4>
+        <p class="text-[11px] text-muted-foreground mt-0.5">用于该租户的新账单：每期自动加费或减费（优惠）；只生效一个账期时，把开始与结束账期填成同一个月。</p>
       </div>
       <button v-if="canEdit" type="button" class="btn-ghost !py-1 !px-2 text-[11px] shrink-0" :disabled="disabled || loading || saving" @click="startAdd">+ 添加</button>
     </div>
@@ -35,7 +35,14 @@
           <span class="mt-0.5 block text-[10px] text-muted-foreground">选择已有项目会按同名覆盖台账默认费用；自定义 key 用于追加新费用。</span>
         </label>
         <label class="block">
-          <span class="mb-0.5 block text-[11px] text-muted-foreground">金额（元 / 周期）</span>
+          <span class="mb-0.5 block text-[11px] text-muted-foreground">加减方向</span>
+          <select v-model="draft.direction" class="input-field !px-2 !py-1.5 w-full text-base sm:text-sm" :disabled="disabled || saving || !canEdit" aria-label="常设特殊费用加减方向">
+            <option value="add">加（+）</option>
+            <option value="subtract">减（−）</option>
+          </select>
+        </label>
+        <label class="block">
+          <span class="mb-0.5 block text-[11px] text-muted-foreground">金额（正数，元 / 周期）</span>
           <input v-model.number="draft.amount" type="number" min="0" max="1000000000" step="0.01" class="input-field !px-2 !py-1.5 w-full text-right tabular-nums text-base sm:text-sm" :disabled="disabled || saving || !canEdit" />
         </label>
         <label class="block">
@@ -74,7 +81,7 @@
             <div class="truncate text-xs font-medium text-foreground">{{ item.name || '未命名费用' }}</div>
             <div class="truncate text-[10px] text-muted-foreground">标识：{{ item.fee_key }}</div>
             <div class="truncate text-[11px] text-muted-foreground tabular-nums">
-              {{ item.amount }} 元 / {{ cycleLabel(item.cycle) }}
+              {{ item.direction === 'subtract' ? '− ' : '+ ' }}{{ item.amount }} 元 / {{ cycleLabel(item.cycle) }}
               <span v-if="item.start_period || item.end_period"> · {{ windowLabel(item) }}</span>
             </div>
           </div>
@@ -147,6 +154,7 @@ function emptyDraft(): TenantFeeItemInput {
     fee_key: '',
     name: '',
     amount: 0,
+    direction: 'add',
     cycle: 'monthly',
     enabled: true,
     receipt_hidden: false,
@@ -199,6 +207,7 @@ function startEdit(item: TenantFeeItem) {
     fee_key: item.fee_key,
     name: item.name,
     amount: item.amount,
+    direction: item.direction === 'subtract' ? 'subtract' : 'add',
     cycle: item.cycle,
     enabled: item.enabled,
     receipt_hidden: item.receipt_hidden,
@@ -229,6 +238,7 @@ function validate(): string {
   const amount = Number(draft.value.amount)
   if (!Number.isFinite(amount) || amount < 0) return '特殊费用金额必须是非负有限数字'
   if (amount > 1000000000) return '单周期特殊费用金额不能超过 1000000000 元'
+  if (draft.value.direction !== 'add' && draft.value.direction !== 'subtract') return '请选择加或减方向'
   const start = draft.value.start_period?.trim() || ''
   const end = draft.value.end_period?.trim() || ''
   if (start && !/^\d{4}-(0[1-9]|1[0-2])$/.test(start)) return '开始账期格式应为 YYYY-MM'

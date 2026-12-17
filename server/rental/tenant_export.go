@@ -1,17 +1,19 @@
-// tenant_export.go — 租户批量导出 CSV（派出所场景：提供「当前住在这片的人是谁」）。
+// tenant_export.go — 租户批量导出（派出所备案 / 房东对账 / 回导共用）。
 //
-// 两条与别处不同的口径，都在这里定死（设计见 docs/14-租户导出-物品台账-结转设计.md
-// 第一节）：
+// 两条口径在这里定死（设计见 docs/14-租户导出-物品台账-结转设计.md 第一节，
+// 2026-12-16 按用户反馈升级为「全量租住信息」）：
 //
-//  1. **列 = 租客导入模板 tenantColumns 的 15 列原样 + 末尾 4 列只读信息**
-//     （房号、在租状态、出生日期、性别）。追加列必须放在**末尾**：CSV 导入按
-//     列数截断，既有 15 列文件与「导出→改→再导入」的回导能力因此不受影响。
-//     派出所真正要的身份证号本就在前 15 列里，不需要另立一套专用模板
-//     ——专用模板会与导入模板分叉，日后改模板要改两处、用户手里有两个格式。
+//  1. **导出表头 = 导入模板表头**，都来自 importexport.go 的 tenantColumnSpecs /
+//     tenantColumns（34 列）：小区、楼栋、单元、楼层、房号，姓名、电话、身份证号、
+//     身份证住址、紧急联系人、紧急联系电话，出生日期/性别/年龄，标签，入住/到期/
+//     退租日期，押金与押金明细，入住水电燃气表底，水费模式/单价/包月，缴费周期/
+//     缴费日/提醒天数，出账日锚点、整单按周期出账、不参与计费项目、在租状态、备注。
+//     导入按**中文表头名**识别列，所以列顺序可随意、旧 15 列模板照样能导；
+//     「一份表头三种用途」不再出现一边叫小区一边叫房源。
 //
 //  2. **筛选条件与 handleTenantList 逐条一致**（keyword / active / room_id /
-//     community / building / unit / floor / tag），做到「列表页看到什么，导出就是什么」——这是最容易
-//     产生争议的地方。改列表筛选时必须同步改这里（反之亦然）。
+//     community / building / unit / floor / tag），做到「列表页看到什么，导出就是什么」。
+//     改列表筛选时必须同步改这里（反之亦然）。
 //
 // 权限与范围与租户列表同档：租户模块**查看**档即可导出（导出是纯只读操作，
 // 不该被 full 挡），但完整身份证默认只向该台账的租户模块 full 成员开放；
@@ -37,18 +39,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// tenantExportExtraColumns 是 15 列导入模板之后追加的只读列。
-//
-// 列名刻意不重复：早先这里放了一个重复的「房号」（与第 2 列同名），派出所拿到
-// 两张同名表头的 CSV 没法直接导入 Excel 做透视（表头重名）。房号本来就在前
-// 15 列里，追加列不再重复它。
-//
-// 「年龄」由出生日期现算（用户明确要「出生日期、年龄、性别」三项）：年龄是随
-// 时间变的派生值，必须按导出当天算，不能存成固定字段。
-//
-// 导入按列数截断（见 importTenantsCSV 的长度校验），追加列变化不影响回导。
-var tenantExportExtraColumns = [...]string{"在租状态", "出生日期", "年龄", "性别"}
-
 // tenantExportMaxRows 单次导出的上限，与账单/房源导出一致（防超大库把内存拉爆）。
 // 超过上限时返回明确错误，不再静默截断成一份看似完整的 CSV。
 const tenantExportMaxRows = 10000
@@ -72,12 +62,10 @@ func init() {
 	})
 }
 
-// tenantExportColumns 导出的完整表头：导入模板 15 列 + 末尾追加列。
+// tenantExportColumns 导出的完整表头 = 导入模板表头（同一份 tenantColumns）。
+// 用户要求「导出的数据表头、导入模版的表头一致」，所有租住信息列同时是导入列。
 func tenantExportColumns() []string {
-	cols := make([]string, 0, len(tenantColumns)+len(tenantExportExtraColumns))
-	cols = append(cols, tenantColumns[:]...)
-	cols = append(cols, tenantExportExtraColumns[:]...)
-	return cols
+	return append([]string(nil), tenantColumns[:]...)
 }
 
 // handleTenantsExport 导出租户 CSV（表头 + 匹配筛选条件的租户行）。
@@ -98,9 +86,9 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 
-		// 按列导出模式（2026-12-10 用户要求）：前端传 columns=列表勾选的显示列
-		// （逗号分隔、按列表顺序），导出表头与内容和列表完全一致；不带该参数时
-		// 仍是「导入模板 15 列 + 只读 4 列」的回导兼容格式，老调用方不受影响。
+		// 按列导出模式（2026-12-10 用户要求，保留兼容）：传 columns=列表列 key
+		// （逗号分隔、按列表顺序）时按列表列导出；**租户页现在不传该参数**，
+		// 走默认的「与导入模板逐字一致的全量租住信息」表头。
 		listColumns := parseTenantExportColumns(c.Query("columns"))
 		// 身份列强制保留（2026-12-12 用户反馈「导出的表导不回去」）：
 		// 列表导出跟随可见列，但把「姓名」和「房源」列取消勾选后文件就认不出是谁、住哪间，
@@ -123,11 +111,11 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 				LedgerIDs: ledgerIDs,
 				Result:    "success",
 			})
-			if len(listColumns) > 0 && strings.EqualFold(c.Query("format"), "xlsx") {
-				writeXLSX(c, utils.ExportFilename("rental_tenants", "xlsx"), rows)
+			if strings.EqualFold(c.Query("format"), "xlsx") {
+				writeXLSX(c, utils.ExportFilename("租房管理-租户名单", "xlsx"), rows)
 				return
 			}
-			writeCSV(c, utils.ExportFilename("rental_tenants", "csv"), rows)
+			writeCSV(c, utils.ExportFilename("租房管理-租户名单", "csv"), rows)
 			return
 		}
 		if keyword != "" {
@@ -183,20 +171,20 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 		}
 		fullIDCount := 0
 		formatter := loadMeterDisplayFormatter(db)
+		feeNames := tenantExportFeeNames(db, tenants)
 		for i := range tenants {
 			t := &tenants[i]
 			room := rooms[t.RoomID]
-			if len(listColumns) > 0 {
-				// 列表模式不含身份证列，脱敏授权逻辑不适用。
-				rows = append(rows, tenantExportListRow(listColumns, t, room, billings[i], formatter))
-				continue
-			}
-			row := tenantExportRow(t, room, billings[i], formatter)
-			if (fullIDByConfig || fullIDLedgers[t.LedgerID]) && strings.TrimSpace(t.IDCard) != "" {
-				row[4] = t.IDCard
+			showFullID := fullIDByConfig || fullIDLedgers[t.LedgerID]
+			if showFullID && strings.TrimSpace(t.IDCard) != "" {
 				fullIDCount++
 			}
-			rows = append(rows, row)
+			names := feeNames[t.LedgerID]
+			if len(listColumns) > 0 {
+				rows = append(rows, tenantExportListRow(listColumns, t, room, billings[i], formatter, showFullID, names))
+				continue
+			}
+			rows = append(rows, tenantExportRow(t, room, billings[i], formatter, showFullID, names))
 		}
 		auditDetail := tenantExportAuditDetail{
 			LedgerIDs:     ledgerIDs,
@@ -213,22 +201,24 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 		} else {
 			logTenantExportAudit(db, c, tenantExportAuditAction, auditDetail)
 		}
-		if len(listColumns) > 0 && strings.EqualFold(c.Query("format"), "xlsx") {
-			writeXLSX(c, utils.ExportFilename("rental_tenants", "xlsx"), rows)
+		if strings.EqualFold(c.Query("format"), "xlsx") {
+			writeXLSX(c, utils.ExportFilename("租房管理-租户名单", "xlsx"), rows)
 			return
 		}
-		writeCSV(c, utils.ExportFilename("rental_tenants", "csv"), rows)
+		writeCSV(c, utils.ExportFilename("租房管理-租户名单", "csv"), rows)
 	}
 }
 
 // tenantExportListHeaders 是「按列表列导出」支持的键→表头。表头与租户列表
 // （TenantsView tenantColumns）逐字一致；operation 不在此表，天然被过滤。
-var tenantExportListHeaders = map[string]string{
-	"name": "姓名", "phone": "电话", "community": "区域", "building": "楼栋",
-	"unit": "单元", "floor": "楼层", "room": "房源", "billing": "计费与缴费",
-	"move_in_date": "入住日期", "lease_end_date": "到期时间", "move_out_date": "退租日期",
-	"deposit": "押金（元）", "active": "状态", "notes": "备注",
-}
+// 与导入模板共用的字段直接取 tenantColumnSpecs 的 Label，保证一处改处处一致。
+var tenantExportListHeaders = func() map[string]string {
+	m := map[string]string{"billing": "计费与缴费"}
+	for _, s := range tenantColumnSpecs {
+		m[s.Key] = s.Label
+	}
+	return m
+}()
 
 // ensureTenantExportIdentityColumns 保证「姓名」「房源」两列一定被导出。
 // 列表导出的列由用户勾选决定，但这两列是回导时定位「谁、住哪间」的最小信息，
@@ -275,49 +265,92 @@ func tenantExportListHeader(keys []string) []string {
 	return header
 }
 
-func tenantExportListRow(keys []string, t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter) []string {
+func tenantExportListRow(keys []string, t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter, showFullID bool, feeNames map[string]string) []string {
+	values := tenantExportFieldValues(t, room, cfg, formatter, showFullID, feeNames)
 	row := make([]string, 0, len(keys))
 	for _, key := range keys {
-		row = append(row, tenantExportListValue(key, t, room, cfg, formatter))
+		row = append(row, values[key])
 	}
 	return row
 }
 
-func tenantExportListValue(key string, t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter) string {
-	switch key {
-	case "name":
-		return t.Name
-	case "phone":
-		return t.Phone
-	case "community":
-		return room.Community
-	case "building":
-		return room.Building
-	case "unit":
-		return room.Unit
-	case "floor":
-		return room.Floor
-	case "room":
-		return roomLocationLabel(room)
-	case "billing":
-		return tenantExportBillingText(t, cfg, formatter)
-	case "move_in_date":
-		return t.MoveInDate
-	case "lease_end_date":
-		return t.LeaseEndDate
-	case "move_out_date":
-		return t.MoveOutDate
-	case "deposit":
-		return formatter.exportAmount(t.Deposit)
-	case "active":
-		if t.Active {
-			return "在租"
-		}
-		return "已退租"
-	case "notes":
-		return t.Notes
+// tenantExportFieldValues 返回一行租户的「列表列 key → 文本值」。
+// 模板顺序导出与列表列顺序导出共用这一份取值，避免两处字段口径漂移。
+// showFullID 控制身份证号是否完整输出（权限判断在 handler 里做）。
+func tenantExportFieldValues(t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter, showFullID bool, feeNames map[string]string) map[string]string {
+	waterPrice, waterMonthlyFee := formatter.exportAmount(cfg.WaterAmount), ""
+	if cfg.WaterMode == waterModeMonthly {
+		waterPrice, waterMonthlyFee = "", formatter.exportAmount(cfg.WaterAmount)
 	}
-	return ""
+	payDay := ""
+	if cfg.PayDay > 0 {
+		payDay = strconv.Itoa(cfg.PayDay)
+	}
+	birthday, gender := deriveFromIDCard(strings.TrimSpace(t.IDCard))
+	activeLabel := "已退租"
+	if t.Active {
+		activeLabel = "在租"
+	}
+	idCard := maskTenantExportIDCard(t.IDCard)
+	if showFullID {
+		idCard = strings.TrimSpace(t.IDCard)
+	}
+	cycleBilling := "否"
+	if t.CycleBilling {
+		cycleBilling = "是"
+	}
+	excludedNames := make([]string, 0, len(t.ExcludedFees))
+	for _, key := range t.ExcludedFees {
+		name := strings.TrimSpace(feeNames[key])
+		if name == "" {
+			name = defaultTenantFeeName(key)
+		}
+		if name == "" {
+			name = key
+		}
+		excludedNames = append(excludedNames, name)
+	}
+	depositItems := make([]string, 0, len(t.DepositItems))
+	for _, it := range t.DepositItems {
+		depositItems = append(depositItems, it.Name+":"+formatter.exportAmount(it.Amount))
+	}
+	return map[string]string{
+		"community":          room.Community,
+		"room":               room.RoomNo,
+		"name":               t.Name,
+		"phone":              t.Phone,
+		"id_card":            idCard,
+		"move_in_date":       t.MoveInDate,
+		"lease_end_date":     t.LeaseEndDate,
+		"deposit":            formatter.exportAmount(t.Deposit),
+		"water_mode":         waterModeLabel(cfg.WaterMode),
+		"water_price":        waterPrice,
+		"water_monthly_fee":  waterMonthlyFee,
+		"pay_cycle":          cycleLabel(cfg.PayCycle),
+		"pay_day":            payDay,
+		"remind_days":        strconv.Itoa(cfg.RemindDays),
+		"notes":              t.Notes,
+		"active":             activeLabel,
+		"birthday":           birthday,
+		"age":                tenantExportAgeLabel(birthday),
+		"gender":             tenantExportGenderLabel(gender),
+		"building":           room.Building,
+		"unit":               room.Unit,
+		"floor":              room.Floor,
+		"address":            t.Address,
+		"emergency_contact":  t.EmergencyContact,
+		"emergency_phone":    t.EmergencyPhone,
+		"tags":               strings.Join(t.Tags, "、"),
+		"move_out_date":      t.MoveOutDate,
+		"deposit_items":      strings.Join(depositItems, "；"),
+		"init_water":         formatter.exportReading(meterKindWater, t.InitWater),
+		"init_elec":          formatter.exportReading(meterKindElectric, t.InitElec),
+		"init_gas":           formatter.exportReading(meterKindGas, t.InitGas),
+		"billing_anchor_day": strconv.Itoa(t.BillingAnchorDay),
+		"cycle_billing":      cycleBilling,
+		"excluded_fees":      strings.Join(excludedNames, "、"),
+		"billing":            tenantExportBillingText(t, cfg, formatter),
+	}
 }
 
 // tenantExportBillingText 与前端 utils/billing.ts tenantBillingSummary 同文案：
@@ -441,34 +474,17 @@ func tenantExportFullIDLedgers(db *gorm.DB, c *gin.Context, tenants []Tenant) ma
 
 // tenantExportRow 拼一行导出数据。
 //
-// 前 15 列与导入模板一一对应（留空 = 跟随全局默认，回导时语义不变）；
-// 后 4 列是派出所要的只读信息，回导时会被按列数截断。
-func tenantExportRow(t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter) []string {
-	// 水费金额随最终计费方式只填匹配的那一列（与 handleRoomsExport 同口径：
-	// 包月模式填「包月金额」，按吨模式填「单价」，另一列留空）。
-	waterPrice, waterMonthlyFee := formatter.exportAmount(cfg.WaterAmount), ""
-	if cfg.WaterMode == waterModeMonthly {
-		waterPrice, waterMonthlyFee = "", formatter.exportAmount(cfg.WaterAmount)
+// 表头顺序 = tenantColumns（与导入模板同一份），导出的文件可直接修改再导回。
+// tenantExportRow 按导入模板/导出表的统一表头（tenantColumns）拼一行数据。
+// 所有字段的取值都来自 tenantExportFieldValues，表头与导入模板逐字一致，
+// 导出的文件可直接修改后再导回（字段按表头识别）。
+func tenantExportRow(t *Tenant, room Room, cfg billingConfig, formatter meterDisplayFormatter, showFullID bool, feeNames map[string]string) []string {
+	values := tenantExportFieldValues(t, room, cfg, formatter, showFullID, feeNames)
+	row := make([]string, 0, len(tenantColumns))
+	for _, label := range tenantColumns {
+		row = append(row, values[tenantColumnKeyByLabel[label]])
 	}
-	// 缴费日 0 表示不提醒（导出为空，与 handleRoomsExport 一致）。
-	payDay := ""
-	if cfg.PayDay > 0 {
-		payDay = strconv.Itoa(cfg.PayDay)
-	}
-	// 出生日期与性别由身份证号派生：复用住户成员那套 deriveFromIDCard，
-	// 18 位才派生、15 位老号段不猜（见 tenant_members.go）。
-	birthday, gender := deriveFromIDCard(strings.TrimSpace(t.IDCard))
-	activeLabel := "已退租"
-	if t.Active {
-		activeLabel = "在租"
-	}
-	return []string{
-		room.Community, room.RoomNo, t.Name, t.Phone, maskTenantExportIDCard(t.IDCard),
-		t.MoveInDate, t.LeaseEndDate, formatter.exportAmount(t.Deposit),
-		waterModeLabel(cfg.WaterMode), waterPrice, waterMonthlyFee,
-		cycleLabel(cfg.PayCycle), payDay, strconv.Itoa(cfg.RemindDays), t.Notes,
-		activeLabel, birthday, tenantExportAgeLabel(birthday), tenantExportGenderLabel(gender),
-	}
+	return row
 }
 
 // maskTenantExportIDCard 身份证默认脱敏：18 位保留前 6 后 4，15 位老号段保留前 6 后 4。
@@ -531,6 +547,73 @@ func tenantExportGenderLabel(gender string) string {
 // tenantExportRooms 批量取导出行涉及的房源（一次 IN 查询，避免逐行查）。
 // 房源同样限定可见台账：列表里的租户只可能在本台账的房里，这里是为了不让
 // 跨台账的同名 ID 脏数据串出别人的房号（与 handleTenantList 同一处理）。
+// tenantExportFeeNames 批量取台账内收费项目 key → 显示名（「不参与计费项目」列用）。
+// 查不到时由调用方回落到 key，导出仍能继续。
+// defaultTenantFeeName 收费项目表还没初始化时的内置名称兜底（导出只读、不触库写）。
+func defaultTenantFeeName(key string) string {
+	switch key {
+	case feeKeyRent:
+		return "租金"
+	case feeKeyWater:
+		return "水费"
+	case feeKeyElec:
+		return "电费"
+	case feeKeyGas:
+		return "燃气费"
+	case feeKeySanitation:
+		return "卫生费"
+	case feeKeyManagement:
+		return "管理费"
+	}
+	return ""
+}
+
+func tenantExportFeeNames(db *gorm.DB, tenants []Tenant) map[uint]map[string]string {
+	ids := make([]uint, 0, 4)
+	seen := map[uint]bool{}
+	for i := range tenants {
+		id := tenants[i].LedgerID
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return feeNameMapByLedger(db, ids)
+}
+
+// feeNameMapByLedger 批量取 台账 → 收费项目 key 的显示名。账单/租户导出共用，
+// 用于把 excluded_fees/disabled_fees 的 key 转成人看得懂的项目名。
+func feeNameMapByLedger(db *gorm.DB, ids []uint) map[uint]map[string]string {
+	out := map[uint]map[string]string{}
+	if len(ids) == 0 {
+		return out
+	}
+	items := make([]FeeItem, 0, 32)
+	if err := db.Where("org_id IN ?", ids).Find(&items).Error; err != nil {
+		return out
+	}
+	for i := range items {
+		it := &items[i]
+		if out[it.LedgerID] == nil {
+			out[it.LedgerID] = map[string]string{}
+		}
+		out[it.LedgerID][it.Key] = it.Name
+	}
+	return out
+}
+
+// feeNameOrKey 导出用：收费项目显示名优先，未建过 FeeItem 时用内置名兜底，再不行回 key。
+func feeNameOrKey(names map[string]string, key string) string {
+	if n := strings.TrimSpace(names[key]); n != "" {
+		return n
+	}
+	if n := defaultTenantFeeName(key); n != "" {
+		return n
+	}
+	return key
+}
+
 func tenantExportRooms(db *gorm.DB, c *gin.Context, tenants []Tenant) (map[uint]Room, error) {
 	out := make(map[uint]Room, len(tenants))
 	ids := make([]uint, 0, len(tenants))

@@ -83,13 +83,49 @@
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('name')">姓名<span class="text-[10px]">{{ sortMark('name') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整姓名列宽" @pointerdown="startResize($event, 'name')" @keydown="resizeKeydown($event, 'name')" @dblclick.stop="resetColumn('name')" @click.stop></span>
               </th>
+              <th v-if="isVisible('active')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('active')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('active')">在租状态<span class="text-[10px]">{{ sortMark('active') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整在租状态列宽" @pointerdown="startResize($event, 'active')" @keydown="resizeKeydown($event, 'active')" @dblclick.stop="resetColumn('active')" @click.stop></span>
+              </th>
               <th v-if="isVisible('phone')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('phone')">
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('phone')">电话<span class="text-[10px]">{{ sortMark('phone') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整电话列宽" @pointerdown="startResize($event, 'phone')" @keydown="resizeKeydown($event, 'phone')" @dblclick.stop="resetColumn('phone')" @click.stop></span>
               </th>
-              <th v-if="isVisible('room')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('room_no')">
-                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房源<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
-                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房源列宽" @pointerdown="startResize($event, 'room')" @keydown="resizeKeydown($event, 'room')" @dblclick.stop="resetColumn('room')" @click.stop></span>
+              <th v-if="isVisible('id_card')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                身份证号
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整身份证号列宽" @pointerdown="startResize($event, 'id_card')" @keydown="resizeKeydown($event, 'id_card')" @dblclick.stop="resetColumn('id_card')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('address')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                身份证住址
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整身份证住址列宽" @pointerdown="startResize($event, 'address')" @keydown="resizeKeydown($event, 'address')" @dblclick.stop="resetColumn('address')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('emergency_contact')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                紧急联系人
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整紧急联系人列宽" @pointerdown="startResize($event, 'emergency_contact')" @keydown="resizeKeydown($event, 'emergency_contact')" @dblclick.stop="resetColumn('emergency_contact')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('emergency_phone')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                紧急联系电话
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整紧急联系电话列宽" @pointerdown="startResize($event, 'emergency_phone')" @keydown="resizeKeydown($event, 'emergency_phone')" @dblclick.stop="resetColumn('emergency_phone')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('birthday')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                出生日期
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整出生日期列宽" @pointerdown="startResize($event, 'birthday')" @keydown="resizeKeydown($event, 'birthday')" @dblclick.stop="resetColumn('birthday')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('gender')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                性别
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整性别列宽" @pointerdown="startResize($event, 'gender')" @keydown="resizeKeydown($event, 'gender')" @dblclick.stop="resetColumn('gender')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('age')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                年龄
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整年龄列宽" @pointerdown="startResize($event, 'age')" @keydown="resizeKeydown($event, 'age')" @dblclick.stop="resetColumn('age')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('tags')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                标签
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整标签列宽" @pointerdown="startResize($event, 'tags')" @keydown="resizeKeydown($event, 'tags')" @dblclick.stop="resetColumn('tags')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('community')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                小区
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整小区列宽" @pointerdown="startResize($event, 'community')" @keydown="resizeKeydown($event, 'community')" @dblclick.stop="resetColumn('community')" @click.stop></span>
               </th>
               <th v-if="isVisible('building')" class="relative py-3 px-4 font-medium whitespace-nowrap">
                 楼栋
@@ -103,29 +139,81 @@
                 楼层
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整楼层列宽" @pointerdown="startResize($event, 'floor')" @keydown="resizeKeydown($event, 'floor')" @dblclick.stop="resetColumn('floor')" @click.stop></span>
               </th>
-              <th v-if="isVisible('billing')" class="relative py-3 px-4 font-medium whitespace-nowrap">
-                计费与缴费
-                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整计费与缴费列宽" @pointerdown="startResize($event, 'billing')" @keydown="resizeKeydown($event, 'billing')" @dblclick.stop="resetColumn('billing')" @click.stop></span>
+              <th v-if="isVisible('room')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('room_no')">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房号<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房号列宽" @pointerdown="startResize($event, 'room')" @keydown="resizeKeydown($event, 'room')" @dblclick.stop="resetColumn('room')" @click.stop></span>
               </th>
               <th v-if="isVisible('move_in_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('move_in_date')">
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('move_in_date')">入住日期<span class="text-[10px]">{{ sortMark('move_in_date') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整入住日期列宽" @pointerdown="startResize($event, 'move_in_date')" @keydown="resizeKeydown($event, 'move_in_date')" @dblclick.stop="resetColumn('move_in_date')" @click.stop></span>
               </th>
               <th v-if="isVisible('lease_end_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('lease_end_date')">
-                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('lease_end_date')">到期时间<span class="text-[10px]">{{ sortMark('lease_end_date') }}</span></button>
-                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整到期时间列宽" @pointerdown="startResize($event, 'lease_end_date')" @keydown="resizeKeydown($event, 'lease_end_date')" @dblclick.stop="resetColumn('lease_end_date')" @click.stop></span>
+                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('lease_end_date')">租约到期日<span class="text-[10px]">{{ sortMark('lease_end_date') }}</span></button>
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整租约到期日列宽" @pointerdown="startResize($event, 'lease_end_date')" @keydown="resizeKeydown($event, 'lease_end_date')" @dblclick.stop="resetColumn('lease_end_date')" @click.stop></span>
               </th>
               <th v-if="isVisible('move_out_date')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('move_out_date')">
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('move_out_date')">退租日期<span class="text-[10px]">{{ sortMark('move_out_date') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整退租日期列宽" @pointerdown="startResize($event, 'move_out_date')" @keydown="resizeKeydown($event, 'move_out_date')" @dblclick.stop="resetColumn('move_out_date')" @click.stop></span>
               </th>
               <th v-if="isVisible('deposit')" class="relative py-3 px-4 font-medium text-right whitespace-nowrap" :aria-sort="sortAria('deposit')">
-                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('deposit')">押金（元）<span class="text-[10px]">{{ sortMark('deposit') }}</span></button>
+                <button type="button" class="inline-flex items-center gap-1 w-full justify-end hover:text-foreground" @click="toggleSort('deposit')">押金<span class="text-[10px]">{{ sortMark('deposit') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整押金列宽" @pointerdown="startResize($event, 'deposit')" @keydown="resizeKeydown($event, 'deposit')" @dblclick.stop="resetColumn('deposit')" @click.stop></span>
               </th>
-              <th v-if="isVisible('active')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('active')">
-                <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('active')">状态<span class="text-[10px]">{{ sortMark('active') }}</span></button>
-                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整状态列宽" @pointerdown="startResize($event, 'active')" @keydown="resizeKeydown($event, 'active')" @dblclick.stop="resetColumn('active')" @click.stop></span>
+              <th v-if="isVisible('deposit_items')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                押金明细
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整押金明细列宽" @pointerdown="startResize($event, 'deposit_items')" @keydown="resizeKeydown($event, 'deposit_items')" @dblclick.stop="resetColumn('deposit_items')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('water_mode')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                水费模式
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整水费模式列宽" @pointerdown="startResize($event, 'water_mode')" @keydown="resizeKeydown($event, 'water_mode')" @dblclick.stop="resetColumn('water_mode')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('water_price')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                水费单价
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整水费单价列宽" @pointerdown="startResize($event, 'water_price')" @keydown="resizeKeydown($event, 'water_price')" @dblclick.stop="resetColumn('water_price')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('water_monthly_fee')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                水费包月金额
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整水费包月金额列宽" @pointerdown="startResize($event, 'water_monthly_fee')" @keydown="resizeKeydown($event, 'water_monthly_fee')" @dblclick.stop="resetColumn('water_monthly_fee')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('pay_cycle')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                缴费周期
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整缴费周期列宽" @pointerdown="startResize($event, 'pay_cycle')" @keydown="resizeKeydown($event, 'pay_cycle')" @dblclick.stop="resetColumn('pay_cycle')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('pay_day')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                缴费日
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整缴费日列宽" @pointerdown="startResize($event, 'pay_day')" @keydown="resizeKeydown($event, 'pay_day')" @dblclick.stop="resetColumn('pay_day')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('remind_days')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                提前提醒天数
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整提前提醒天数列宽" @pointerdown="startResize($event, 'remind_days')" @keydown="resizeKeydown($event, 'remind_days')" @dblclick.stop="resetColumn('remind_days')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('billing_anchor_day')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                出账日锚点
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整出账日锚点列宽" @pointerdown="startResize($event, 'billing_anchor_day')" @keydown="resizeKeydown($event, 'billing_anchor_day')" @dblclick.stop="resetColumn('billing_anchor_day')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('cycle_billing')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                整单按周期出账
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整整单按周期出账列宽" @pointerdown="startResize($event, 'cycle_billing')" @keydown="resizeKeydown($event, 'cycle_billing')" @dblclick.stop="resetColumn('cycle_billing')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('excluded_fees')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                不参与计费项目
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整不参与计费项目列宽" @pointerdown="startResize($event, 'excluded_fees')" @keydown="resizeKeydown($event, 'excluded_fees')" @dblclick.stop="resetColumn('excluded_fees')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('billing')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                计费与缴费
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整计费与缴费列宽" @pointerdown="startResize($event, 'billing')" @keydown="resizeKeydown($event, 'billing')" @dblclick.stop="resetColumn('billing')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('init_water')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                入住水表
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整入住水表列宽" @pointerdown="startResize($event, 'init_water')" @keydown="resizeKeydown($event, 'init_water')" @dblclick.stop="resetColumn('init_water')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('init_elec')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                入住电表
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整入住电表列宽" @pointerdown="startResize($event, 'init_elec')" @keydown="resizeKeydown($event, 'init_elec')" @dblclick.stop="resetColumn('init_elec')" @click.stop></span>
+              </th>
+              <th v-if="isVisible('init_gas')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                入住燃气表
+                <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整入住燃气表列宽" @pointerdown="startResize($event, 'init_gas')" @keydown="resizeKeydown($event, 'init_gas')" @dblclick.stop="resetColumn('init_gas')" @click.stop></span>
               </th>
               <th v-if="isVisible('notes')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('notes')">
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('notes')">备注<span class="text-[10px]">{{ sortMark('notes') }}</span></button>
@@ -150,39 +238,123 @@
               </td>
               <td v-if="isVisible('name')" class="py-3 px-4">
                 <div class="font-semibold text-foreground">{{ t.name }}</div>
-                <div v-if="t.tags?.length" class="flex flex-wrap gap-1 mt-1">
+              </td>
+              <td v-if="isVisible('active')" class="py-3 px-4">
+                <span v-if="t.active" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">在租</span>
+                <span v-else class="badge bg-muted text-muted-foreground">已退租</span>
+              </td>
+              <td v-if="isVisible('phone')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.phone || '—' }}</span>
+              </td>
+              <td v-if="isVisible('id_card')" class="py-3 px-4 text-xs">
+                <span class="tabular-nums">{{ t.id_card || '—' }}</span>
+              </td>
+              <td v-if="isVisible('address')" class="py-3 px-4">
+                <div class="max-w-[200px] truncate text-xs text-muted-foreground" :title="t.address">{{ t.address || '—' }}</div>
+              </td>
+              <td v-if="isVisible('emergency_contact')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ t.emergency_contact || '—' }}</span>
+              </td>
+              <td v-if="isVisible('emergency_phone')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.emergency_phone || '—' }}</span>
+              </td>
+              <td v-if="isVisible('birthday')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantBirthday(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('gender')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ t.gender ? genderLabel(t.gender) : '—' }}</span>
+              </td>
+              <td v-if="isVisible('age')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantAge(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('tags')" class="py-3 px-4">
+                <div v-if="t.tags?.length" class="flex flex-wrap gap-1">
                   <span v-for="tag in t.tags" :key="tag" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ tag }}</span>
                 </div>
+                <span v-else class="text-muted-foreground">—</span>
               </td>
-              <td v-if="isVisible('phone')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.phone || '—' }}</td>
-              <td v-if="isVisible('room')" class="py-3 px-4 text-foreground" :title="t.room_label">{{ t.room_label || t.room_no || '—' }}</td>
-              <td v-if="isVisible('building')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_building || '—' }}</td>
-              <td v-if="isVisible('unit')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_unit || '—' }}</td>
-              <td v-if="isVisible('floor')" class="py-3 px-4 text-muted-foreground whitespace-nowrap">{{ t.room_floor ? t.room_floor + '层' : '—' }}</td>
-              <td v-if="isVisible('billing')" class="py-3 px-4 text-muted-foreground text-xs">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></td>
-              <td v-if="isVisible('move_in_date')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_in_date || '—' }}</td>
+              <td v-if="isVisible('community')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ t.room_community || '—' }}</span>
+              </td>
+              <td v-if="isVisible('building')" class="py-3 px-4">
+                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_building || '—' }}</span>
+              </td>
+              <td v-if="isVisible('unit')" class="py-3 px-4">
+                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_unit || '—' }}</span>
+              </td>
+              <td v-if="isVisible('floor')" class="py-3 px-4">
+                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_floor ? t.room_floor + '层' : '—' }}</span>
+              </td>
+              <td v-if="isVisible('room')" class="py-3 px-4">
+                <span class="text-foreground" :title="t.room_label">{{ t.room_no || '—' }}</span>
+              </td>
+              <td v-if="isVisible('move_in_date')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.move_in_date || '—' }}</span>
+              </td>
               <td v-if="isVisible('lease_end_date')" class="py-3 px-4 tabular-nums">
                 <template v-if="t.lease_end_date">
-                  <div class="text-muted-foreground">{{ t.lease_end_date }}</div>
+                  <div class="text-muted-foreground tabular-nums">{{ t.lease_end_date }}</div>
                   <div v-if="leaseStatus(t)" class="text-xs font-medium" :class="leaseStatus(t)!.cls">{{ leaseStatus(t)!.text }}</div>
                 </template>
                 <span v-else class="text-muted-foreground">—</span>
               </td>
-              <td v-if="isVisible('move_out_date')" class="py-3 px-4 text-muted-foreground tabular-nums">{{ t.move_out_date || '—' }}</td>
-              <td v-if="isVisible('deposit')" class="py-3 px-4 text-right tabular-nums" :class="t.deposit ? 'text-foreground' : 'text-muted-foreground'">
-                <div>{{ t.deposit ? formatMoney(t.deposit) : '—' }}</div>
-                <!-- 押金单照片：押金是实物凭证，单独入口查看/补拍（2026-10-17 粉丝反馈） -->
+              <td v-if="isVisible('move_out_date')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.move_out_date || '—' }}</span>
+              </td>
+              <td v-if="isVisible('deposit')" class="py-3 px-4 text-right tabular-nums">
+                <div class="text-right tabular-nums" :class="t.deposit ? 'text-foreground' : 'text-muted-foreground'">{{ t.deposit ? formatMoney(t.deposit) : '—' }}</div>
                 <button
                   v-if="t.deposit || t.deposit_photos_count"
                   class="mt-0.5 text-[11px] font-normal text-brand-600 dark:text-brand-300 hover:underline"
                   @click="openDepositPhotos(t)"
                 >押金单{{ t.deposit_photos_count ? ` ${t.deposit_photos_count}` : ' +' }}</button>
               </td>
-              <td v-if="isVisible('active')" class="py-3 px-4">
-                <span v-if="t.active" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">在租</span>
-                <span v-else class="badge bg-muted text-muted-foreground">已退租</span>
+              <td v-if="isVisible('deposit_items')" class="py-3 px-4">
+                <div v-if="t.deposit_items?.length" class="max-w-[220px] truncate text-xs text-muted-foreground" :title="tenantDepositItemsText(t)">{{ tenantDepositItemsText(t) }}</div>
+                <span v-else class="text-muted-foreground">—</span>
               </td>
-              <td v-if="isVisible('notes')" class="py-3 px-4 text-muted-foreground max-w-[180px] truncate" :title="t.notes">{{ t.notes || '—' }}</td>
+              <td v-if="isVisible('water_mode')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ waterModeLabel(tenantResolvedBilling(t).waterMode) }}</span>
+              </td>
+              <td v-if="isVisible('water_price')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantWaterPriceText(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('water_monthly_fee')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantWaterMonthlyText(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('pay_cycle')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ cycleLabel(tenantResolvedBilling(t).payCycle) }}</span>
+              </td>
+              <td v-if="isVisible('pay_day')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantPayDayText(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('remind_days')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ tenantResolvedBilling(t).remindDays }}</span>
+              </td>
+              <td v-if="isVisible('billing_anchor_day')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.billing_anchor_day || 1 }}</span>
+              </td>
+              <td v-if="isVisible('cycle_billing')" class="py-3 px-4">
+                <span class="text-muted-foreground">{{ t.cycle_billing ? '是' : '否' }}</span>
+              </td>
+              <td v-if="isVisible('excluded_fees')" class="py-3 px-4">
+                <span class="text-muted-foreground text-xs">{{ tenantExcludedNamesText(t) || '—' }}</span>
+              </td>
+              <td v-if="isVisible('billing')" class="py-3 px-4">
+                <span class="text-muted-foreground text-xs">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></span>
+              </td>
+              <td v-if="isVisible('init_water')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.init_water ? t.init_water : '—' }}</span>
+              </td>
+              <td v-if="isVisible('init_elec')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.init_elec ? t.init_elec : '—' }}</span>
+              </td>
+              <td v-if="isVisible('init_gas')" class="py-3 px-4">
+                <span class="text-muted-foreground tabular-nums">{{ t.init_gas ? t.init_gas : '—' }}</span>
+              </td>
+              <td v-if="isVisible('notes')" class="py-3 px-4">
+                <div class="max-w-[180px] truncate text-muted-foreground" :title="t.notes">{{ t.notes || '—' }}</div>
+              </td>
               <TableActionColumn v-if="isVisible('operation')" tag="td" :sticky="stickyAction" padding="py-3 px-4">
                 <!-- 操作按钮太多（最多 11 个），只留高频的合同/附件/编辑/删除，其余收进「更多」。
                      2026-12-10 用户要求：不用 hover 展开（手机没有悬停），改为点击展开。 -->
@@ -248,7 +420,24 @@
             <div class="tabular-nums">入住 {{ t.move_in_date || '—' }} · 到期 {{ t.lease_end_date || '—' }}<template v-if="t.move_out_date"> · 退租 {{ t.move_out_date }}</template>
               <span v-if="leaseStatus(t)" class="ml-1 font-medium" :class="leaseStatus(t)!.cls">{{ leaseStatus(t)!.text }}</span>
             </div>
+            <div class="tabular-nums">身份证 {{ t.id_card || '—' }} · 紧急联系人 {{ t.emergency_contact || '—' }} {{ t.emergency_phone || '' }}</div>
             <div v-if="t.notes" class="truncate" :title="t.notes">{{ t.notes }}</div>
+            <details class="rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-5 text-muted-foreground">
+              <summary class="cursor-pointer select-none text-brand-600 dark:text-brand-300">全部资料</summary>
+              <div class="mt-1 space-y-0.5 break-words">
+                <div>身份证号 <span class="text-foreground tabular-nums">{{ t.id_card || '—' }}</span></div>
+                <div>身份证住址 <span class="text-foreground">{{ t.address || '—' }}</span></div>
+                <div>紧急联系人 <span class="text-foreground">{{ t.emergency_contact || '—' }}</span> · {{ t.emergency_phone || '—' }}</div>
+                <div>出生日期 {{ tenantBirthday(t) || '—' }} · 性别 {{ t.gender ? genderLabel(t.gender) : '—' }}<template v-if="tenantAge(t)"> · 年龄 {{ tenantAge(t) }}</template></div>
+                <div v-if="t.deposit_items?.length">押金明细 {{ tenantDepositItemsText(t) }}</div>
+                <div>水费 {{ waterModeLabel(tenantResolvedBilling(t).waterMode) }} · 单价 {{ tenantWaterPriceText(t) || '—' }} · 包月 {{ tenantWaterMonthlyText(t) || '—' }}</div>
+                <div>缴费周期 {{ cycleLabel(tenantResolvedBilling(t).payCycle) }} · 缴费日 {{ tenantPayDayText(t) || '—' }} · 提前 {{ tenantResolvedBilling(t).remindDays }} 天提醒</div>
+                <div>出账日锚点 {{ t.billing_anchor_day || 1 }} · 整单按周期出账 {{ t.cycle_billing ? '是' : '否' }}</div>
+                <div v-if="tenantExcludedNamesText(t)">不参与计费项目 {{ tenantExcludedNamesText(t) }}</div>
+                <div>入住表底 水 {{ t.init_water || '—' }} · 电 {{ t.init_elec || '—' }} · 燃气 {{ t.init_gas || '—' }}</div>
+                <div v-if="t.tags?.length">标签 {{ t.tags.join('、') }}</div>
+              </div>
+            </details>
           </div>
 
           <div class="flex items-center gap-3 pt-0.5 border-t border-border/60 text-xs">
@@ -905,7 +1094,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useLedgerStore } from '../stores/ledger'
-import { ID_CARD_PATTERN, idCardHint } from '../utils/id-card'
+import { ID_CARD_PATTERN, deriveFromIdCard, genderLabel, idCardHint } from '../utils/id-card'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DateField from '../components/DateField.vue'
 import FilePick from '../components/FilePick.vue'
@@ -954,7 +1143,7 @@ import {
   type FirstBillStatus,
 } from '../api/rental'
 import {
-  defaultBilling, fetchBillingDefaults, globalBillingText, payDayText,
+  defaultBilling, fetchBillingDefaults, globalBillingText, payDayText, resolveTenantBilling,
   tenantBillingSummary, waterModeLabel, type BillingDefaults, type WaterMode,
 } from '../utils/billing'
 import { billingIntervalText, cycleLabel, cycleMonths, normalizeCycle, payCycleOptions, type PayCycle } from '../utils/cycle'
@@ -975,19 +1164,41 @@ const loading = ref(false)
 const sortKey = ref('')
 const sortOrder = ref<SortOrder>('asc')
 const tenantColumns = [
-  { key: 'name', label: '姓名', defaultWidth: 120, minWidth: 90 },
-  { key: 'phone', label: '电话', defaultWidth: 130, minWidth: 100 },
-  { key: 'room', label: '房源', defaultWidth: 150, minWidth: 110 },
-  { key: 'building', label: '楼栋', defaultWidth: 90, minWidth: 70 },
-  { key: 'unit', label: '单元', defaultWidth: 90, minWidth: 70 },
-  { key: 'floor', label: '楼层', defaultWidth: 80, minWidth: 64 },
-  { key: 'billing', label: '计费与缴费', defaultWidth: 220, minWidth: 150 },
-  { key: 'move_in_date', label: '入住日期', defaultWidth: 120, minWidth: 105 },
-  { key: 'lease_end_date', label: '到期时间', defaultWidth: 120, minWidth: 105 },
-  { key: 'move_out_date', label: '退租日期', defaultWidth: 120, minWidth: 105 },
-  { key: 'deposit', label: '押金', defaultWidth: 110, minWidth: 90 },
-  { key: 'active', label: '状态', defaultWidth: 90, minWidth: 70 },
-  { key: 'notes', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'name', label: '姓名', defaultWidth: 110, minWidth: 90 },
+  { key: 'active', label: '在租状态', defaultWidth: 90, minWidth: 70 },
+  { key: 'phone', label: '电话', defaultWidth: 125, minWidth: 100 },
+  { key: 'id_card', label: '身份证号', defaultWidth: 180, minWidth: 150 },
+  { key: 'address', label: '身份证住址', defaultWidth: 200, minWidth: 140 },
+  { key: 'emergency_contact', label: '紧急联系人', defaultWidth: 100, minWidth: 80 },
+  { key: 'emergency_phone', label: '紧急联系电话', defaultWidth: 120, minWidth: 100 },
+  { key: 'birthday', label: '出生日期', defaultWidth: 110, minWidth: 95 },
+  { key: 'gender', label: '性别', defaultWidth: 70, minWidth: 56 },
+  { key: 'age', label: '年龄', defaultWidth: 70, minWidth: 56 },
+  { key: 'tags', label: '标签', defaultWidth: 140, minWidth: 90 },
+  { key: 'community', label: '小区', defaultWidth: 110, minWidth: 80 },
+  { key: 'building', label: '楼栋', defaultWidth: 82, minWidth: 64 },
+  { key: 'unit', label: '单元', defaultWidth: 82, minWidth: 64 },
+  { key: 'floor', label: '楼层', defaultWidth: 70, minWidth: 60 },
+  { key: 'room', label: '房号', defaultWidth: 110, minWidth: 90 },
+  { key: 'move_in_date', label: '入住日期', defaultWidth: 110, minWidth: 95 },
+  { key: 'lease_end_date', label: '租约到期日', defaultWidth: 120, minWidth: 100 },
+  { key: 'move_out_date', label: '退租日期', defaultWidth: 110, minWidth: 95 },
+  { key: 'deposit', label: '押金', defaultWidth: 100, minWidth: 80 },
+  { key: 'deposit_items', label: '押金明细', defaultWidth: 170, minWidth: 110 },
+  { key: 'water_mode', label: '水费模式', defaultWidth: 90, minWidth: 75 },
+  { key: 'water_price', label: '水费单价', defaultWidth: 90, minWidth: 75 },
+  { key: 'water_monthly_fee', label: '水费包月金额', defaultWidth: 110, minWidth: 85 },
+  { key: 'pay_cycle', label: '缴费周期', defaultWidth: 90, minWidth: 75 },
+  { key: 'pay_day', label: '缴费日', defaultWidth: 80, minWidth: 65 },
+  { key: 'remind_days', label: '提前提醒天数', defaultWidth: 110, minWidth: 90 },
+  { key: 'billing_anchor_day', label: '出账日锚点', defaultWidth: 100, minWidth: 85 },
+  { key: 'cycle_billing', label: '整单按周期出账', defaultWidth: 115, minWidth: 95 },
+  { key: 'excluded_fees', label: '不参与计费项目', defaultWidth: 140, minWidth: 100 },
+  { key: 'billing', label: '计费与缴费', defaultWidth: 220, minWidth: 150, defaultVisible: false },
+  { key: 'init_water', label: '入住水表', defaultWidth: 90, minWidth: 75 },
+  { key: 'init_elec', label: '入住电表', defaultWidth: 90, minWidth: 75 },
+  { key: 'init_gas', label: '入住燃气表', defaultWidth: 95, minWidth: 75 },
+  { key: 'notes', label: '备注', defaultWidth: 160, minWidth: 110 },
   { key: 'operation', label: '操作', defaultWidth: 260, minWidth: 180, hideable: false },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('tenants', tenantColumns, { defaultStickyAction: true, actionColumnKey: 'operation' })
@@ -1059,13 +1270,14 @@ function sortMark(key: string) {
 // 2026-12-10 用户要求：导出列跟随列表勾选的显示列（含楼栋/单元/楼层），
 // 输出 xlsx 便于打印归档；操作列不导出。
 function exportList() {
+  // 导出走「全量租住信息」：表头与导入模板逐字一致，导出的文件可直接修改再导回。
+  // 不再只导列表当前勾选的列（那样会丢掉身份证号、紧急联系人等字段）。
   exportTenants({
     keyword: keyword.value,
     active: active.value,
     ...roomCascadeParams(cascade.value),
     tag: filterTag.value || undefined,
     ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
-    columns: visibleTenantColumnKeys.value.filter((key) => key !== 'operation'),
     format: 'xlsx',
   })
 }
@@ -1158,12 +1370,59 @@ const excludedFeeNames = computed(() =>
 )
 
 // 租户列表摘要后缀：不参与计费的项目名（空=全项参与不打标）
+
 function tenantExcludedText(t: Tenant): string {
   const names = (t.excluded_fees || [])
     .filter((k) => billableFeeItems.value.some((f) => f.key === k))
     .map(feeName)
     .join('、')
   return names ? `（不含${names}）` : ''
+}
+
+
+// —— 租户列表「全部租住信息」列用的小工具：与服务端导出同一口径 ——
+function tenantBirthday(t: Tenant): string {
+  if (t.birthday) return t.birthday
+  return deriveFromIdCard(t.id_card || '')?.birthday || ''
+}
+function tenantGender(t: Tenant): string {
+  if (t.gender === 'male' || t.gender === 'female') return t.gender
+  return deriveFromIdCard(t.id_card || '')?.gender || ''
+}
+function tenantAge(t: Tenant): string {
+  const b = tenantBirthday(t)
+  if (!b) return ''
+  const d = new Date(`${b}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  let age = now.getFullYear() - d.getFullYear()
+  const m = now.getMonth() - d.getMonth()
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--
+  return age < 0 || age > 150 ? '' : String(age)
+}
+function tenantDepositItemsText(t: Tenant): string {
+  return (t.deposit_items || []).map((it) => `${it.name} ${formatMoney(it.amount)}`).join('；')
+}
+function tenantResolvedBilling(t: Tenant) {
+  return resolveTenantBilling(t, billingDefaults.value)
+}
+function tenantWaterPriceText(t: Tenant): string {
+  const r = tenantResolvedBilling(t)
+  return r.waterMode === 'monthly' ? '' : formatMoney(r.waterAmount)
+}
+function tenantWaterMonthlyText(t: Tenant): string {
+  const r = tenantResolvedBilling(t)
+  return r.waterMode === 'monthly' ? formatMoney(r.waterAmount) : ''
+}
+function tenantPayDayText(t: Tenant): string {
+  const r = tenantResolvedBilling(t)
+  return r.payDay > 0 ? String(r.payDay) : ''
+}
+function tenantExcludedNamesText(t: Tenant): string {
+  return (t.excluded_fees || [])
+    .filter((k) => billableFeeItems.value.some((f) => f.key === k))
+    .map(feeName)
+    .join('、')
 }
 
 // 表单当前生效的水费计费方式：租户显式选择则用它，'' 表示跟随全局默认

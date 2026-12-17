@@ -40,7 +40,7 @@ import (
 )
 
 // tenantExportHeader 导出的完整表头（15 列模板 + 末尾 4 列只读信息）。
-var tenantExportHeader = append(append([]string{}, tenantColumns[:]...), tenantExportExtraColumns[:]...)
+var tenantExportHeader = append([]string{}, tenantColumns[:]...)
 
 // exportTenantsCSV 调导出接口并把响应体解析成 [][]string（剥掉 UTF-8 BOM）。
 // token 省略时用环境默认账号；传空串同样按默认账号处理。
@@ -752,7 +752,7 @@ func TestTenantsExportListColumnsMatchVisible(t *testing.T) {
 	}
 
 	records := exportTenantsCSV(t, env, "columns=name,building,unit,floor,room,deposit,active,notes,operation,id_card")
-	wantHeader := []string{"姓名", "楼栋", "单元", "楼层", "房源", "押金（元）", "状态", "备注"}
+	wantHeader := []string{"姓名", "楼栋", "单元", "楼层", "房号", "押金", "在租状态", "备注", "身份证号"}
 	if len(records[0]) != len(wantHeader) {
 		t.Fatalf("按列导出表头 = %v, want %v", records[0], wantHeader)
 	}
@@ -765,7 +765,7 @@ func TestTenantsExportListColumnsMatchVisible(t *testing.T) {
 		t.Fatalf("按列导出行数 = %d, want 表头+1 行：%v", len(records), records)
 	}
 	row := records[1]
-	wantRow := []string{"李四", "1栋", "2单元", "3", "阳光小区 1栋 2单元 3层 101", "1500.50", "在租", "长租"}
+	wantRow := []string{"李四", "1栋", "2单元", "3", "101", "1500.50", "在租", "长租", ""}
 	for i, want := range wantRow {
 		if row[i] != want {
 			t.Fatalf("第 %d 列 = %q, want %q（完整行 %v）", i+1, row[i], want, row)
@@ -828,8 +828,8 @@ func TestTenantsExportListColumnsEmptyAndLegacyFallback(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("create tenant: %d %s", w.Code, w.Body.String())
 	}
-	// 只传无法识别的列名 → 回退旧模板 19 列（回导兼容不受影响）。
-	records := exportTenantsCSV(t, env, "columns=id_card,operation")
+	// 只传无法识别的列名 → 回退完整模板表头（回导兼容不受影响）。
+	records := exportTenantsCSV(t, env, "columns=bogus,operation")
 	assertExportHeader(t, records)
 	// 空匹配（keyword 不存在）时按列模式也要有表头。
 	empty := exportTenantsCSV(t, env, "columns=name,building&keyword=不存在的关键词")

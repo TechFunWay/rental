@@ -4,6 +4,7 @@ import { download, exportFilename, withLedgerUrl } from './rental'
 export interface MeterExportParams {
   period_from?: string
   period_to?: string
+  bill_status?: 'billed' | 'unbilled' | ''
   community?: string
   building?: string
   unit?: string

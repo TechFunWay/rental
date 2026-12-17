@@ -177,6 +177,103 @@ func TestCustomOrderCopiesArrearsAndSettlement(t *testing.T) {
 	}
 }
 
+func TestCustomOrderIncludeRegularCharges(t *testing.T) {
+	env := setupEnv(t)
+	ensureCustomOrderTestRoute(env)
+	room := seedCustomOrderRoom(t, env, env.personalLedger, env.adminID, "CO-INC")
+	source1 := seedCustomOrderSourceBill(t, env, room, "2026-01", 100, 20, billStatusPartial)
+	source2 := seedCustomOrderSourceBill(t, env, room, "2026-02", 50, 0, billStatusUnpaid)
+	body := customOrderRequestBody(room.ID, []uint{source1.ID, source2.ID}, "2026-03")
+	body["include_regular_charges"] = true
+	body["settled_amount"] = 150
+	w := env.do(http.MethodPost, "/api/rental/custom-orders", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create combined custom order: %d %s", w.Code, w.Body.String())
+	}
+	data := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	if !almostEqual(num(data["rent"]), 1000) || !almostEqual(num(data["extra_amount"]), 130) ||
+		!almostEqual(num(data["total_amount"]), 1130) || !almostEqual(num(data["payable"]), 1130) ||
+		!almostEqual(num(data["paid_amount"]), 150) || data["status"] != billStatusPartial {
+		t.Fatalf("combined data = %v", data)
+	}
+	if !almostEqual(num(data["carry_in"]), 0) {
+		t.Fatalf("combined carry_in = %v, want 0 (来源欠款不能被结转重复计入)", data["carry_in"])
+	}
+	id := uint(num(data["id"]))
+	detail := field(t, decodeBody(t, env.do(http.MethodGet, fmt.Sprintf("/api/rental/bills/%d", id), nil)), "data").(map[string]interface{})
+	items := detail["items"].([]interface{})
+	sum, rent, sourceDebt := 0.0, 0.0, 0.0
+	for _, raw := range items {
+		row := raw.(map[string]interface{})
+		amount := num(row["amount"])
+		sum += amount
+		if row["key"] == feeKeyRent {
+			rent = amount
+		}
+		if strings.HasPrefix(fmt.Sprint(row["key"]), "custom-order-source:") {
+			sourceDebt += amount
+		}
+	}
+	if !almostEqual(round2(sum), 1130) || !almostEqual(rent, 1000) || !almostEqual(sourceDebt, 130) {
+		t.Fatalf("combined items sum/rent/sourceDebt = %v/%v/%v, want 1130/1000/130; items=%+v", sum, rent, sourceDebt, items)
+	}
+	var payments []Payment
+	if err := env.db.Where("bill_id = ?", id).Find(&payments).Error; err != nil {
+		t.Fatalf("query combined settlement payment: %v", err)
+	}
+	if len(payments) != 1 || !almostEqual(payments[0].Amount, 150) {
+		t.Fatalf("combined settlement payments = %+v, want one 150", payments)
+	}
+	allocation := paymentItems(payments[0].Items)
+	allocated := 0.0
+	for _, part := range allocation {
+		allocated += part.Amount
+	}
+	if len(allocation) == 0 || !almostEqual(round2(allocated), 150) {
+		t.Fatalf("combined settlement allocation = %+v, want sum 150 (not limited to copied debt 130)", allocation)
+	}
+	var createLogs []database.AuditLog
+	if err := env.db.Where("action = ? AND target_id = ?", customOrderCreateAuditAction, id).Order("id DESC").Find(&createLogs).Error; err != nil {
+		t.Fatalf("query combined create audit: %v", err)
+	}
+	if len(createLogs) != 1 {
+		t.Fatalf("combined create audit count = %d, want 1", len(createLogs))
+	}
+	var auditDetail customOrderAuditDetail
+	if err := json.Unmarshal([]byte(createLogs[0].Detail), &auditDetail); err != nil {
+		t.Fatalf("decode combined create audit: %v", err)
+	}
+	if !almostEqual(auditDetail.CopiedArrears, 130) || !almostEqual(auditDetail.RegularCharges, 1000) {
+		t.Fatalf("combined audit copied/regular = %v/%v, want 130/1000", auditDetail.CopiedArrears, auditDetail.RegularCharges)
+	}
+	// 老调用方不传 include_regular_charges 时仍是单独的历史欠款单，不追加本期租金。
+	other := seedCustomOrderRoom(t, env, env.personalLedger, env.adminID, "CO-OLD")
+	oldSource := seedCustomOrderSourceBill(t, env, other, "2026-01", 100, 0, billStatusUnpaid)
+	w = env.do(http.MethodPost, "/api/rental/custom-orders", customOrderRequestBody(other.ID, []uint{oldSource.ID}, "2026-02"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("legacy custom order: %d %s", w.Code, w.Body.String())
+	}
+	oldData := field(t, decodeBody(t, w), "data").(map[string]interface{})
+	if !almostEqual(num(oldData["total_amount"]), 100) || !almostEqual(num(oldData["rent"]), 0) {
+		t.Fatalf("legacy custom order changed: total=%v rent=%v", oldData["total_amount"], oldData["rent"])
+	}
+}
+
+func TestCustomOrderIncludeRegularChargesConflict(t *testing.T) {
+	env := setupEnv(t)
+	ensureCustomOrderTestRoute(env)
+	room := seedCustomOrderRoom(t, env, env.personalLedger, env.adminID, "CO-INC-C")
+	source := seedCustomOrderSourceBill(t, env, room, "2026-01", 100, 0, billStatusUnpaid)
+	if w := env.do(http.MethodPost, "/api/rental/bills/generate", map[string]interface{}{"period": "2026-02"}); w.Code != http.StatusOK {
+		t.Fatalf("generate target bill: %d %s", w.Code, w.Body.String())
+	}
+	body := customOrderRequestBody(room.ID, []uint{source.ID}, "2026-02")
+	body["include_regular_charges"] = true
+	if w := env.do(http.MethodPost, "/api/rental/custom-orders", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("include regular with existing target = %d, want 400: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestCustomOrderRejectsDuplicateSource(t *testing.T) {
 	env := setupEnv(t)
 	ensureCustomOrderTestRoute(env)

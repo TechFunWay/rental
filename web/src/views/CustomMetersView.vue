@@ -296,9 +296,20 @@ function askDelete(r: CustomMeterReading) {
 }
 
 // ---- 导出 ----
+// 2026-12-16：列表里有、导出里漏掉的分摊方式/人数/明细与照片数一并导出。
+function allocExportCells(r: CustomMeterReading): string[] {
+  const a = allocByPeriod.value[r.period]
+  if (!a) return ['', '', '', String(photoCounts[r.period] || 0)]
+  const mode = a.split_by_head ? '按人头' : '按房间'
+  const heads = a.total_heads > 0 ? String(a.total_heads) : ''
+  const detail = a.split_by_head
+    ? (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${s.heads}/${a.total_heads} 人`).join('；')
+    : (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${money(s.amount)} 元`).join('；')
+  return [mode, heads, detail, String(photoCounts[r.period] || 0)]
+}
 function doExport() {
-  const header = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注']
-  const lines = filteredRows.value.map((r) => [r.period, num(r.now), num(r.last), num(Math.max(0, r.now - r.last)), num(currentMeter.value?.price || 0), money(rowAmount(r)), r.read_at || '', (r.note || '').replace(/[\r\n]/g, ' ')])
+  const header = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注', '分摊方式', '分摊人数', '分摊明细', '照片数']
+  const lines = filteredRows.value.map((r) => [r.period, num(r.now), num(r.last), num(Math.max(0, r.now - r.last)), num(currentMeter.value?.price || 0), money(rowAmount(r)), r.read_at || '', (r.note || '').replace(/[\r\n]/g, ' '), ...allocExportCells(r)])
   const csv = [header, ...lines].map((cols) => cols.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n')
   const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
   const a = document.createElement('a')
