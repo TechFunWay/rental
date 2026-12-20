@@ -1014,6 +1014,16 @@ func resolveBillCustoms(db *gorm.DB, room *Room, bill *Bill, req *billRequest, e
 		if len(items) == 0 && len(existing) == 0 && bill.ExtraAmount > feeTolerance {
 			return []BillItem{legacyExtraBillItem(bill)}, nil
 		}
+		// 系统生成的明细（自定义表费用、合并欠账来源等）不是「本单自定义费用」，
+		// 前端不会把它们回传到 extra_items。这里从原账单原样保留并继续计入
+		// extra_amount，否则编辑一次就会丢项或少钱（2026-12-20 粉丝截图）。
+		for _, it := range systemGeneratedBillItems(existing) {
+			total, err = addFeeAmount(total, it.Amount)
+			if err != nil {
+				return nil, fmt.Errorf("系统明细累计金额无效：%w", err)
+			}
+			items = append(items, it)
+		}
 		bill.ExtraAmount = total
 		return items, nil
 	}
@@ -1557,15 +1567,24 @@ func loadBillReceiptBatchData(db *gorm.DB, c *gin.Context, bills []Bill) (billRe
 func applyBillReceiptSettingsBatch(db *gorm.DB, bills []Bill, userID uint) {
 	tenantIDs := make([]uint, 0)
 	seenTenants := make(map[uint]struct{})
+	roomIDs := make([]uint, 0)
+	seenRooms := make(map[uint]struct{})
 	for _, bill := range bills {
-		if bill.ReceiptSettings != nil || bill.TenantID == 0 {
+		if bill.ReceiptSettings != nil {
 			continue
 		}
-		if _, ok := seenTenants[bill.TenantID]; ok {
-			continue
+		if bill.TenantID > 0 {
+			if _, ok := seenTenants[bill.TenantID]; !ok {
+				seenTenants[bill.TenantID] = struct{}{}
+				tenantIDs = append(tenantIDs, bill.TenantID)
+			}
 		}
-		seenTenants[bill.TenantID] = struct{}{}
-		tenantIDs = append(tenantIDs, bill.TenantID)
+		if bill.RoomID > 0 {
+			if _, ok := seenRooms[bill.RoomID]; !ok {
+				seenRooms[bill.RoomID] = struct{}{}
+				roomIDs = append(roomIDs, bill.RoomID)
+			}
+		}
 	}
 
 	tenantsByID := make(map[uint]Tenant, len(tenantIDs))
@@ -1574,6 +1593,16 @@ func applyBillReceiptSettingsBatch(db *gorm.DB, bills []Bill, userID uint) {
 		if err := db.Where("id IN ?", tenantIDs).Find(&tenants).Error; err == nil {
 			for _, tenant := range tenants {
 				tenantsByID[tenant.ID] = tenant
+			}
+		}
+	}
+
+	roomsByID := make(map[uint]Room, len(roomIDs))
+	if len(roomIDs) > 0 {
+		rooms := make([]Room, 0, len(roomIDs))
+		if err := db.Where("id IN ?", roomIDs).Find(&rooms).Error; err == nil {
+			for _, room := range rooms {
+				roomsByID[room.ID] = room
 			}
 		}
 	}
@@ -1587,6 +1616,12 @@ func applyBillReceiptSettingsBatch(db *gorm.DB, bills []Bill, userID uint) {
 		if tenant, ok := tenantsByID[bill.TenantID]; ok &&
 			(bill.LedgerID == 0 || tenant.LedgerID == bill.LedgerID) && tenant.ReceiptSettings != nil {
 			settings := cloneReceiptSettings(*tenant.ReceiptSettings)
+			bill.ReceiptSettings = &settings
+			continue
+		}
+		if room, ok := roomsByID[bill.RoomID]; ok &&
+			(bill.LedgerID == 0 || room.LedgerID == bill.LedgerID) && room.ReceiptSettings != nil {
+			settings := cloneReceiptSettings(*room.ReceiptSettings)
 			bill.ReceiptSettings = &settings
 			continue
 		}
@@ -2956,12 +2991,35 @@ func applyBillPaymentTx(tx *gorm.DB, c *gin.Context, bill *Bill, req *billPayReq
 		if err != nil {
 			return err
 		}
+		// 上期结转不是 bill_items 行，但「欠缴额」含它：按项目收款时把它当
+		// 一条虚拟明细（正=上期少交，负=上期多交抵扣），本次收款合计才对得上。
+		if math.Abs(bill.CarryIn) > feeTolerance {
+			charges[carryInPaymentKey] = bill.CarryIn
+		}
 		for _, it := range req.Items {
 			charge, okCharge := charges[it.Key]
-			if !okCharge || charge <= feeTolerance {
+			if !okCharge || math.Abs(charge) <= feeTolerance {
 				return newBillWriteError("收款项目无效或该项本期不收费")
 			}
 			share := round2(it.Amount)
+			if math.Abs(share) <= feeTolerance {
+				continue
+			}
+			if charge < -feeTolerance {
+				// 负数明细是「本单自定义减项」（如协议减免）：收款时分摊必须是负数，
+				// 才能和正项一起凑成「勾选合计 = 本次收款合计」。没有这条，
+				// 勾选减免项后会被当成非法项，收款永远过不了（2026-12-20 粉丝截图）。
+				if share > 0 {
+					return newBillWriteError("「%s」是减项，只能按负数金额分摊", it.Name)
+				}
+				if share+paids[it.Key] < charge-feeTolerance {
+					return newBillWriteError("「%s」本次减免超过该项目剩余金额", it.Name)
+				}
+				paids[it.Key] = round2(paids[it.Key] + share)
+				shareSum = round2(shareSum + share)
+				shares = append(shares, PaymentItem{Key: it.Key, Name: it.Name, Amount: share})
+				continue
+			}
 			if share <= 0 {
 				continue
 			}

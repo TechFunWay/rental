@@ -271,9 +271,10 @@ var meterExportColumns = [...]string{
 	"电表读数", "上期电表", "用电量（度）",
 	"燃气读数", "上期燃气", "用气量（方）",
 	"账单ID", "账单金额（元）", "其他收费（元）", "表盘照片数", "备注",
-	// 2026-12-16「其他列表导出也核对」追加：列表的到期时间、按金额计费字段、
+	// 2026-12-16「其他列表导出也核对」追加：列表的租约到期、按金额计费字段、
 	// 是否随账单自动生成的占位记录。追加在末尾，导出句柄不依赖列下标。
-	"到期时间", "是否自动生成", "按金额计水费", "按金额计电费", "按金额计燃气费",
+	// issue #20：列头由「到期时间」改为「租约到期」，与待抄房间的「月到期」区分开。
+	"租约到期", "是否自动生成", "按金额计水费", "按金额计电费", "按金额计燃气费",
 }
 
 // handleMeterExport 导出当前筛选或勾选的抄表记录。权限与列表同档（view），
@@ -926,15 +927,38 @@ type meterPendingRow struct {
 	RoomNo string `json:"room_no"`
 	// Community/Building/Unit：多小区同房号时只写房号会被当成推送错了房间
 	// （GitHub issue #18「推送房号错误」）；前端展示完整位置以自证正确。
-	Community    string `json:"community"`
-	Building     string `json:"building"`
-	Unit         string `json:"unit"`
-	LeaseEndDate string `json:"lease_end_date"`
+	Community string `json:"community"`
+	Building  string `json:"building"`
+	Unit      string `json:"unit"`
+	// MonthDueDate「月到期日」：该账期计费覆盖区间的最后一天（issue #20）。
+	// 不是租约到期日（lease_end_date）——用户反馈「待抄房间显示的是合同到期时间」。
+	MonthDueDate string `json:"month_due_date"`
 	TenantName   string `json:"tenant_name"`
 }
 
-// handleMeterPending 返回指定账期还没录读数的在租房间，按租约到期日从近到远。
+// meterMonthDueDate 某房某账期的「月到期日」= 该期计费覆盖区间的最后一天。
+//
+// 与账单的 CoverageEnd 同一口径：出账日锚点 1（自然月）→ 该月最后一天；
+// 锚点 16 的 2026-11 期覆盖 11-16~12-15，月到期日就是 12-15；
+// 「整单按缴费周期出账」的季付/年付房按整个周期（cycleMonths）算。
+func meterMonthDueDate(cfg billingConfig, period string) string {
+	months := 1
+	if cfg.CycleBilling {
+		months = cycleMonths(cfg.PayCycle)
+	}
+	_, end := coverageRange(period, cfg.AnchorDay, months)
+	if len(end) == 7 {
+		return coverageEndFromPeriod(end)
+	}
+	return end
+}
+
+// handleMeterPending 返回指定账期还没录读数的在租房间，按「月到期日」从近到远。
 // 只用于「到期优先」开启且筛选到单一账期时置顶展示，不改动抄表记录本身的列表与导出。
+//
+// issue #20：
+//   - 「到期时间」改为该账期的月到期日（coverage end），不再显示租户的租约到期日；
+//   - 整单按缴费周期出账的季付/年付房，非到期月不进待抄（该账期不该抄）。
 func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		period := strings.TrimSpace(c.Query("period"))
@@ -970,15 +994,16 @@ func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		activeRoom := make(map[uint]struct{}, len(tenants))
-		leaseByRoom := make(map[uint]string, len(tenants))
+		tenantsByRoom := make(map[uint][]Tenant, len(tenants))
 		nameByRoom := make(map[uint]string, len(tenants))
+		periodEnd := coverageEndFromPeriod(period)
 		for _, t := range tenants {
-			activeRoom[t.RoomID] = struct{}{}
-			if t.LeaseEndDate != "" {
-				if cur, ok := leaseByRoom[t.RoomID]; !ok || t.LeaseEndDate < cur {
-					leaseByRoom[t.RoomID] = t.LeaseEndDate
-				}
+			// 还没到入住日期的租户，本期不该抄（例如 12 月才入住的租客不催 11 月的表）。
+			if t.MoveInDate != "" && t.MoveInDate > periodEnd {
+				continue
 			}
+			activeRoom[t.RoomID] = struct{}{}
+			tenantsByRoom[t.RoomID] = append(tenantsByRoom[t.RoomID], t)
 			if nameByRoom[t.RoomID] == "" {
 				nameByRoom[t.RoomID] = t.Name
 			}
@@ -994,16 +1019,31 @@ func handleMeterPending(db *gorm.DB) gin.HandlerFunc {
 		for _, id := range recorded {
 			done[id] = struct{}{}
 		}
+		// 台账级计费默认值按台账缓存，避免每间房都查一遍。
+		defaultsByLedger := make(map[uint]roomBillingDefaults)
 		rows := make([]meterPendingRow, 0, len(activeRoom))
 		for id := range activeRoom {
 			if _, ok := done[id]; ok {
 				continue
 			}
 			r := roomByID[id]
-			rows = append(rows, meterPendingRow{RoomID: id, RoomNo: r.RoomNo, Community: r.Community, Building: r.Building, Unit: r.Unit, LeaseEndDate: leaseByRoom[id], TenantName: nameByRoom[id]})
+			defaults, ok := defaultsByLedger[r.LedgerID]
+			if !ok {
+				defaults = loadRoomBillingDefaults(db, r.LedgerID)
+				defaultsByLedger[r.LedgerID] = defaults
+			}
+			cfg := effectiveRoomBillingForTenantsWithDefaults(&r, tenantsByRoom[id], defaults)
+			// 「整单按缴费周期出账」的房间只在到期月出账；非到期月不进待抄提醒。
+			if cfg.CycleBilling && !fixedItemDue(db, &r, period) {
+				continue
+			}
+			rows = append(rows, meterPendingRow{
+				RoomID: id, RoomNo: r.RoomNo, Community: r.Community, Building: r.Building, Unit: r.Unit,
+				MonthDueDate: meterMonthDueDate(cfg, period), TenantName: nameByRoom[id],
+			})
 		}
 		sort.Slice(rows, func(i, j int) bool {
-			a, b := rows[i].LeaseEndDate, rows[j].LeaseEndDate
+			a, b := rows[i].MonthDueDate, rows[j].MonthDueDate
 			if (a == "") != (b == "") {
 				return a != "" // 有到期日的排前面
 			}

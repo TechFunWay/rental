@@ -19,7 +19,7 @@ func TestMeterPendingRooms(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("造抄表记录: %v", err)
 	}
-	// 给两间在租房间设不同到期日：PD02 更早，应排在前面。
+	// issue #20：待抄房间的到期时间改用该账期的月到期日，不再用租约到期日。
 	env.db.Model(&Tenant{}).Where("room_id = ?", withRecord.ID).Update("lease_end_date", "2027-06-30")
 	env.db.Model(&Tenant{}).Where("room_id = ?", withoutRecord.ID).Update("lease_end_date", "2026-12-31")
 
@@ -35,8 +35,41 @@ func TestMeterPendingRooms(t *testing.T) {
 	if row["room_no"] != "PD02" {
 		t.Errorf("待抄房间 = %v, want PD02", row["room_no"])
 	}
-	if row["lease_end_date"] != "2026-12-31" {
-		t.Errorf("到期日 = %v", row["lease_end_date"])
+	// 2026-11 期、默认锚点 1（自然月）→ 月到期日 = 2026-11-30，不是租约到期日 2026-12-31。
+	if row["month_due_date"] != "2026-11-30" {
+		t.Errorf("月到期日 = %v, want 2026-11-30", row["month_due_date"])
+	}
+	if _, has := row["lease_end_date"]; has {
+		t.Errorf("待抄房间不应再返回租约到期日 lease_end_date: %v", row)
+	}
+}
+
+// issue #20：待抄房间按「月到期日」排序——月到期日 = 该账期覆盖区间的最后一天。
+// 锚点 16 的 2026-11 期覆盖 11-16~12-15，所以月到期日是 12-15，排在锚点 1 的 11-30 之后。
+func TestMeterPendingMonthDueDateAnchorAndOrder(t *testing.T) {
+	env := setupEnv(t)
+	natural := seedBillRequestRoom(t, env, "MD01", 1000, 0, 0)
+	anchor := seedBillRequestRoom(t, env, "MD02", 1000, 0, 0)
+	// 租约到期日故意与月到期日相反，确认排序不看租约到期日。
+	env.db.Model(&Tenant{}).Where("room_id = ?", natural.ID).Update("lease_end_date", "2027-12-31")
+	env.db.Model(&Tenant{}).Where("room_id = ?", anchor.ID).Updates(map[string]interface{}{
+		"lease_end_date": "2026-12-01", "billing_anchor_day": 16,
+	})
+	w := env.do(http.MethodGet, "/api/rental/meter-records/pending?period=2026-11", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pending: %d %s", w.Code, w.Body.String())
+	}
+	rows := field(t, decodeBody(t, w), "data").([]interface{})
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %#v", len(rows), rows)
+	}
+	first := rows[0].(map[string]interface{})
+	second := rows[1].(map[string]interface{})
+	if first["room_no"] != "MD01" || first["month_due_date"] != "2026-11-30" {
+		t.Errorf("第一行 = %v / %v, want MD01 / 2026-11-30", first["room_no"], first["month_due_date"])
+	}
+	if second["room_no"] != "MD02" || second["month_due_date"] != "2026-12-15" {
+		t.Errorf("第二行 = %v / %v, want MD02 / 2026-12-15", second["room_no"], second["month_due_date"])
 	}
 }
 
@@ -117,3 +150,18 @@ func TestMeterPendingIgnoresBillPlaceholder(t *testing.T) {
 	}
 }
 
+
+// issue #20：还没到入住日期的租户，本期不该进待抄（12 月入住的租客不催 11 月的表）。
+func TestMeterPendingSkipsTenantNotMovedInYet(t *testing.T) {
+	env := setupEnv(t)
+	room := seedBillRequestRoom(t, env, "MD03", 1000, 0, 0)
+	env.db.Model(&Tenant{}).Where("room_id = ?", room.ID).Update("move_in_date", "2026-12-05")
+	w := env.do(http.MethodGet, "/api/rental/meter-records/pending?period=2026-11", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pending: %d %s", w.Code, w.Body.String())
+	}
+	rows := field(t, decodeBody(t, w), "data").([]interface{})
+	if len(rows) != 0 {
+		t.Fatalf("未入住租户仍进待抄: %#v", rows)
+	}
+}

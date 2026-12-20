@@ -43,6 +43,12 @@ import (
 // carryoverConfigKey 台账级结转开关（默认关闭）。
 const carryoverConfigKey = "rental_carryover_enabled"
 
+// carryInPaymentKey 是收款分摊里「上期结转」虚拟行的 key：它没有 bill_items
+// 行，但「欠缴额 = 总费用 + 结转 − 已收」把结转算进去了。按项目收款必须
+// 带上这一条，勾选金额合计才能与本次收款合计（=欠缴额）一致。
+// 正数=上期少交并进本期，负数=上期多交抵扣本期（2026-12-20 粉丝截图）。
+const carryInPaymentKey = "__carry_in__"
+
 func init() {
 	database.RegisterModels(&Bill{}) // 仅确保 Bill 的结转列参与 AutoMigrate
 

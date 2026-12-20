@@ -134,6 +134,10 @@ func setupRoomRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 归档/恢复：权限与删除同档（full）。有历史账单的房源走归档，不再硬删。
 	api.POST("/rental/rooms/:id/archive", full, handleRoomArchive(db))
 	api.POST("/rental/rooms/:id/restore", full, handleRoomRestore(db))
+	// 房源级收据字段覆盖：与编辑房源同权；读取也要编辑档（与租户级覆盖同口径）。
+	api.GET("/rental/rooms/:id/receipt-settings", edit, handleGetRoomReceiptSettings(db))
+	api.PUT("/rental/rooms/:id/receipt-settings", edit, handlePutRoomReceiptSettings(db))
+	api.DELETE("/rental/rooms/:id/receipt-settings", edit, handleDeleteRoomReceiptSettings(db))
 }
 
 func currentUserID(c *gin.Context) uint {

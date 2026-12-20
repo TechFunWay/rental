@@ -516,10 +516,15 @@ function applyMeterFeeCalculation(notify: boolean) {
   if (notify) toast('已按末表重算水电燃气')
 }
 
+// v-model.number 在输入框被清空时留下的是空字符串 ''，不是 0：直接 `+` 会变成
+// 字符串拼接（35 + '' + 0 + 150 + 0 + 0 = "35015000" → 界面显示 3501.5 万）。
+// 求和前逐项按数字兜底，空值按 0。
+const amountOf = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
 const totals = computed(() => {
   const f = form.value
-  const charges = round2(f.water_fee + f.electricity_fee + f.gas_fee + f.rent_fee + f.penalty_fee + f.repair_fee)
-  const credits = round2(f.deposit_received + f.offset_amount)
+  const charges = round2(amountOf(f.water_fee) + amountOf(f.electricity_fee) + amountOf(f.gas_fee) + amountOf(f.rent_fee) + amountOf(f.penalty_fee) + amountOf(f.repair_fee))
+  const credits = round2(amountOf(f.deposit_received) + amountOf(f.offset_amount))
   return { charges, credits, refund: round2(Math.max(0, credits - charges)), due: round2(Math.max(0, charges - credits)) }
 })
 
@@ -538,6 +543,10 @@ async function confirmSettlement() {
     if (readingMessage) {
       readingError.value = readingMessage
       return
+    }
+    // 空输入是 ''：提交前按 0 归一，避免后端 float64 绑定失败（「参数错误」）。
+    for (const key of ['deposit_received', 'water_fee', 'electricity_fee', 'gas_fee', 'rent_fee', 'penalty_fee', 'repair_fee', 'offset_amount'] as const) {
+      form.value[key] = amountOf(form.value[key])
     }
     const response = await request.post<ApiEnvelope<Preview>>(`/api/rental/tenants/${tenant.id}/checkout-settlement/confirm`, {
       ...form.value,

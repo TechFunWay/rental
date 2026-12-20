@@ -148,7 +148,7 @@ func TestMeterExportIncludesLeaseEndAndAmountFields(t *testing.T) {
 	records := exportMeterP1CSV(t, env, "period_from=2026-12&period_to=2026-12")
 	got := exportRowMap(t, records)
 	want := map[string]string{
-		"到期时间": "2027-05-31", "是否自动生成": "是",
+		"租约到期": "2027-05-31", "是否自动生成": "是",
 		"按金额计水费": "11.50", "按金额计电费": "22.00", "按金额计燃气费": "33.00",
 	}
 	for k, v := range want {

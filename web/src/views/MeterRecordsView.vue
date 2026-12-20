@@ -28,14 +28,14 @@
     <div v-if="meterDueFirst && pendingPeriod && pendingRooms.length" class="surface rounded-2xl p-3 space-y-2">
       <div class="flex items-center justify-between gap-2">
         <p class="text-sm font-semibold text-foreground">待抄房间（{{ pendingRooms.length }}）· {{ pendingPeriod }}</p>
-        <span class="text-[11px] text-muted-foreground">按租约到期日排序，空置房不催抄</span>
+        <span class="text-[11px] text-muted-foreground">按本月到期日排序，空置房不催抄</span>
       </div>
       <div class="flex flex-wrap gap-2">
         <div v-for="p in pendingRooms" :key="p.room_id" class="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5">
           <span class="text-[13px] font-medium text-foreground">{{ p.room_no }}</span>
           <!-- issue #18：多小区同房号容易误以为推错房间，卡片带出小区/楼栋/单元 -->
           <span v-if="p.community || p.building || p.unit" class="text-[10px] text-muted-foreground whitespace-nowrap">{{ [p.community, p.building, p.unit].filter(Boolean).join(' · ') }}</span>
-          <span class="text-[11px] text-muted-foreground">{{ p.lease_end_date ? '到期 ' + p.lease_end_date : '未填到期日' }}</span>
+          <span class="text-[11px] text-muted-foreground">{{ p.month_due_date ? '月到期 ' + p.month_due_date : '—' }}</span>
           <button v-if="ledgerStore.canEdit('meters')" class="text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="openPendingForm(p.room_id)">录入</button>
         </div>
       </div>
@@ -96,7 +96,7 @@
                   <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('room_no')">房号<span class="text-[10px]">{{ sortMark('room_no') }}</span></button>
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整房号列宽" @pointerdown="startResize($event, 'room_no')" @keydown="resizeKeydown($event, 'room_no')" @dblclick.stop="resetColumn('room_no')" @click.stop></span>
                 </th>
-                <th v-if="meterDueFirst && isVisible('lease_end_date')" class="relative py-2.5 px-3 font-medium whitespace-nowrap">到期时间</th>
+                <th v-if="meterDueFirst && isVisible('lease_end_date')" class="relative py-2.5 px-3 font-medium whitespace-nowrap">租约到期</th>
                 <!-- 抄表时间（2026-10-30 粉丝反馈「水表能不能添加上抄时间」）：
                      账期回答「哪个月的表」，这一列回答「几号上门抄的」。 -->
                 <th v-if="isVisible('read_at')" class="relative py-2.5 px-3 font-medium" :aria-sort="sortAria('read_at')">
@@ -483,7 +483,7 @@ const meterColumns = [
   { key: 'select', label: '选择', defaultWidth: 44, minWidth: 44, maxWidth: 44, hideable: false },
   { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
   { key: 'room_no', label: '房号', defaultWidth: 90, minWidth: 70 },
-  { key: 'lease_end_date', label: '到期时间', defaultWidth: 110, minWidth: 90 },
+  { key: 'lease_end_date', label: '租约到期', defaultWidth: 110, minWidth: 90 },
   { key: 'read_at', label: '抄表时间', defaultWidth: 120, minWidth: 100 },
   { key: 'water', label: '水表', defaultWidth: 190, minWidth: 160 },
   { key: 'elec', label: '电表', defaultWidth: 190, minWidth: 160 },

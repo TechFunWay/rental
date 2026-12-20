@@ -154,6 +154,11 @@ type Room struct {
 	// （比如单据上的小区名）时仍需要能找到归档房源。
 	Archived   bool       `gorm:"default:false;index" json:"archived"`
 	ArchivedAt *time.Time `json:"archived_at,omitempty"`
+
+	// ReceiptSettings 是房源级收据显示覆盖；nil = 继承当前操作者的全局默认。
+	// 生效优先级（开票快照写入时）：租户单独设置 > 房源设置 > 用户全局；
+	// 修改房源设置不会改动用户全局，也不会改动已有账单的快照。
+	ReceiptSettings *ReceiptSettings `gorm:"serializer:json" json:"receipt_settings"`
 }
 
 // Tenant 租户。宿舍场景同一房间可登记多名在租租户；

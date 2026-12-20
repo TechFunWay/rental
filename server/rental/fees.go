@@ -1046,18 +1046,42 @@ func normalizeBillExtraItems(items []billExtraItem, excluded map[string]bool) ([
 }
 
 // isReservedBillExtraKey 判断 key 是否属于账单/收款内部使用的保留空间。
-// 显式自定义费用只能新增业务项目，不能伪装成押金、历史占位、自定义订单来源、
+// 显式自定义费用只能新增业务项目，不能伪装成押金、自定义订单来源、
 // 自定义表或收款尾差，否则会与系统生成明细撞键或污染对账口径。
+// legacy_extra 是前端回填的「历史自定义费用」占位行，它本来就是让房东继续
+// 编辑的普通减/加项，不能被当成保留 key 拒掉（2026-12-20 粉丝截图回归）。
 func isReservedBillExtraKey(key string) bool {
 	switch key {
 	case feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement,
-		feeKeyDeposit, feeKeyUnallocated, legacyExtraFeeKey, "__rounding__":
+		feeKeyDeposit, feeKeyUnallocated, "__rounding__":
 		return true
 	}
 	return strings.HasPrefix(key, "deposit:") ||
 		strings.HasPrefix(key, "custom-order-source:") ||
 		strings.HasPrefix(key, "custom_meter_") ||
 		strings.HasPrefix(key, "__")
+}
+
+// isSystemGeneratedBillItemKey 判断明细 key 是否由系统建账时自动生成、
+// 不属于「本单自定义费用」的编辑范围（自定义表费用、合并欠账来源等）。
+// 编辑账单提交 extra_items 时这些行不会由前端回传，必须从原明细原样保留
+// 并继续计入 extra_amount；否则带自定义表的账单保存时要么被保留 key 校验
+// 拒绝，要么丢掉自定义表金额（2026-12-20 粉丝截图：custom_meter_1）。
+func isSystemGeneratedBillItemKey(key string) bool {
+	return strings.HasPrefix(key, "custom_meter_") ||
+		strings.HasPrefix(key, "custom-order-source:") ||
+		strings.HasPrefix(key, "__")
+}
+
+// systemGeneratedBillItems 从已有非内置明细中挑出系统生成的行，编辑时原样保留。
+func systemGeneratedBillItems(existing []BillItem) []BillItem {
+	out := make([]BillItem, 0)
+	for _, it := range existing {
+		if isSystemGeneratedBillItemKey(it.FeeKey) {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // existingCustomBillItems 读取账单当前的非内置明细，供编辑/预览在未传

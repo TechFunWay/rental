@@ -3,7 +3,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <p class="text-xs font-semibold text-muted-foreground">本租户收据显示</p>
-        <p class="text-[11px] text-muted-foreground mt-1">默认继承你的全局收据设置；特殊租户可单独覆盖。新账单会保存快照，历史重打不随设置改变。</p>
+        <p class="text-[11px] text-muted-foreground mt-1">默认继承房源收据设置，房源没有单独设置时继承你的全局设置；特殊租户可单独覆盖。优先级：租户设置 &gt; 房源设置 &gt; 全局。新账单会保存快照，历史重打不随设置改变。</p>
       </div>
       <span v-if="loading" class="text-[11px] text-muted-foreground">加载中…</span>
     </div>

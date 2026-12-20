@@ -300,7 +300,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <p class="text-xs font-semibold text-muted-foreground">本单自定义费用</p>
-              <p class="text-[11px] text-muted-foreground mt-0.5">未添加时使用收费项目默认；添加后完全替换默认自定义明细。每项可选加或减，金额填正数，合计按加减自动计算。</p>
+              <p class="text-[11px] text-muted-foreground mt-0.5">未添加时使用收费项目默认；添加后替换可编辑的自定义明细（自定义表等系统生成明细仍照常计入）。每项可选加或减，金额填正数，合计按加减自动计算。</p>
             </div>
             <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] shrink-0" @click="addExtraItem">+ 添加</button>
           </div>
@@ -417,7 +417,14 @@ const readingError = ref('')
 // 服务端按真实建账口径算（不写库），前端只把「非内置项目」抽出来展示；
 // 内置的水电等仍按弹窗里的输入实时算，所以改读数时合计立刻跟着变。
 const BUILTIN_FEE_KEYS = new Set(['rent', 'water', 'elec', 'gas', 'sanitation', 'management'])
+// 自定义表费用等系统生成的明细不跟随 extra_items 编辑，但服务端会一直保留。
+function isSystemExtraKey(key: string): boolean {
+  return key.startsWith('custom_meter_') || key.startsWith('custom-order-source:') || key.startsWith('__')
+}
 const previewItems = ref<BillItemDetail[]>([])
+const systemPreviewExtra = computed(() => Math.round(previewItems.value
+  .filter((it) => isSystemExtraKey(it.key))
+  .reduce((sum, it) => sum + Number(it.amount || 0), 0) * 100) / 100)
 const previewCarryIn = ref(0)
 const previewLoaded = ref(false)
 const previewLoading = ref(false)
@@ -930,7 +937,7 @@ function readingTotal(): number {
     (feeExcluded('management') ? 0 : (f.management_fee || 0))
   // 自定义收费项目（显式本单费用或默认预览）+ 押金 + 上期结转。
   const extra = f.extra_items !== undefined
-    ? f.extra_items.reduce((sum, item) => sum + billExtraSignedAmount(item), 0)
+    ? f.extra_items.reduce((sum, item) => sum + billExtraSignedAmount(item), 0) + systemPreviewExtra.value
     : additionalRows.value.reduce((sum, row) => sum + (row.amount || 0), 0)
   const t = builtin + extra + (f.deposit_fee || 0) + previewCarry.value
   return Math.round(t * 100) / 100

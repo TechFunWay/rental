@@ -504,6 +504,9 @@
           :excluded-keys="editExcludedFeeKeys"
           @update:model-value="onExtraItemsChange"
         />
+        <p v-if="editSystemExtraAmount > 0.005" class="text-[11px] text-muted-foreground">
+          另有系统按抄表生成的明细 {{ fmtMoney(editSystemExtraAmount) }} 元（如自定义表），已计入应付合计，不在此处编辑。
+        </p>
         <div class="rounded-xl bg-muted p-3 text-sm flex items-center justify-between">
           <span class="text-muted-foreground">{{ editForm.calculation_mode === "manual" ? "最终金额（手工模式不重算）" : "应付合计（服务端按同口径重算）" }}</span>
           <strong class="text-foreground tabular-nums">{{ fmtMoney(previewTotal()) }} 元</strong>
@@ -572,11 +575,11 @@
               </div>
               <input
                 v-if="it.checked"
-                v-model.number="it.payAmount" type="number" :step="amountInputStep()" :min="amountInputStep()"
+                v-model.number="it.payAmount" type="number" :step="amountInputStep()" :min="it.arrears < -0.005 ? undefined : amountInputStep()"
                 class="input-field !py-1.5 !px-2 text-right w-[104px] shrink-0"
               />
-              <span v-else class="text-[11px] tabular-nums shrink-0" :class="it.arrears > 0.005 ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'">
-                {{ it.arrears > 0.005 ? `欠 ${fmtMoney(it.arrears)}` : '已清' }}
+              <span v-else class="text-[11px] tabular-nums shrink-0" :class="it.arrears > 0.005 ? 'text-rose-500' : (it.arrears < -0.005 ? 'text-amber-600 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-400')">
+                {{ it.arrears > 0.005 ? `欠 ${fmtMoney(it.arrears)}` : (it.arrears < -0.005 ? `减 ${fmtMoney(Math.abs(it.arrears))}` : '已清') }}
               </span>
             </label>
           </div>
@@ -926,9 +929,24 @@ const editExcludedFeeKeys = computed(() => [...new Set([
   ...(editForm.value?.disabled_fees ?? []),
 ])])
 
+// 系统按抄表/合并欠账自动生成的明细（custom_meter_* / custom-order-source:* /
+// __ 开头的内部行）不是「本单自定义费用」，编辑时不能回传 extra_items：
+// 服务端的保留 key 校验会拒绝整张账单（custom_meter_1 报错）。这些金额由
+// 服务端从原明细原样保留，这里只记下合计用于本地预览。
+const systemExtraFeePrefixes = ['custom_meter_', 'custom-order-source:', '__']
+const editSystemExtraAmount = ref(0)
+function isSystemExtraKey(key: string): boolean {
+  return systemExtraFeePrefixes.some((prefix) => key.startsWith(prefix))
+}
+function systemExtraTotalFromDetail(items: BillItemDetail[] | undefined): number {
+  return Math.round((items ?? [])
+    .filter((item) => isSystemExtraKey(item.key))
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100
+}
+
 function customItemsFromDetail(items: BillItemDetail[] | undefined): BillExtraItemInput[] {
   return (items ?? [])
-    .filter((item) => !builtinBillFeeKeys.has(item.key) && !item.key.startsWith('deposit:'))
+    .filter((item) => !builtinBillFeeKeys.has(item.key) && !item.key.startsWith('deposit:') && !isSystemExtraKey(item.key))
     .map((item) => ({
       key: item.key,
       name: item.name,
@@ -953,7 +971,9 @@ function extraItemsTotal(items: BillExtraItemInput[] | undefined): number {
 function onExtraItemsChange(items: BillExtraItemInput[] | undefined) {
   if (!editForm.value) return
   const previousExtra = Number(editForm.value.extra_amount || 0)
-  const nextExtra = extraItemsTotal(items)
+  // extra_amount 的口径包含系统生成的明细（自定义表等）：它们不由编辑器回传，
+  // 但合计里必须有，否则预览合计会比服务端实际重算少一截。
+  const nextExtra = Math.round((extraItemsTotal(items) + editSystemExtraAmount.value) * 100) / 100
   let nextError = ''
   editForm.value.extra_items = items
   editForm.value.extra_amount = nextExtra
@@ -1205,7 +1225,7 @@ function previewTotal(): number {
     (feeExcluded('gas') ? 0 : previewFee(f.gas_last, f.gas_now, f.gas_price)) +
     (feeExcluded('sanitation') ? 0 : (f.sanitation_fee || 0)) +
     (feeExcluded('management') ? 0 : (f.management_fee || 0)) +
-    (f.deposit_fee || 0) + (f.extra_items !== undefined ? extraItemsTotal(f.extra_items) : (f.extra_amount || 0))
+    (f.deposit_fee || 0) + (f.extra_items !== undefined ? extraItemsTotal(f.extra_items) + editSystemExtraAmount.value : (f.extra_amount || 0))
   return Math.round(t * 100) / 100
 }
 
@@ -1405,19 +1425,7 @@ async function openEdit(b: Bill) {
     }
     const bill = res.data.data.bill as Bill
     const extraItems = customItemsFromDetail(res.data.data.items)
-    // 兼容历史账单只有 extra_amount、没有 bill_items 的情况：补一条可见的
-    // 占位自定义项，避免打开编辑后空数组把原金额直接清零。
-    if (extraItems.length === 0 && Math.abs(Number(bill.extra_amount || 0)) > 0.005) {
-      const legacyExtra = Number(bill.extra_amount || 0)
-      extraItems.push({
-        key: 'legacy_extra',
-        name: '历史自定义费用',
-        amount: Math.abs(legacyExtra),
-        direction: legacyExtra < 0 ? 'subtract' : 'add',
-        detail: '历史账单未留存费用明细，按原金额保留',
-        cycle: 'monthly',
-      })
-    }
+    editSystemExtraAmount.value = systemExtraTotalFromDetail(res.data.data.items)
     editForm.value = {
       ...b,
       ...bill,
@@ -1427,7 +1435,23 @@ async function openEdit(b: Bill) {
     }
     editForm.value.coverage_start = normalizeCoverageStartForEdit(editForm.value.coverage_start)
     editForm.value.coverage_end = normalizeCoverageEndForEdit(editForm.value.coverage_end)
-    editForm.value.extra_amount = extraItemsTotal(extraItems)
+    editForm.value.extra_amount = Math.round((extraItemsTotal(extraItems) + editSystemExtraAmount.value) * 100) / 100
+    // 兼容历史账单只有 extra_amount、没有 bill_items 的情况：补一条可见的
+    // 占位自定义项，避免打开编辑后空数组把原金额直接清零。有自定义表等
+    // 系统明细时，extra_amount 里属于它们的那部分要扣掉，不能误当成历史占位。
+    const legacyExtra = Math.round((Number(bill.extra_amount || 0) - editForm.value.extra_amount) * 100) / 100
+    if (extraItems.length === 0 && Math.abs(legacyExtra) > 0.005) {
+      // 赋值一个新的数组，确保 Vue 能感知到占位项出现（直接 push 原数组不触发更新）。
+      editForm.value.extra_items = [...extraItems, {
+        key: 'legacy_extra',
+        name: '历史自定义费用',
+        amount: Math.abs(legacyExtra),
+        direction: legacyExtra < 0 ? 'subtract' : 'add',
+        detail: '历史账单未留存费用明细，按原金额保留',
+        cycle: 'monthly',
+      }]
+      editForm.value.extra_amount = Math.round((extraItemsTotal(editForm.value.extra_items) + editSystemExtraAmount.value) * 100) / 100
+    }
     editOriginalSnapshot.value = JSON.stringify(editForm.value)
     editOriginallyPaid.value = (bill.paid_amount || 0) > 0.005
     showEdit.value = true
@@ -1517,6 +1541,7 @@ async function persistEdit() {
 }
 
 // 收款弹窗状态：bill_items 明细行（含每项应付/已收/欠缴）+ 勾选收款
+const CARRY_IN_PAY_KEY = '__carry_in__'
 const payItems = ref<{ key: string; name: string; kind: string; amount: number; paid: number; arrears: number; detail: string; checked: boolean; payAmount: number }[]>([])
 
 async function openPay(b: Bill) {
@@ -1541,23 +1566,50 @@ async function openPay(b: Bill) {
     payItems.value = rows.map((it) => ({
       key: it.key, name: it.name, kind: it.kind,
       amount: it.amount, paid: it.paid, arrears: it.arrears, detail: it.detail,
-      checked: it.arrears > 0.005,
+      // 正项与减项（负数，如协议减免）都要默认勾上：它们在同一个合计口径里，
+      // 少勾减项会让「本次收款合计」比欠缴额多一截。
+      checked: Math.abs(it.arrears) > 0.005,
       payAmount: Math.round(it.arrears * 100) / 100,
     }))
+    // 上期结转没有 bill_items 行，但「欠缴额」= 本期费用 + 结转 − 已收 已含它。
+    // 按项目收款要补一条虚拟结转行，否则勾选项目合计只等于 total−paid，
+    // 与服务端按 payable−paid 校验的「剩余欠款」差一截（截图：应付 7,640.50、
+    // 欠缴 7,620.50 差 20 → 「收款金额不能超过自定义订单剩余欠款」）。
+    const carryIn = Number(b.carry_in || 0)
+    if (Math.abs(carryIn) > 0.005) {
+      const detailPayments = (res.data.data.payments || []) as { items?: { key: string; amount: number }[] }[]
+      const carryAllocated = Math.round(detailPayments.reduce((sum, p) => sum + (p.items || [])
+        .filter((x) => x.key === CARRY_IN_PAY_KEY)
+        .reduce((acc, x) => acc + Number(x.amount || 0), 0), 0) * 100) / 100
+      const carryArrears = Math.round((carryIn - carryAllocated) * 100) / 100
+      if (Math.abs(carryArrears) > 0.005) {
+        payItems.value.push({
+          key: CARRY_IN_PAY_KEY,
+          name: carryArrears > 0 ? '上期少交结转' : '上期多交结转',
+          kind: 'carry',
+          amount: carryIn,
+          paid: carryAllocated,
+          arrears: carryArrears,
+          detail: carryIn > 0 ? '上期欠缴并入本期应缴' : '上期多交抵扣本期应缴',
+          checked: true,
+          payAmount: carryArrears,
+        })
+      }
+    }
     payAmount.value = Math.round(payItems.value.reduce((s, it) => it.checked ? s + it.payAmount : s, 0) * 100) / 100
     if (!payActualEdited.value) payActual.value = payAmount.value
   }
 }
 
 function onPayItemCheck(it: { checked: boolean; payAmount: number; arrears: number }) {
-  if (it.checked && !(it.payAmount > 0)) it.payAmount = Math.round(it.arrears * 100) / 100
+  if (it.checked && Math.abs(it.payAmount || 0) <= 0.005) it.payAmount = Math.round(it.arrears * 100) / 100
   payAmount.value = Math.round(payItems.value.reduce((s, x) => x.checked ? s + (x.payAmount || 0) : s, 0) * 100) / 100
 }
 
 // 勾选全部欠缴项目：金额填各项欠缴额，合计联动
 function fillAllArrears() {
   for (const it of payItems.value) {
-    if (it.arrears > 0.005) {
+    if (Math.abs(it.arrears) > 0.005) {
       it.checked = true
       it.payAmount = Math.round(it.arrears * 100) / 100
     }
@@ -1579,7 +1631,9 @@ async function savePay() {
   payError.value = ''
   try {
     const items = payItems.value
-      .filter((it) => it.checked && it.payAmount > 0)
+      // 减项的分摊金额是负数：不能再用 payAmount > 0 把它过滤掉，
+      // 否则勾选后合计 2541.5 与界面 2521.5 不等，永远提示「勾选项目的金额合计须等于本次收款合计」。
+      .filter((it) => it.checked && Math.abs(it.payAmount || 0) > 0.005)
       .map((it) => ({ key: it.key, name: it.name, amount: Math.round(it.payAmount * 100) / 100 }))
     // 有明细的账单必须按项目分摊（合计=收款额）；历史账单（无明细）直接整额收。
     if (payItems.value.length > 0 && items.length === 0) {

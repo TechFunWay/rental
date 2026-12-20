@@ -466,6 +466,8 @@
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
           <input v-model="form.notes" class="input-field" placeholder="选填" />
         </div>
+        <RoomReceiptSettingsCard v-if="editing" :key="editing.id" :room-id="editing.id" />
+        <p v-else class="text-[11px] text-muted-foreground">保存房源后，可继续配置本房源收据显示偏好。</p>
         <p v-if="formError" class="text-sm text-destructive">{{ formError }}</p>
         <div class="flex gap-3 pt-1">
           <button type="button" class="btn-ghost flex-1" @click="showModal = false">取消</button>
@@ -615,6 +617,7 @@ import { amountInputStep, meterInputStep } from '../utils/meterDisplay'
 import RoomApplyLinkModal from '../components/RoomApplyLinkModal.vue'
 import RoomApplicationsModal from '../components/RoomApplicationsModal.vue'
 import RoomMoveModal from '../components/RoomMoveModal.vue'
+import RoomReceiptSettingsCard from '../components/RoomReceiptSettingsCard.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
 import { useResizableColumns } from '../composables/useResizableColumns'

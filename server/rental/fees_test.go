@@ -459,7 +459,7 @@ func TestSeasonWithYearlyCycleCombines(t *testing.T) {
 func TestNormalizeBillExtraItemsRejectsReservedKeys(t *testing.T) {
 	cases := []string{
 		feeKeyRent, feeKeyWater, feeKeyElec, feeKeyGas, feeKeySanitation, feeKeyManagement,
-		feeKeyDeposit, feeKeyUnallocated, legacyExtraFeeKey,
+		feeKeyDeposit, feeKeyUnallocated,
 		"deposit:1", " deposit:2 ",
 		"custom-order-source:12", "custom-order-source:",
 		"custom_meter_42", "__rounding__", "__future_internal__",
@@ -482,7 +482,9 @@ func TestNormalizeBillExtraItemsRejectsReservedKeys(t *testing.T) {
 // TestNormalizeBillExtraItemsAllowsBusinessKeys 保留规则只拦截内部命名空间，
 // 正常业务键（包括名称相近但并非保留前缀的键）仍可逐单添加。
 func TestNormalizeBillExtraItemsAllowsBusinessKeys(t *testing.T) {
-	for _, key := range []string{"parking", "broadband", "deposit_fee", "custom-order", "custom_meter", "extra_1"} {
+	// legacyExtraFeeKey 是前端回填「历史自定义费用」占位行用的 key：它本来就
+	// 是可继续编辑的普通自定义项，不能再被当成保留 key 拒绝（2026-12-20）。
+	for _, key := range []string{"parking", "broadband", "deposit_fee", "custom-order", "custom_meter", "extra_1", legacyExtraFeeKey} {
 		t.Run(key, func(t *testing.T) {
 			items, total, err := normalizeBillExtraItems([]billExtraItem{{
 				Key: key, Name: "自定义费", Amount: 12.34,

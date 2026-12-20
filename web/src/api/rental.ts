@@ -104,6 +104,8 @@ export interface Room {
   /** 已归档：解除合作但有历史账单的房源，默认列表/下拉隐藏，数据保留可恢复（2026-12-15） */
   archived?: boolean
   archived_at?: string | null
+  /** 房源级收据字段覆盖；null/缺省 = 继承用户全局 */
+  receipt_settings?: ReceiptSettings | null
 }
 
 /** 房间当前生效的计费与缴费设置（后端按在租租户 → 全局默认解析，v0.2.3 起）。 */
@@ -1417,11 +1419,12 @@ export interface MeterPendingRoom {
   community?: string
   building?: string
   unit?: string
-  lease_end_date: string
+  /** 月到期日（issue #20）：该账期计费覆盖区间的最后一天，如 2026-11-30 */
+  month_due_date: string
   tenant_name: string
 }
 
-// 待抄房间（issue #16）：某账期还没录读数的在租房间，按租约到期日排序。
+// 待抄房间（issue #16）：某账期还没录读数的在租房间，按本月到期日排序（issue #20）。
 export function getPendingMeterRooms(period: string) {
   return request.get('/api/rental/meter-records/pending', { params: withLedger({ period }) })
 }
@@ -1736,6 +1739,30 @@ export function saveTenantReceiptSettings(tenantId: number, settings: ReceiptSet
 
 export function clearTenantReceiptSettings(tenantId: number) {
   return request.delete(withLedgerUrl(`/api/rental/tenants/${tenantId}/receipt-settings`))
+}
+
+export function getRoomReceiptSettings(roomId: number) {
+  return request.get<{ code: number; message: string; data: { settings: ReceiptSettings | null; effective: ReceiptSettings } }>(
+    withLedgerUrl(`/api/rental/rooms/${roomId}/receipt-settings`),
+  )
+}
+
+export function saveRoomReceiptSettings(roomId: number, settings: ReceiptSettings) {
+  return request.put<{ code: number; message: string; data: { settings: ReceiptSettings | null; effective: ReceiptSettings } }>(
+    withLedgerUrl(`/api/rental/rooms/${roomId}/receipt-settings`), settings,
+  )
+}
+
+export function clearRoomReceiptSettings(roomId: number) {
+  return request.delete(withLedgerUrl(`/api/rental/rooms/${roomId}/receipt-settings`))
+}
+
+/** 把当前生效的收据设置（租户 > 房源 > 全局）写入已有账单快照。
+ *  刻意不带 ledger_id：作用于当前用户有账单编辑权限的全部台账； */
+export function applyReceiptSettingsToBills() {
+  return request.post<{ code: number; message: string; data: { updated: number } }>(
+    '/api/rental/receipt-settings/apply-to-bills',
+  )
 }
 
 // ---------- 租户资料粘贴识别（外网不通时的录入路径） ----------

@@ -25,6 +25,9 @@ const (
 	userReceiptSettingsUpdateAuditAction   = "rental.user.receipt_settings.update"
 	tenantReceiptSettingsUpdateAuditAction = "rental.tenant.receipt_settings.update"
 	tenantReceiptSettingsClearAuditAction  = "rental.tenant.receipt_settings.clear"
+	roomReceiptSettingsUpdateAuditAction   = "rental.room.receipt_settings.update"
+	roomReceiptSettingsClearAuditAction    = "rental.room.receipt_settings.clear"
+	userReceiptSettingsApplyAuditAction    = "rental.user.receipt_settings.apply"
 )
 
 var receiptFieldKeys = []string{
@@ -133,6 +136,9 @@ func registerReceiptSettingsConfig() {
 func setupReceiptRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/receipt-settings", handleGetReceiptSettings(db))
 	api.PUT("/rental/receipt-settings", handlePutReceiptSettings(db))
+	// 把当前生效的收据设置（租户 > 房源 > 全局）写入已有账单快照：
+	// 需要当前用户在至少一个台账有账单编辑权限，handler 内按台账逐一套用。
+	api.POST("/rental/receipt-settings/apply-to-bills", requireModule(db, ModuleBills, PermEdit), handleApplyReceiptSettingsToBills(db))
 	// 租户级覆盖与租户档案同权：必须明确指定台账且至少有租户编辑档；
 	// handler 内还会按对象所属台账再校验一次，防止去掉 ledger_id 越权。
 	tenantEdit := requireLedgerModule(db, ModuleTenants, PermEdit)
@@ -199,10 +205,16 @@ func handlePutReceiptSettings(db *gorm.DB) gin.HandlerFunc {
 func tenantReceiptSettingsPayload(db *gorm.DB, tenant *Tenant, userID uint) gin.H {
 	var own *ReceiptSettings
 	effective := loadReceiptSettings(db, userID)
-	if tenant != nil && tenant.ReceiptSettings != nil {
-		override := cloneReceiptSettings(*tenant.ReceiptSettings)
-		own = &override
-		effective = cloneReceiptSettings(*tenant.ReceiptSettings)
+	if tenant != nil {
+		// 继承链：租户单独覆盖 > 房源覆盖 > 用户全局。
+		if room := loadRoomReceiptOverride(db, tenant.RoomID, tenant.LedgerID); room != nil {
+			effective = cloneReceiptSettings(*room)
+		}
+		if tenant.ReceiptSettings != nil {
+			override := cloneReceiptSettings(*tenant.ReceiptSettings)
+			own = &override
+			effective = cloneReceiptSettings(*tenant.ReceiptSettings)
+		}
 	}
 	return gin.H{"settings": own, "effective": effective}
 }
@@ -275,6 +287,104 @@ func handleDeleteTenantReceiptSettings(db *gorm.DB) gin.HandlerFunc {
 		tenant.ReceiptSettings = nil
 		logReceiptSettingsAudit(db, c, tenantReceiptSettingsClearAuditAction, "tenant", tenant.ID, before, nil)
 		response.Success(c, tenantReceiptSettingsPayload(db, tenant, c.GetUint("userID")))
+	}
+}
+
+// loadRoomReceiptOverride 按房源 ID 与台账取显式房源收据覆盖；无覆盖或查不到返回 nil。
+// 带上台账过滤，和账单/租户的台账口径保持一致，避免跨台账的脏 ID 串配置。
+func loadRoomReceiptOverride(db *gorm.DB, roomID, ledgerID uint) *ReceiptSettings {
+	if roomID == 0 {
+		return nil
+	}
+	query := db.Where("id = ?", roomID)
+	if ledgerID > 0 {
+		query = query.Where("org_id = ?", ledgerID)
+	}
+	var room Room
+	if err := query.Take(&room).Error; err != nil || room.ReceiptSettings == nil {
+		return nil
+	}
+	settings := cloneReceiptSettings(*room.ReceiptSettings)
+	return &settings
+}
+
+// roomReceiptSettingsPayload 返回本房源的显式覆盖（nil=继承）与当前生效值。
+func roomReceiptSettingsPayload(db *gorm.DB, room *Room, userID uint) gin.H {
+	var own *ReceiptSettings
+	effective := loadReceiptSettings(db, userID)
+	if room != nil && room.ReceiptSettings != nil {
+		override := cloneReceiptSettings(*room.ReceiptSettings)
+		own = &override
+		effective = cloneReceiptSettings(*room.ReceiptSettings)
+	}
+	return gin.H{"settings": own, "effective": effective}
+}
+
+func handleGetRoomReceiptSettings(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		room, ok := findUserRoom(db, c)
+		if !ok {
+			return
+		}
+		if !requireLedgerWrite(db, c, room.LedgerID, ModuleRooms, PermEdit) {
+			return
+		}
+		response.Success(c, roomReceiptSettingsPayload(db, room, c.GetUint("userID")))
+	}
+}
+
+func handlePutRoomReceiptSettings(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		room, ok := findUserRoom(db, c)
+		if !ok {
+			return
+		}
+		if !requireLedgerWrite(db, c, room.LedgerID, ModuleRooms, PermEdit) {
+			return
+		}
+		var raw json.RawMessage
+		if err := c.ShouldBindJSON(&raw); err != nil || len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
+			response.ErrorBadRequest(c, "请提供收据字段设置")
+			return
+		}
+		settings, err := decodeReceiptSettings(string(raw))
+		if err != nil {
+			response.ErrorBadRequest(c, "收据字段设置无效："+err.Error())
+			return
+		}
+		before := cloneReceiptSettingsPtr(room.ReceiptSettings)
+		if err := db.Model(&Room{}).
+			Where("id = ? AND org_id = ?", room.ID, room.LedgerID).
+			Update("receipt_settings", mustReceiptSettingsJSON(settings)).Error; err != nil {
+			response.ErrorInternal(c, "保存房源收据字段设置失败")
+			return
+		}
+		room.ReceiptSettings = &settings
+		after := cloneReceiptSettings(settings)
+		logReceiptSettingsAudit(db, c, roomReceiptSettingsUpdateAuditAction, "room", room.ID, before, &after)
+		response.Success(c, roomReceiptSettingsPayload(db, room, c.GetUint("userID")))
+	}
+}
+
+func handleDeleteRoomReceiptSettings(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		room, ok := findUserRoom(db, c)
+		if !ok {
+			return
+		}
+		if !requireLedgerWrite(db, c, room.LedgerID, ModuleRooms, PermEdit) {
+			return
+		}
+		before := cloneReceiptSettingsPtr(room.ReceiptSettings)
+		if err := db.Model(&Room{}).
+			Where("id = ? AND org_id = ?", room.ID, room.LedgerID).
+			Update("receipt_settings", nil).Error; err != nil {
+			response.ErrorInternal(c, "清除房源收据字段设置失败")
+			return
+		}
+		room.ReceiptSettings = nil
+		logReceiptSettingsAudit(db, c, roomReceiptSettingsClearAuditAction, "room", room.ID, before, nil)
+		response.Success(c, roomReceiptSettingsPayload(db, room, c.GetUint("userID")))
 	}
 }
 
@@ -378,6 +488,9 @@ func snapshotBillReceiptSettings(db *gorm.DB, bill *Bill, userID uint) *ReceiptS
 				settings := cloneReceiptSettings(*tenant.ReceiptSettings)
 				return &settings
 			}
+		}
+		if roomSettings := loadRoomReceiptOverride(db, bill.RoomID, bill.LedgerID); roomSettings != nil {
+			return roomSettings
 		}
 	}
 	settings := loadReceiptSettings(db, userID)
