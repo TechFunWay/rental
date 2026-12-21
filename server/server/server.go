@@ -1200,42 +1200,57 @@ func newHTTPServer(handler http.Handler, fnOSGateway bool) *http.Server {
 }
 
 func listen(cfg config.Config) ([]listenerBinding, error) {
-	host := cfg.Host
+	listeners := make([]listenerBinding, 0, 3)
+	closeListeners := func() {
+		for _, l := range listeners {
+			l.Listener.Close()
+		}
+	}
+	port := strconv.Itoa(cfg.Port)
+	host := strings.TrimSpace(cfg.Host)
 	if host == "" {
-		host = "0.0.0.0"
+		// 默认：只绑本机回环 + 局域网 IPv4，不监听 IPv6 全地址。
+		for _, h := range defaultTCPListenHosts() {
+			addr := net.JoinHostPort(h, port)
+			l, err := net.Listen("tcp4", addr)
+			if err != nil {
+				closeListeners()
+				return nil, fmt.Errorf("listen on %s: %w", addr, err)
+			}
+			listeners = append(listeners, listenerBinding{Listener: l})
+		}
+	} else {
+		// 显式监听地址按原样处理：填 0.0.0.0 时 Go 在 Linux 上仍会建 IPv6 双栈监听
+		// （[::]:端口，IPv4 也能连），这就是用户要的「公网 IPv6 可达」开关；
+		// 不要用 :: 来表达全部地址。
+		l, err := net.Listen("tcp", net.JoinHostPort(host, port))
+		if err != nil {
+			return nil, err
+		}
+		listeners = append(listeners, listenerBinding{Listener: l})
 	}
-	tcpAddr := net.JoinHostPort(host, strconv.Itoa(cfg.Port))
-	if cfg.FnOSApp {
-		// 飞牛桌面入口走统一网关 Unix socket；TCP 同时保留局域网直连，
-		// 供免登录租客/房源申请页使用。两者路由范围由 handler 严格隔离。
-	}
-	tcpListener, err := net.Listen("tcp", tcpAddr)
-	if err != nil {
-		return nil, err
-	}
-	listeners := []listenerBinding{{Listener: tcpListener}}
 	if !cfg.FnOSApp {
 		return listeners, nil
 	}
 	if cfg.GatewaySocket == "" {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("-fnos-app requires -gateway-socket")
 	}
 	if !strings.HasPrefix(cfg.GatewayPrefix, "/app/") {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("-gateway-prefix must begin with /app/")
 	}
 	if err := os.MkdirAll(filepath.Dir(cfg.GatewaySocket), 0755); err != nil {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("create gateway socket directory: %w", err)
 	}
 	if err := os.Remove(cfg.GatewaySocket); err != nil && !os.IsNotExist(err) {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("remove stale gateway socket: %w", err)
 	}
 	listener, err := net.Listen("unix", cfg.GatewaySocket)
 	if err != nil {
-		tcpListener.Close()
+		closeListeners()
 		return nil, fmt.Errorf("listen on gateway socket: %w", err)
 	}
 	return append(listeners, listenerBinding{Listener: listener, IsFnOSGateway: true}), nil

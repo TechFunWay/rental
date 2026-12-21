@@ -287,6 +287,8 @@ start_process() {
     # Optional runtime tuning collected by wizard/config. Values persist as
     # environment variables; only forward them when set so defaults apply otherwise.
     local extra_args=()
+    # 监听地址：留空走安全默认（本机回环 + 局域网 IPv4，不监听 IPv6 全地址）；0.0.0.0 才是显式放开全部地址（含 IPv6）。
+    [ -n "${wizard_host}" ] && extra_args+=(-host "${wizard_host}")
     [ -n "${wizard_rate_limit}" ] && extra_args+=(-rate-limit "${wizard_rate_limit}")
     [ -n "${wizard_cors_origin}" ] && extra_args+=(-cors-origin "${wizard_cors_origin}")
     [ -n "${wizard_log_retention_days}" ] && extra_args+=(-log-retention-days "${wizard_log_retention_days}")

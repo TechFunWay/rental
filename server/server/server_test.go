@@ -501,6 +501,7 @@ func TestFnOSListensOnPortAndGatewaySocket(t *testing.T) {
 	}
 	listeners, err := listen(config.Config{
 		Port:          0,
+		Host:          "0.0.0.0",
 		FnOSApp:       true,
 		GatewaySocket: socket,
 		GatewayPrefix: "/app/techfunway-rental",

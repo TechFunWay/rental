@@ -101,9 +101,6 @@ func (cfg Config) Validate() error {
 }
 
 func (cfg Config) Args() []string {
-	if cfg.Host == "" {
-		cfg.Host = "0.0.0.0"
-	}
 	if cfg.LogMode == "" {
 		cfg.LogMode = "release"
 	}

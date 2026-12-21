@@ -34,6 +34,18 @@ write_sha256sums() {
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
+# fnos-osmin-gate：飞牛统一网关强制要求 os_min_version ≥ 1.1.3100（2026-12-21 审核驳回，防再犯）
+python3 - <<'FNOSOSMINGATE'
+import re, sys
+m = re.search(r'^os_min_version\s*=\s*(\S+)', open('fnpack/manifest', encoding='utf-8').read(), re.M)
+v = m.group(1) if m else ''
+try:
+    ok = tuple(int(x) for x in v.split('.')) >= (1, 1, 3100)
+except ValueError:
+    ok = False
+if not ok:
+    sys.exit('错误：os_min_version=%s 低于统一网关要求的 1.1.3100，飞牛上架会被审核驳回' % (v or '缺失'))
+FNOSOSMINGATE
 
 APP_NAME=$(python3 -c "import json; print(json.load(open('app.json'))['appname'])")
 FNOS_PKG_NAME=$(awk -F'=' '/^appname/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2}' fnpack/manifest)

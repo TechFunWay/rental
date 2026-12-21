@@ -13,7 +13,7 @@ import (
 
 func RunSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	host := fs.String("host", "0.0.0.0", "监听地址")
+	host := fs.String("host", "", "监听地址：留空=仅本机回环+局域网 IPv4（不监听 IPv6 全地址）；0.0.0.0=全部地址（含 IPv6，公网可达）")
 	port := fs.Int("port", 8910, "监听端口")
 	dataDir := fs.String("data-dir", "./data", "数据目录")
 	webDir := fs.String("web-dir", detectWebDir(), "前端目录")
@@ -70,9 +70,6 @@ func RunSetup(args []string) error {
 		UploadDir: absUpload, LogMode: strings.TrimSpace(*logMode), LogConsole: false,
 		RateLimit: 20, CORSOrigin: "*", LogRetentionDays: 30,
 		StartTimeoutSeconds: *startTimeout,
-	}
-	if cfg.Host == "" {
-		cfg.Host = "0.0.0.0"
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
