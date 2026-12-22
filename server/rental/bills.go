@@ -164,6 +164,9 @@ type billRequest struct {
 	DepositFee *float64 `json:"deposit_fee"`
 	PaidAmount *float64 `json:"paid_amount"`
 	Remark     *string  `json:"remark"`
+	// ReadAt 抄表时间（可空，YYYY-MM-DD）：抄表开票弹窗录入；写回当期抄表台账。
+	// 不改账单金额，只是台账凭证。
+	ReadAt *string `json:"read_at"`
 }
 
 // setIf 传了才覆盖（部分更新的统一写法，避免到处写 nil 判断）。
@@ -1075,6 +1078,8 @@ func billPaymentTotal(db *gorm.DB, billID, ledgerID uint) (float64, int64, error
 	if ledgerColumnReady(db, "payments") {
 		q = q.Where("org_id = ?", ledgerID)
 	}
+	// 已撤回的流水只留痕，不再计入已收/笔数（撤回后「回到没有这笔收款」的状态）。
+	q = q.Where("reversed_at IS NULL")
 	if err := q.Count(&count).Error; err != nil {
 		return 0, 0, err
 	}
@@ -1131,6 +1136,7 @@ func billPaymentAdjustmentItems(tx *gorm.DB, bill *Bill, delta float64) ([]Payme
 	if ledgerColumnReady(tx, "payments") {
 		pq = pq.Where("org_id = ?", bill.LedgerID)
 	}
+	pq = pq.Where("reversed_at IS NULL")
 	if err := pq.Order("id ASC").Find(&payments).Error; err != nil {
 		return nil, err
 	}
@@ -1331,7 +1337,7 @@ func billActualReceivedMap(db *gorm.DB, billIDs []uint) map[uint]float64 {
 	rows := make([]row, 0, len(billIDs))
 	if err := db.Model(&Payment{}).
 		Select("bill_id, COALESCE(SUM(CASE WHEN actual_amount > 0 THEN actual_amount ELSE amount END), 0) as total").
-		Where("bill_id IN ?", billIDs).
+		Where("bill_id IN ? AND reversed_at IS NULL", billIDs).
 		Group("bill_id").Scan(&rows).Error; err != nil {
 		logger.Warn("统计账单实收合计失败: %v", err)
 		return out
@@ -1536,6 +1542,7 @@ func loadBillReceiptBatchData(db *gorm.DB, c *gin.Context, bills []Bill) (billRe
 
 	payments := make([]Payment, 0)
 	pq, _ := scopeLedger(db.Where("bill_id IN ?", billIDs), c)
+	pq = pq.Where("reversed_at IS NULL")
 	if err := pq.Order("paid_at ASC, id ASC").Find(&payments).Error; err != nil {
 		return out, err
 	}
@@ -1660,6 +1667,9 @@ func handleBillDetail(db *gorm.DB) gin.HandlerFunc {
 		// 单据要显示实收合计：流水已在内存，直接求和，口径与 billActualReceivedMap 一致。
 		actualSum := 0.0
 		for _, p := range payments {
+			if p.ReversedAt != nil {
+				continue
+			}
 			actualSum = round2(actualSum + paymentActualOf(p.Amount, p.ActualAmount))
 		}
 		if len(payments) == 0 {
@@ -1675,6 +1685,10 @@ func handleBillDetail(db *gorm.DB) gin.HandlerFunc {
 				"actual_filled":    p.ActualAmount > 0,
 				"pay_method":       p.PayMethod,
 				"pay_method_label": paymentMethodLabel(p.PayMethod),
+				"payee":            p.Payee,
+				"reversed_at":      p.ReversedAt,
+				"reverse_reason":   p.ReverseReason,
+				"reversed_by_name": p.ReversedByName,
 				"voucher_count":    voucherCounts[p.ID],
 			})
 		}
@@ -1929,6 +1943,13 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, err.Error())
 			return
 		}
+		if req.ReadAt != nil {
+			if v, ok := normalizeReadAt(c, req.ReadAt); ok {
+				req.ReadAt = &v
+			} else {
+				return
+			}
+		}
 
 		room, ok := loadRoom(db, c, req.RoomID)
 		if !ok {
@@ -2142,7 +2163,13 @@ func handleBillCreate(db *gorm.DB) gin.HandlerFunc {
 				return err
 			}
 			// 当期读数沉淀进抄表台账（该月已有记录时不覆盖）。
-			return settleMeterRecordTx(tx, bill)
+			if err := settleMeterRecordTx(tx, bill); err != nil {
+				return err
+			}
+			if req.ReadAt != nil {
+				return setMeterRecordReadAtTx(tx, bill, *req.ReadAt)
+			}
+			return nil
 		})
 		if err != nil {
 			if isBillConflict(err) {
@@ -2556,6 +2583,13 @@ func handleBillUpdate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, err.Error())
 			return
 		}
+		if req.ReadAt != nil {
+			if v, ok := normalizeReadAt(c, req.ReadAt); ok {
+				req.ReadAt = &v
+			} else {
+				return
+			}
+		}
 
 		var bill *Bill
 		err := withImmediateTx(db, func(tx *gorm.DB) error {
@@ -2727,7 +2761,24 @@ func applyBillUpdateTx(tx *gorm.DB, c *gin.Context, bill *Bill, room *Room, req 
 			return err
 		}
 	}
-	return syncMeterRecordFromBillTx(tx, bill, req.BillWaterAmount != nil || req.BillElecAmount != nil || req.BillGasAmount != nil)
+	if err := syncMeterRecordFromBillTx(tx, bill, req.BillWaterAmount != nil || req.BillElecAmount != nil || req.BillGasAmount != nil); err != nil {
+		return err
+	}
+	if req.ReadAt != nil {
+		return setMeterRecordReadAtTx(tx, bill, *req.ReadAt)
+	}
+	return nil
+}
+
+// setMeterRecordReadAtTx 把抄表开票弹窗选择/填写的抄表时间写回当期抄表台账。
+// 抄表时间只是台账凭证，不参与计费；台账记录由 settleMeterRecordTx /
+// syncMeterRecordFromBillTx 保证已存在。
+func setMeterRecordReadAtTx(tx *gorm.DB, bill *Bill, readAt string) error {
+	q := tx.Model(&MeterRecord{}).Where("room_id = ? AND period = ?", bill.RoomID, bill.Period)
+	if ledgerColumnReady(tx, "meter_records") {
+		q = q.Where("org_id = ?", bill.LedgerID)
+	}
+	return q.Update("read_at", readAt).Error
 }
 
 // syncBillItemsOnUpdate 编辑保存后重建明细：内置六项按新值重生成，
@@ -2756,6 +2807,10 @@ type billPayRequest struct {
 	PayMethod string `json:"pay_method"`
 	// VoucherIDs 收款弹窗先上传好的转账截图 id，登记成功后在同一事务绑定本条流水。
 	VoucherIDs []uint `json:"voucher_ids"`
+	// PaidAt 收款时间（选填）：不填 = 当前时间。租户实际转账时间可能早于点收款的时间。
+	PaidAt *string `json:"paid_at"`
+	// Payee 收款人（选填）：不填 = 当前登记用户的显示名。
+	Payee string `json:"payee"`
 }
 
 // paymentExtras 归一化并校验收款登记的三个附加字段（实收 / 方式）。
@@ -2783,6 +2838,48 @@ func paymentExtras(amount float64, actual *float64, method string) (float64, str
 		return 0, "", newBillWriteError("%s", msg)
 	}
 	return out, key, nil
+}
+
+// parsePaymentPaidAt 解析收款时间。前端 datetime-local 传 `YYYY-MM-DDTHH:mm`（无时区），
+// 按服务器本地时间理解——与老数据 paid_at 的「本地墙钟」口径一致；也接受带时区的 RFC3339。
+func parsePaymentPaidAt(raw string) (time.Time, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{"2006-01-02T15:04", "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+			return t, true
+		}
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// normalizePaymentPayee 校验并归一收款人姓名。空串由调用方回落到登记用户。
+func normalizePaymentPayee(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if len([]rune(name)) > 60 {
+		return "", newBillWriteError("收款人不能超过 60 个字")
+	}
+	return name, nil
+}
+
+// paymentPayeeDefault 未填收款人时取「当前登记用户」的显示名（没有显示名回退用户名）。
+func paymentPayeeDefault(db *gorm.DB, userID uint) string {
+	if userID == 0 {
+		return ""
+	}
+	var u database.User
+	if err := db.Select("id", "username", "display_name").First(&u, userID).Error; err != nil {
+		return ""
+	}
+	if name := strings.TrimSpace(u.DisplayName); name != "" {
+		return name
+	}
+	return strings.TrimSpace(u.Username)
 }
 
 type billPayAuditDetail struct {
@@ -3051,9 +3148,28 @@ func applyBillPaymentTx(tx *gorm.DB, c *gin.Context, bill *Bill, req *billPayReq
 	if extraErr != nil {
 		return extraErr
 	}
+	// 收款时间（2026-12-22 粉丝建议）：默认当前时间；可回填租户实际转账时间。
+	paidAt := time.Now()
+	if req.PaidAt != nil && strings.TrimSpace(*req.PaidAt) != "" {
+		t, ok := parsePaymentPaidAt(*req.PaidAt)
+		if !ok {
+			return newBillWriteError("收款时间格式不正确")
+		}
+		if t.After(time.Now().Add(5 * time.Minute)) {
+			return newBillWriteError("收款时间不能晚于当前时间")
+		}
+		paidAt = t
+	}
+	// 收款人同样默认登记用户（显示名），并记成文本快照。
+	payee, payeeErr := normalizePaymentPayee(req.Payee)
+	if payeeErr != nil {
+		return payeeErr
+	}
+	if payee == "" {
+		payee = paymentPayeeDefault(tx, currentUserID(c))
+	}
 	bill.PaidAmount = round2(bill.PaidAmount + payAmount)
-	now := time.Now()
-	bill.PaidAt = &now
+	bill.PaidAt = &paidAt
 	// 收款只改变“已收/应缴/状态”，绝不重算费用快照。
 	bill.syncPayable()
 	bill.Status = billStatus(bill.Payable, bill.PaidAmount)
@@ -3063,8 +3179,9 @@ func applyBillPaymentTx(tx *gorm.DB, c *gin.Context, bill *Bill, req *billPayReq
 	payment := Payment{
 		UserID: currentUserID(c), BillID: bill.ID,
 		LedgerID: bill.LedgerID,
-		PaidAt:   now, Amount: round2(payAmount),
+		PaidAt:   paidAt, Amount: round2(payAmount),
 		ActualAmount: actualAmount, PayMethod: payMethod,
+		Payee: payee,
 		Items: paymentItemsJSON(shares), Note: strings.TrimSpace(req.Note),
 	}
 	if err := tx.Create(&payment).Error; err != nil {
@@ -3107,6 +3224,7 @@ func billItemChargesAndPaids(db *gorm.DB, c *gin.Context, bill *Bill) (map[strin
 	}
 	payments := make([]Payment, 0)
 	pq, _ := scopeLedger(db.Where("bill_id = ?", bill.ID), c)
+	pq = pq.Where("reversed_at IS NULL")
 	if err := pq.Order("paid_at ASC, id ASC").Find(&payments).Error; err != nil {
 		return nil, nil, err
 	}

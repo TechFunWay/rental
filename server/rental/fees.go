@@ -168,10 +168,21 @@ type Payment struct {
 	// 所以 SUM(amount) = bills.paid_amount 这条不变式与历史报表数字都不受影响。
 	ActualAmount float64 `gorm:"column:actual_amount;default:0" json:"actual_amount"`
 	// PayMethod 收款方式：wechat / alipay / bank / cash / transfer；空 = 未记录（老数据）。
-	PayMethod string    `gorm:"column:pay_method;size:20;default:''" json:"pay_method"`
+	PayMethod string `gorm:"column:pay_method;size:20;default:''" json:"pay_method"`
+	// Payee 收款人（2026-12-22 粉丝建议）：登记时可改，默认登记用户显示名。
+	// 记成文本快照：经办人改了昵称/账号被删，历史流水的经办人也不丢。
+	Payee     string    `gorm:"column:payee;size:60;default:''" json:"payee"`
 	Items     string    `gorm:"default:[]" json:"-"`
 	Note      string    `json:"note"`
 	CreatedAt time.Time `json:"created_at"`
+	// 收款撤回（2026-12-22 粉丝需求）：不删原流水，只打撤回印记并回滚账单状态。
+	// 撤回后 reversed_at 非空：所有统计、分摊、结转与「有效收款」判断都用
+	// reversed_at IS NULL 过滤；记录仍保留，带时间、理由与操作人供查询。
+	ReversedAt       *time.Time `gorm:"index" json:"reversed_at,omitempty"`
+	ReverseReason    string     `gorm:"size:200" json:"reverse_reason,omitempty"`
+	ReversedByUserID uint       `json:"reversed_by_user_id,omitempty"`
+	ReversedByName   string     `gorm:"size:60" json:"reversed_by_name,omitempty"`
+	ReverseRequestID string     `gorm:"size:128" json:"-"`
 }
 
 // PaymentItem 收款分摊行（JSON 存储）。
@@ -447,7 +458,10 @@ func setupFeeRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	paymentView := requireModule(db, ModulePayments, PermView)
 	api.GET("/rental/payments", paymentView, handlePaymentList(db))
 	api.GET("/rental/payments/export", paymentView, handlePaymentExport(db))
+	// 撤回收款要回到操作前状态（重算已收/状态/结转），属于账单写权限。
+	api.POST("/rental/payments/:id/reverse", handlePaymentReverse(db))
 	api.GET("/rental/analytics", requireModule(db, ModuleAnalytics, PermView), handleAnalytics(db))
+	api.GET("/rental/analytics/report", requireModule(db, ModuleAnalytics, PermView), handleAnalyticsReport(db))
 }
 
 func handleFeeItemList(db *gorm.DB) gin.HandlerFunc {
@@ -1165,7 +1179,7 @@ type paymentRow struct {
 
 const paymentExportMaxRows = 10000
 
-var paymentExportHeader = []string{"收款时间", "房号", "租户", "账期", "缴费明细", "入账金额（元）", "实收金额（元）", "收款方式", "凭证张数", "备注"}
+var paymentExportHeader = []string{"收款时间", "房号", "租户", "账期", "缴费明细", "入账金额（元）", "实收金额（元）", "收款方式", "收款人", "凭证张数", "备注", "收款状态", "撤回时间", "撤回理由", "撤回人"}
 
 // buildPaymentQuery 集中收款列表/导出的筛选与台账范围，确保「列表看到什么，导出就是什么」。
 func buildPaymentQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
@@ -1193,7 +1207,7 @@ func buildPaymentQuery(db *gorm.DB, c *gin.Context) (*gorm.DB, bool) {
 	}
 	if keyword != "" {
 		like := "%" + keyword + "%"
-		query = query.Where("(bills.room_no LIKE ? OR bills.tenant_name LIKE ? OR payments.note LIKE ?)", like, like, like)
+		query = query.Where("(bills.room_no LIKE ? OR bills.tenant_name LIKE ? OR payments.note LIKE ? OR payments.payee LIKE ?)", like, like, like, like)
 	}
 	if roomID > 0 {
 		// 直收款（bill_id=0）不挂房源，按房源筛选时自然排除
@@ -1260,6 +1274,10 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 				"actual_filled":    row.ActualAmount > 0,
 				"pay_method":       row.PayMethod,
 				"pay_method_label": paymentMethodLabel(row.PayMethod),
+				"payee":            row.Payee,
+				"reversed_at":      row.ReversedAt,
+				"reverse_reason":   row.ReverseReason,
+				"reversed_by_name": row.ReversedByName,
 				"voucher_count":    counts[row.ID],
 				"items":            paymentItems(row.Items),
 				"room_no":          row.RoomNo, "tenant_name": row.TenantName, "period": row.Period,
@@ -1269,6 +1287,8 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 		sumQuery, sumEmpty := buildPaymentQuery(db, c)
 		sumPaid, sumActual := 0.0, 0.0
 		if !sumEmpty {
+			// 已撤回的收款留痕展示，但不计入任何合计/统计。
+			sumQuery = sumQuery.Where("payments.reversed_at IS NULL")
 			var sums struct {
 				Paid   float64 `gorm:"column:paid"`
 				Actual float64 `gorm:"column:actual"`
@@ -1346,14 +1366,21 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			if !row.PaidAt.IsZero() {
 				paidAt = row.PaidAt.Format("2006-01-02 15:04:05")
 			}
+			reversedState, reversedAt := "有效", ""
+			if row.ReversedAt != nil {
+				reversedState = "已撤回"
+				reversedAt = row.ReversedAt.Format("2006-01-02 15:04:05")
+			}
 			rows = append(rows, []string{
 				paidAt, row.RoomNo, row.TenantName, row.Period,
 				paymentItemsText(paymentItems(row.Items), formatter),
 				formatter.exportAmount(row.Amount),
 				formatter.exportAmount(paymentActualOf(row.Amount, row.ActualAmount)),
 				paymentMethodLabel(row.PayMethod),
+				row.Payee,
 				fmt.Sprintf("%d", counts[row.ID]),
 				row.Note,
+				reversedState, reversedAt, row.ReverseReason, row.ReversedByName,
 			})
 		}
 		writeCSV(c, utils.ExportFilename("租房管理-收款记录", "csv"), rows)
@@ -1417,6 +1444,7 @@ func handleAnalytics(db *gorm.DB) gin.HandlerFunc {
 		if failAnalytics("monthly_paid", db.Model(&Payment{}).Select("strftime('%Y-%m', paid_at) as month, SUM("+paymentAmountExpr(basis)+") as paid").
 			Where("paid_at >= ?", start).
 			Where("org_id IN ?", ledgerIDs).
+			Where("reversed_at IS NULL").
 			Where("(bill_id = 0 OR bill_id IN (?))", activeBills).
 			Group("month").Order("month ASC").Scan(&paidRows).Error) {
 			return

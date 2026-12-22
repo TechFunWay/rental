@@ -1,29 +1,29 @@
 <template>
   <div class="page-container animate-fade-in">
     <div class="surface rounded-2xl overflow-hidden">
-      <div class="flex flex-wrap items-center justify-between gap-3 p-5 sm:p-6 border-b border-border">
+      <div class="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-6 border-b border-border">
         <div>
           <h2 class="text-lg font-bold text-foreground">操作日志</h2>
           <p class="text-sm text-muted-foreground">追踪系统中的关键操作记录</p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           <input
             v-model="filterUsername"
             type="text"
             placeholder="用户名"
-            class="input-field !py-2 w-36"
+            class="input-field !py-2 w-full sm:w-36"
             @keyup.enter="reload"
           />
           <input
             v-model="filterAction"
             type="text"
             placeholder="操作 (如 login)"
-            class="input-field !py-2 w-44"
+            class="input-field !py-2 w-full sm:w-44"
             @keyup.enter="reload"
           />
-          <button @click="reload" class="btn-brand !px-4 !py-2">筛选</button>
-          <button type="button" @click="resetFilters" class="btn-ghost !px-4 !py-2">重置</button>
-          <button @click="handleExport" class="btn-ghost !px-4 !py-2">
+          <button @click="reload" class="btn-brand !px-3 !py-2 sm:!px-4">筛选</button>
+          <button type="button" @click="resetFilters" class="btn-ghost !px-3 !py-2 sm:!px-4">重置</button>
+          <button @click="handleExport" class="btn-ghost col-span-2 !px-3 !py-2 sm:col-span-1 sm:!px-4">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
             导出
           </button>
@@ -41,7 +41,8 @@
         />
       </div>
 
-      <div class="overflow-x-auto">
+      <!-- 手机端改卡片，桌面才渲染表格（避免 375 宽出现横向滚动条） -->
+      <div class="hidden overflow-x-auto md:block">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
@@ -89,6 +90,34 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="md:hidden">
+        <div v-if="logs.length === 0" class="py-12 text-center text-sm text-muted-foreground">暂无日志记录</div>
+        <ul v-else class="divide-y divide-border">
+          <li v-for="log in logs" :key="log.id" class="space-y-1.5 p-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white" :class="avatarClass(log.username || '?')">
+                  {{ (log.username || '?').charAt(0).toUpperCase() }}
+                </div>
+                <div class="min-w-0">
+                  <div class="break-all text-xs font-medium leading-tight text-foreground">{{ log.username }} <span class="font-normal text-muted-foreground">#{{ log.user_id }}</span></div>
+                  <div class="mt-0.5 text-[10px] tabular-nums text-muted-foreground">{{ log.created_at }}</div>
+                </div>
+              </div>
+              <span class="badge shrink-0 !px-1.5 !py-0.5 !text-[10px]" :class="actionClass(log.action)">{{ displayAuditText(log.action) }}</span>
+            </div>
+            <div class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-[11px] leading-relaxed">
+              <span class="text-muted-foreground">对象</span>
+              <span class="min-w-0 break-words text-foreground"><template v-if="log.target_type">{{ displayAuditText(log.target_type) }}<template v-if="log.target_id"> / {{ log.target_id }}</template></template><span v-else>—</span></span>
+              <span class="text-muted-foreground">详情</span>
+              <span class="min-w-0 break-words text-foreground/80">{{ log.detail ? displayAuditText(log.detail) : '—' }}</span>
+              <span class="text-muted-foreground">IP</span>
+              <code class="min-w-0 break-all text-[11px] text-muted-foreground">{{ log.ip || '—' }}</code>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-3 p-5 sm:px-6 border-t border-border">

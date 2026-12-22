@@ -2,6 +2,7 @@
   <div class="page-container animate-fade-in">
     <PageHeader title="统计分析" description="收入趋势、项目构成与收缴率">
       <template #actions>
+        <RouterLink to="/admin/reports" class="btn-ghost">统计报表</RouterLink>
         <!-- 已收/收缴率的取数口径：默认按入账金额（与历史报表一致），
              切到按实收就把微信抹零、少收打条这类差额算进来。 -->
         <select v-model="basis" class="input-field !py-2 !w-auto" :aria-label="'统计口径'" @change="load">
@@ -292,6 +293,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import { formatMoney } from '../utils/meterDisplay'
 import {

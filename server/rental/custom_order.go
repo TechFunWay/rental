@@ -97,6 +97,9 @@ type customOrderPayRequest struct {
 	ActualAmount *float64 `json:"actual_amount"`
 	PayMethod    string   `json:"pay_method"`
 	VoucherIDs   []uint   `json:"voucher_ids"`
+	// 收款时间 / 收款人与普通账单收款同口径（2026-12-22 粉丝建议）。
+	PaidAt *string `json:"paid_at"`
+	Payee  string  `json:"payee"`
 }
 
 // customOrderSourceOption 是合并欠账弹窗的来源单选项。copied_to_custom_order
@@ -347,7 +350,8 @@ func handleCustomOrderPay(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		payReq := billPayRequest{Amount: req.Amount, Note: req.Note, Items: req.Items,
-			ActualAmount: req.ActualAmount, PayMethod: req.PayMethod, VoucherIDs: req.VoucherIDs}
+			ActualAmount: req.ActualAmount, PayMethod: req.PayMethod, VoucherIDs: req.VoucherIDs,
+			PaidAt: req.PaidAt, Payee: req.Payee}
 		userID := currentUserID(c)
 		var bill *Bill
 		replayed := false
@@ -598,7 +602,7 @@ func handleCustomOrderDelete(db *gorm.DB) gin.HandlerFunc {
 		}
 		sourceIDs := customOrderSourceIDs(links)
 		var paymentCount int64
-		if err := db.Model(&Payment{}).Where("bill_id = ? AND org_id = ?", bill.ID, bill.LedgerID).
+		if err := db.Model(&Payment{}).Where("bill_id = ? AND org_id = ? AND reversed_at IS NULL", bill.ID, bill.LedgerID).
 			Count(&paymentCount).Error; err != nil {
 			response.ErrorInternal(c, "检查自定义订单收款失败")
 			return
@@ -634,7 +638,7 @@ func handleCustomOrderDelete(db *gorm.DB) gin.HandlerFunc {
 				return customOrderNotFound("自定义订单不存在")
 			}
 			var paymentCount int64
-			if err := tx.Model(&Payment{}).Where("bill_id = ? AND org_id = ?", current.ID, current.LedgerID).
+			if err := tx.Model(&Payment{}).Where("bill_id = ? AND org_id = ? AND reversed_at IS NULL", current.ID, current.LedgerID).
 				Count(&paymentCount).Error; err != nil {
 				return err
 			}

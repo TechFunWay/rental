@@ -258,8 +258,9 @@ func TestPaymentsExportMatchesListFiltersAndFields(t *testing.T) {
 	}
 
 	records := exportPaymentsCSV(t, env, "")
-	// 2026-12-13 起导出多带三列：实收金额、收款方式、凭证张数（粉丝要求以实收对账）。
-	wantHeader := []string{"收款时间", "房号", "租户", "账期", "缴费明细", "入账金额（元）", "实收金额（元）", "收款方式", "凭证张数", "备注"}
+	// 2026-12-13 起导出多带三列：实收金额、收款方式、凭证张数（粉丝要求以实收对账）；
+	// 2026-12-22 起在收款方式之后加「收款人」（粉丝要能查经办人）。
+	wantHeader := []string{"收款时间", "房号", "租户", "账期", "缴费明细", "入账金额（元）", "实收金额（元）", "收款方式", "收款人", "凭证张数", "备注", "收款状态", "撤回时间", "撤回理由", "撤回人"}
 	if len(records) == 0 || fmt.Sprint(records[0]) != fmt.Sprint(wantHeader) {
 		t.Fatalf("export header = %v, want %v", records, wantHeader)
 	}
@@ -273,12 +274,13 @@ func TestPaymentsExportMatchesListFiltersAndFields(t *testing.T) {
 			break
 		}
 	}
-	if len(rowB) != 10 {
+	if len(rowB) != 15 {
 		t.Fatalf("missing exported room 102: %v", records)
 	}
 	// 未填实收的老流水：实收=入账、方式未记录、凭证 0 张 —— 历史数字一位不变。
 	if rowB[0] != "2026-02-15 10:30:00" || rowB[4] != "租金 150.00 元；水费 50.00 元" || rowB[5] != "200.00" ||
-		rowB[6] != "200.00" || rowB[7] != "未记录" || rowB[8] != "0" || rowB[9] != "'=1+1" {
+		rowB[6] != "200.00" || rowB[7] != "未记录" || rowB[8] != "" || rowB[9] != "0" || rowB[10] != "'=1+1" ||
+		rowB[11] != "有效" || rowB[12] != "" || rowB[13] != "" || rowB[14] != "" {
 		t.Fatalf("exported room 102 fields = %v", rowB)
 	}
 

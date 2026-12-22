@@ -134,10 +134,13 @@
       <p class="text-xs font-semibold text-muted-foreground mb-1.5">收款流水（{{ payments.length }} 笔）</p>
       <div v-if="payments.length === 0" class="text-xs text-muted-foreground py-3 text-center rounded-xl bg-muted/40">暂无收款记录</div>
       <div v-else class="rounded-xl border border-border divide-y divide-border/70">
-        <div v-for="p in payments" :key="p.id" class="px-3 py-2 space-y-1">
+        <div v-for="p in payments" :key="p.id" class="px-3 py-2 space-y-1" :class="p.reversed_at ? 'opacity-70' : ''">
           <div class="flex items-center justify-between gap-3 text-sm">
             <span class="text-foreground tabular-nums">{{ fmtDate(p.paid_at) }}</span>
-            <span class="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">{{ fmtMoney(p.amount) }} 元</span>
+            <span class="flex items-center gap-1.5">
+              <span class="font-semibold tabular-nums" :class="p.reversed_at ? 'line-through text-muted-foreground font-normal' : 'text-emerald-600 dark:text-emerald-400'">{{ fmtMoney(p.amount) }} 元</span>
+              <span v-if="p.reversed_at" class="badge !px-1.5 !py-0.5 text-[10px] bg-rose-500/10 text-rose-700 dark:text-rose-300">已撤回</span>
+            </span>
           </div>
           <div v-if="p.items && p.items.length" class="text-[11px] text-muted-foreground tabular-nums">
             {{ p.items.map((s) => `${s.name} ${fmtMoney(s.amount)} 元`).join(' · ') }}
@@ -146,10 +149,17 @@
           <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
             <span v-if="p.actual_filled" class="text-amber-600 dark:text-amber-400 tabular-nums">实收 {{ fmtMoney(Number(p.actual_amount ?? p.amount)) }} 元</span>
             <span>{{ p.pay_method_label || payMethodLabel(p.pay_method || '') }}</span>
+            <span>收款人 {{ p.payee || '—' }}</span>
             <span v-if="p.voucher_count">凭证 {{ p.voucher_count }} 张</span>
             <span v-else>无凭证</span>
           </div>
           <div v-if="p.note" class="text-[11px] text-muted-foreground">{{ p.note }}</div>
+          <div v-if="p.reversed_at" class="rounded-md bg-rose-500/[0.08] px-2 py-1 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
+            已撤回 {{ fmtDate(p.reversed_at || '') }} · 撤回人 {{ p.reversed_by_name || '—' }} · 理由：{{ p.reverse_reason || '—' }}
+          </div>
+          <div v-if="canReverse && !p.reversed_at" class="text-right">
+            <button type="button" class="text-[11px] text-destructive hover:underline" @click="emit('reverse', p.id)">撤回收款</button>
+          </div>
         </div>
       </div>
     </div>
@@ -183,11 +193,23 @@ const props = defineProps<{
     actual_filled?: boolean
     pay_method?: string
     pay_method_label?: string
+    /** 收款人（经办人），老流水可为空 */
+    payee?: string
+    /** 收款撤回信息（撤回后仍展示，便于查账） */
+    reversed_at?: string | null
+    reverse_reason?: string
+    reversed_by_name?: string
     /** 收款凭证张数（截图/回单照片） */
     voucher_count?: number
   }[]
   /** 收费项目定义：把账单快照的排除 key 翻译成名称 */
   feeItems?: FeeItem[]
+  /** 是否显示「撤回收款」入口（账单编辑权限） */
+  canReverse?: boolean
+}>()
+
+const emit = defineEmits<{
+  reverse: [paymentId: number]
 }>()
 
 const statusText = computed(() => {
@@ -239,6 +261,6 @@ const excludedNames = computed(() =>
 )
 
 function fmtDate(s: string): string {
-  return (s || '').slice(0, 10)
+  return (s || '').replace('T', ' ').slice(0, 16)
 }
 </script>

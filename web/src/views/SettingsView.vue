@@ -60,8 +60,8 @@
     <!-- 缴费提醒通知：钉钉 / 邮箱 / 短信 / QQ 机器人渠道绑定与测试 -->
     <NotifyChannelsCard v-if="ledgerStore.canRead" class="mt-4" />
 
-    <!-- 帮助与反馈（issue #19）：页面内直接打开 GitHub 主页与 issues -->
-    <section class="surface rounded-2xl p-3.5 sm:p-6 mt-4">
+    <!-- 帮助与反馈：项目地址只对超级管理员显示（2026-12-22 用户要求） -->
+    <section v-if="authStore.isSuperAdmin" class="surface rounded-2xl p-3.5 sm:p-6 mt-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
           <h3 class="text-sm font-bold text-foreground">帮助与反馈</h3>
@@ -86,8 +86,8 @@
       </div>
     </section>
 
-    <!-- 支持开发者（仅管理员可见，赞赏完全自愿） -->
-    <div v-if="authStore.isAdmin" class="surface rounded-2xl p-3.5 sm:p-6">
+    <!-- 支持开发者（仅超级管理员可见，赞赏完全自愿） -->
+    <div v-if="authStore.isSuperAdmin" class="surface rounded-2xl p-3.5 sm:p-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="flex items-start gap-3">
           <div class="w-10 h-10 rounded-xl bg-amber-400/15 text-amber-500 flex items-center justify-center shrink-0">

@@ -241,9 +241,9 @@ export const useSupportStore = defineStore('support', () => {
     }
   }
 
-  /** 登录后调用：拉取版本信息并调度提示（仅管理员）。 */
-  async function init(isAdmin: boolean) {
-    if (!isAdmin) return
+  /** 登录后调用：拉取版本信息并调度提示（仅超级管理员）。 */
+  async function init(isSuperAdmin: boolean) {
+    if (!isSuperAdmin) return
     try {
       const res = await getVersion()
       if (res.data?.code === 0 && res.data.data) {

@@ -102,33 +102,8 @@
             </template>
         </nav>
 
-        <!-- User card -->
-        <div class="p-4 border-t border-border">
-          <div class="flex items-center gap-3 p-2.5 rounded-xl bg-muted">
-            <div class="w-10 h-10 rounded-full bg-brand-gradient flex items-center justify-center text-white font-bold text-sm shrink-0">
-              {{ userInitial }}
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="text-sm font-semibold text-foreground truncate">{{ authStore.user?.username }}</div>
-              <div class="text-xs text-muted-foreground truncate">
-                {{ authStore.isSuperAdmin ? '超级管理员' : (authStore.isAdmin ? '系统管理员' : `房东 · ${ledgerStore.levelLabel}`) }}
-                <template v-if="ledgerStore.current">
-                  · {{ ledgerStore.current.kind === 'personal' ? '我的台账' : ledgerStore.current.name }}
-                </template>
-              </div>
-            </div>
-            <button
-              @click="handleLogout"
-              title="退出登录"
-              class="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-            >
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
-            </button>
-          </div>
-        </div>
-
-        <!-- 支持作者 -->
-        <div class="px-4 pb-2">
+        <!-- 支持作者（仅超级管理员显示；退出登录/账号信息已收敛到右上角头像菜单） -->
+        <div v-if="authStore.isSuperAdmin" class="px-4 pb-2">
           <button
             class="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold text-amber-600 dark:text-amber-300 bg-amber-400/10 hover:bg-amber-400/20 transition-colors"
             @click="openSupport"
@@ -139,7 +114,7 @@
         </div>
 
         <!-- GitHub 入口（issue #19）：随时可以跳转项目主页与问题反馈 -->
-        <div class="px-4 pb-3">
+        <div v-if="authStore.isSuperAdmin" class="px-4 pb-3">
           <a
             href="https://github.com/TechFunWay/rental"
             target="_blank"
@@ -186,13 +161,13 @@
                        不再只在检测到新版本时才出现升级条，平时也能点开看版本、手动检查。
                        有新版本时常驻入口高亮成品牌色并带一个小圆点提示。 -->
                   <button
-                    v-if="versionInfo && hasAdminPerm('update')"
+                    v-if="versionInfo && authStore.isSuperAdmin"
                     type="button"
                     class="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium tabular-nums border transition-colors"
                     :class="supportStore.updateInfo?.has_update
                       ? 'bg-brand-500/15 text-brand-600 dark:text-brand-300 border-brand-500/40 hover:bg-brand-500/25'
                       : 'bg-muted text-muted-foreground border-border/50 hover:text-foreground hover:bg-muted/70'"
-                    title="版本与更新（检查新版本 / 一键更新）"
+                    title="版本与更新（仅超级管理员可检查新版本 / 一键更新）"
                     @click="supportStore.openUpdateDialog()"
                   >
                     <span v-if="supportStore.updateInfo?.has_update" class="w-1.5 h-1.5 rounded-full bg-brand-500"></span>
@@ -252,10 +227,10 @@
            sm 起恢复 p-6 / pb-8。顶栏在窄屏是两行（约 106px），页边距收紧一点补回来。 -->
       <main
         class="flex-1 min-w-0 p-3 pb-24 sm:p-6 sm:pb-28 lg:pb-8 xl:p-8 overflow-visible"
-        :style="route.name === 'Home' && supportStore.bannerVisible ? { paddingTop: '5px' } : undefined"
+        :style="route.name === 'Home' && supportStore.bannerVisible && authStore.isSuperAdmin ? { paddingTop: '5px' } : undefined"
       >
         <!-- 新版本提示条（管理员，每个最新版本一次）；一键更新 + 多下载入口 -->
-        <div v-if="supportStore.updateBannerVisible && hasAdminPerm('update')" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3">
+        <div v-if="supportStore.updateBannerVisible && authStore.isSuperAdmin" class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3">
           <div class="text-sm text-foreground min-w-0">
             <span>
               🎉 发现新版本 <strong>{{ supportStore.updateInfo?.latest }}</strong>（当前 {{ supportStore.updateInfo?.current }}），建议升级以获得最新功能和修复。
@@ -284,7 +259,7 @@
         </div>
 
         <!-- 赞赏横幅仅总览显示：压缩为一条细提示，不占用业务页面顶部空间。 -->
-        <div v-if="supportStore.bannerVisible && route.name === 'Home'" class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs">
+        <div v-if="supportStore.bannerVisible && route.name === 'Home' && authStore.isSuperAdmin" class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs">
           <span class="text-foreground">
             ❤ <button class="font-semibold text-brand-600 dark:text-brand-300 hover:underline" @click="supportStore.open()">支持作者</button><span class="hidden sm:inline">（不支持也不影响使用）</span><span class="sm:hidden">，不支持也不影响使用</span>。
           </span>
@@ -339,10 +314,10 @@
     </nav>
 
     <!-- 赞赏支持弹窗（安全问题引导优先，让位不渲染） -->
-    <SupportModal v-if="!showSecurityModal" />
+    <SupportModal v-if="!showSecurityModal && authStore.isSuperAdmin" />
 
     <!-- 版本与更新弹窗：顶栏版本号按钮与系统设置卡片共用 -->
-    <UpdateDialog />
+    <UpdateDialog v-if="authStore.isSuperAdmin" />
 
     <!-- Security question prompt -->
     <Modal v-model="showSecurityModal" title="设置安全问题" :closable="false">
@@ -405,10 +380,6 @@ const versionInfo = ref('')
 // 管理端菜单与后端 AdminPerm 使用同一份权限自述：超管恒显示全部，
 // 普通管理员只显示已授权页面；零权限管理员不渲染"系统管理"分组。
 const myPerms = ref<MyAdminPerms>({ is_super: false, is_admin: false, perms: [], all: [] })
-function hasAdminPerm(perm: string): boolean {
-  return myPerms.value.is_super || myPerms.value.perms.includes(perm)
-}
-
 async function loadMyPerms() {
   if (!authStore.isAdmin) return
   try {
@@ -455,7 +426,7 @@ onMounted(async () => {
       versionInfo.value = `v${d.version}`
     }
   } catch {}
-  // 赞赏提示与新版本检查：仅管理员可见（store 内部只对管理员生效）
+  // 赞赏提示与新版本检查：仅超级管理员可见（普通管理员与普通用户都不显示）
   await authStore.init()
   // 登录/注册是 setToken + setUser 直接进入本布局的，init 可能已在未登录态
   // 执行过；这里补拉一次，确保新登录用户的安全问题状态也是权威值。
@@ -467,7 +438,7 @@ onMounted(async () => {
       tenantPortalBound.value = !!res.data?.data?.bound
     } catch { /* 未绑定或不可用：不显示入口 */ }
   }
-  supportStore.init(authStore.isAdmin)
+  supportStore.init(authStore.isSuperAdmin)
   // 未结账单角标：立即拉一次，之后每 5 分钟刷新
   refreshUnsettledBadge()
   badgeTimer = window.setInterval(refreshUnsettledBadge, 5 * 60 * 1000)
@@ -541,6 +512,7 @@ const mainNav = [
   { to: '/admin/bills', module: 'bills', label: '抄表账单', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3"/></svg>' },
   { to: '/admin/payments', module: 'payments', label: '收款记录', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>' },
   { to: '/admin/analytics', module: 'analytics', label: '统计分析', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>' },
+  { to: '/admin/reports', module: 'analytics', label: '统计报表', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-4M13 17V7M17 17v-6M4 5h16v15H4z"/></svg>' },
   { to: '/admin/profile', label: '个人资料', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>' },
   { to: '/admin/settings', label: '偏好设置', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75"/></svg>' },
 ]
@@ -564,6 +536,7 @@ const titleMap: Record<string, string> = {
   '/admin/meters': '抄表记录',
   '/admin/payments': '收款记录',
   '/admin/analytics': '统计分析',
+  '/admin/reports': '统计报表',
   '/admin/profile': '个人资料',
   '/admin/settings': '偏好设置',
   '/admin/users': '用户管理',
@@ -595,8 +568,7 @@ function handleLogout() {
   router.push('/login')
 }
 
-// "支持作者"入口：赞赏弹窗的常规调度仅对管理员生效，
-// 这里对所有登录用户开放手动触发（复用设置页入口的 open()）。
+// "支持作者"入口只对超级管理员渲染，普通管理员与普通用户都看不到。
 function openSupport() {
   supportStore.open()
 }

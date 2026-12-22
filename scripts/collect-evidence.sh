@@ -11,8 +11,10 @@ HEAD="$(git rev-parse HEAD)"
 BRANCH="$(git branch --show-current || true)"
 DIRTY=false
 [ -n "$(git status --porcelain)" ] && DIRTY=true
-DIFF_SHA="$(git diff --binary | sha256sum | awk '{print $1}')"
-STATUS_SHA="$(git status --porcelain | sha256sum | awk '{print $1}')"
+# macOS 默认没有 GNU sha256sum，退回系统自带的 shasum -a 256（Linux 两个都可用）。
+if command -v sha256sum >/dev/null 2>&1; then HASH_CMD="sha256sum"; else HASH_CMD="shasum -a 256"; fi
+DIFF_SHA="$(git diff --binary | $HASH_CMD | awk '{print $1}')"
+STATUS_SHA="$(git status --porcelain | $HASH_CMD | awk '{print $1}')"
 WORKTREE_SHA="$(python3 - <<'PY'
 import hashlib, subprocess
 h=hashlib.sha256()

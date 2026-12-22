@@ -902,7 +902,8 @@ func paidBillReferenceCondition(tx *gorm.DB) (string, []interface{}) {
 	parts := []string{"paid_amount > ?", "status = ?"}
 	args := []interface{}{0, billStatusPaid}
 	if tableExists(freshQuery(tx, &Payment{}), "payments") {
-		parts = append(parts, "id IN (SELECT bill_id FROM payments)")
+		// 只认未撤回的收款：已撤回收款留痕但不代表租户仍有缴费事实。
+		parts = append(parts, "id IN (SELECT bill_id FROM payments WHERE reversed_at IS NULL)")
 	}
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }

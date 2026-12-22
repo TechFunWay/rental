@@ -118,7 +118,8 @@
         />
       </div>
 
-      <div class="overflow-x-auto">
+      <!-- 手机端改卡片，桌面才渲染表格（避免 375 宽出现横向滚动条） -->
+      <div class="hidden overflow-x-auto md:block">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
@@ -197,6 +198,42 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="md:hidden">
+        <div v-if="users.length === 0" class="py-12 text-center text-sm text-muted-foreground">暂无用户数据</div>
+        <ul v-else class="divide-y divide-border">
+          <li v-for="user in users" :key="user.id" class="space-y-2 p-3">
+            <div class="flex items-start gap-2.5">
+              <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white" :class="avatarClass(user.display_name || user.username)">
+                {{ (user.display_name || user.username).charAt(0).toUpperCase() }}
+              </div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="break-all text-sm font-semibold text-foreground">{{ user.display_name || user.username }}</span>
+                  <span class="badge !px-1.5 !py-0.5 !text-[10px]" :class="roleBadgeClass(user.role)">{{ user.is_super ? '超级管理员' : roleLabel(user.role) }}</span>
+                  <span v-if="user.status === 2" class="badge !px-1.5 !py-0.5 !text-[10px] bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">待审核</span>
+                  <span v-else-if="user.status === 1" class="badge !px-1.5 !py-0.5 !text-[10px] bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">启用</span>
+                  <span v-else class="badge !px-1.5 !py-0.5 !text-[10px] bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">禁用</span>
+                </div>
+                <div class="break-all text-[11px] text-muted-foreground">
+                  @{{ user.username }} · ID #{{ user.id }}<template v-if="user.phone"> · {{ user.phone }}</template>
+                </div>
+                <div class="text-[11px] text-muted-foreground">创建 {{ user.created_at }}</div>
+                <div v-if="user.role === 'admin' && !user.is_super" class="text-[10px] text-muted-foreground">
+                  {{ (user.admin_perms || []).length ? `已授权 ${user.admin_perms.length} 项` : '未授权任何权限' }}
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-1 border-t border-border/60 pt-1.5">
+              <button v-if="canTouch(user)" type="button" class="btn-ghost !px-2 !py-1 !text-[11px]" @click="openNamePanel(user)">显示名</button>
+              <button v-if="canTouch(user)" type="button" class="btn-ghost !px-2 !py-1 !text-[11px]" @click="handleToggleStatus(user)">{{ user.status === 1 ? '禁用' : '启用' }}</button>
+              <button v-if="canTouch(user)" type="button" class="btn-ghost !px-2 !py-1 !text-[11px]" @click="handleResetPassword(user)">重置密码</button>
+              <button v-if="myPerms.is_super && user.id !== myId" type="button" class="btn-ghost !px-2 !py-1 !text-[11px]" @click="openPermPanel(user)">权限</button>
+              <button v-if="canTouch(user)" type="button" class="btn-ghost !px-2 !py-1 !text-[11px] text-destructive" @click="handleDelete(user)">删除</button>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-3 p-5 sm:px-6 border-t border-border">

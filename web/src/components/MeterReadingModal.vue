@@ -29,6 +29,11 @@
             </option>
           </select>
         </div>
+        <div v-if="meterReadAtLoaded">
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间</label>
+          <DateField v-model="readingReadAt" type="date" />
+          <p class="mt-1 text-[11px] text-muted-foreground">默认今天，可改回实际抄表日期。</p>
+        </div>
       </div>
       <div v-if="readingForm" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
@@ -369,7 +374,7 @@ import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
 import { amountInputStep, formatMeterNumber, meterInputStep } from '../utils/meterDisplay'
 import { cycleLabel, cycleMonths, monthsBetween, normalizeCycle } from '../utils/cycle'
 import {
-  billExtraSignedAmount, createBill, fmtMoney, getAllBills, getAllRooms, previewBill, updateBill,
+  billExtraSignedAmount, createBill, fmtMoney, getAllBills, getAllRooms, getMeterBatchContext, previewBill, updateBill,
   type Bill, type BillExtraItemInput, type BillItemDetail, type RoomView,
 } from '../api/rental'
 
@@ -412,6 +417,17 @@ const readingRoomId = ref(0) // 无账单时选中的房间 id
 const readingForm = ref<Bill | null>(null)
 const readingIsNew = ref(false) // true = 该房间该月还没有账单，保存走建账
 const readingError = ref('')
+// 抄表时间（2026-12-22 粉丝建议）：默认今天，可改回实际抄表日期；按房间取当期台账已有值。
+const readingReadAt = ref('')
+const meterReadAtByRoom = ref<Record<number, string>>({})
+// 取不到抄表台账（例如只有账单权限、没有抄表查看权限）时不显示该字段，也不回写，
+// 避免拿「今天」覆盖掉别人已经记好的抄表时间。
+const meterReadAtLoaded = ref(false)
+
+function todayDate(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 // ---------- 开票预览（自定义收费项目 / 押金 / 上期结转） ----------
 // 服务端按真实建账口径算（不写库），前端只把「非内置项目」抽出来展示；
@@ -753,18 +769,32 @@ async function loadReadingData() {
     // 同时取本账期与上一账期的账单：后者用于未建账房间预览"上月读数"（与后端 prefillReadings 同口径）。
     // 用 getAllBills / getAllRooms 跨页拉全：服务端 pageSize 上限是 100，
     // 直接写 pageSize: 200 会被静默截断，房间多时列表缺房、配对串房。
-    const [bills, prevBills, rooms] = await Promise.all([
+    // 抄表台账上下文需要「抄表查看」权限；账单-only 用户拿不到，不能让 403 把
+    // 整个抄表开票弹窗带崩（这两个入口本来就共用同一个弹窗）。
+    const meterCtxPromise = ledgerStore.canView('meters')
+      ? getMeterBatchContext(readingPeriod.value).catch(() => null)
+      : Promise.resolve(null)
+    const [bills, prevBills, rooms, meterCtx] = await Promise.all([
       getAllBills({ period: readingPeriod.value }),
       getAllBills({ period: prevPeriod(readingPeriod.value) }),
       getAllRooms({ status: 'occupied' }),
+      meterCtxPromise,
     ])
     readingBills.value = bills
     readingPrevBills.value = prevBills
     readingRooms.value = rooms
+    const readAtMap: Record<number, string> = {}
+    for (const rec of meterCtx?.data?.data?.current || []) {
+      if (rec.read_at) readAtMap[rec.room_id] = rec.read_at
+    }
+    meterReadAtByRoom.value = readAtMap
+    meterReadAtLoaded.value = meterCtx !== null
   } catch {
     readingBills.value = []
     readingPrevBills.value = []
     readingRooms.value = []
+    meterReadAtByRoom.value = {}
+    meterReadAtLoaded.value = false
     readingError.value = '加载失败，请重试'
   } finally {
     readingLoading.value = false
@@ -779,11 +809,13 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
   if (!c) {
     readingForm.value = null
     readingIsNew.value = false
+    readingReadAt.value = ''
     previewItems.value = []
     previewCarryIn.value = 0
     previewLoaded.value = false
     return
   }
+  readingReadAt.value = meterReadAtByRoom.value[c.room.id] || todayDate()
   if (c.bill) {
     readingBillId.value = c.bill.id
     readingRoomId.value = 0
@@ -1006,6 +1038,7 @@ async function saveReading() {
       water_now: f.water_now, elec_now: f.elec_now, gas_now: f.gas_now,
       elec_peak_now: f.elec_tou ? f.elec_peak_now : undefined,
       elec_valley_now: f.elec_tou ? f.elec_valley_now : undefined,
+      ...(meterReadAtLoaded.value ? { read_at: readingReadAt.value || undefined } : {}),
       coverage_start: f.coverage_start || undefined,
       coverage_end: f.coverage_end || undefined,
       calculation_mode: f.calculation_mode || "auto",

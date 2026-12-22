@@ -712,6 +712,8 @@ func handleBillingDefaults(db *gorm.DB) gin.HandlerFunc {
 			"gas_price":         d.GasPrice,
 			"remind_days":       d.RemindDays,
 			"payment_rounding":  d.PaymentRounding,
+			// 2026-12-22：收款弹窗据此提示「收不齐可补缴；开启结转后下期自动并入」。
+			"carryover_enabled": carryoverEnabled(db, target),
 			// 表种启停（2026-10-30 粉丝反馈）：抄表开票、房源表单、账单列表
 			// 都要据此隐藏用不到的表，跟着计费默认一起下发最省一次请求。
 			"water_enabled": sw.WaterEnabled,

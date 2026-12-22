@@ -6,9 +6,8 @@
       {{ errorMsg }}
     </div>
 
-    <!-- 版本与更新：常驻入口（另一处在顶栏版本号按钮）。放在配置列表之前，
-         管理员进系统设置第一眼就能看到当前版本、手动检查与一键更新。 -->
-    <div class="surface rounded-2xl p-4 sm:p-6">
+    <!-- 版本与更新：仅超级管理员可见（另一处在顶栏版本号按钮）。放在配置列表之前。 -->
+    <div v-if="authStore.isSuperAdmin" class="surface rounded-2xl p-4 sm:p-6">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <h3 class="text-base font-bold text-foreground">版本与更新</h3>
@@ -57,12 +56,14 @@ import ConfigGroupList from '../components/ConfigGroupList.vue'
 import { getSystemConfigMeta, updateConfig } from '../api/config'
 import type { ConfigMeta } from '../api/config'
 import { useSupportStore } from '../stores/support'
+import { useAuthStore } from '../stores/auth'
 
 const items = ref<ConfigMeta[]>([])
 const loading = ref(false)
 const errorMsg = ref('')
 const listRef = ref<InstanceType<typeof ConfigGroupList> | null>(null)
 const supportStore = useSupportStore()
+const authStore = useAuthStore()
 
 // 当前运行版本：优先用 support store（登录时已拉取 /api/version），
 // 它没拿到时退化为「—」，检查更新按钮仍可用。

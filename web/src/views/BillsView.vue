@@ -209,7 +209,7 @@
                 <button v-if="ledgerStore.canEdit('bills') && !isTransferredSource(b) && !isCustomOrder(b)" class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReading(b)">抄表</button>
                 <button class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReceipt(b)">单据</button>
                 <button v-if="ledgerStore.canEdit('bills')" class="text-foreground hover:underline mr-2.5" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openEdit(b)">编辑</button>
-                <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400 hover:underline mr-2.5" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">收款</button>
+                <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400 hover:underline mr-2.5" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">{{ b.status === 'partial' ? '补缴' : '收款' }}</button>
                 <button v-if="ledgerStore.canFull('bills')" class="text-destructive hover:underline" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="remove(b)">删除</button>
               </TableActionColumn>
             </tr>
@@ -275,7 +275,7 @@
             <button v-if="ledgerStore.canEdit('bills') && !isTransferredSource(b) && !isCustomOrder(b)" class="text-brand-600 dark:text-brand-300" @click="openReading(b)">抄表</button>
             <button class="text-brand-600 dark:text-brand-300" @click="openReceipt(b)">单据</button>
             <button v-if="ledgerStore.canEdit('bills')" class="text-foreground" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openEdit(b)">编辑</button>
-            <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">收款</button>
+            <button v-if="ledgerStore.canEdit('bills') && isArrears(b)" class="text-emerald-600 dark:text-emerald-400" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="openPay(b)">{{ b.status === 'partial' ? '补缴' : '收款' }}</button>
             <button v-if="ledgerStore.canFull('bills')" class="text-destructive ml-auto" :class="{ 'opacity-40 cursor-not-allowed': isTransferredSource(b) }" :aria-disabled="isTransferredSource(b)" :title="isTransferredSource(b) ? transferredSourceMessage(b) : undefined" @click="remove(b)">删除</button>
           </div>
         </div>
@@ -575,8 +575,9 @@
               </div>
               <input
                 v-if="it.checked"
-                v-model.number="it.payAmount" type="number" :step="amountInputStep()" :min="it.arrears < -0.005 ? undefined : amountInputStep()"
+                :value="it.payAmount" type="number" :step="amountInputStep()" :min="it.arrears < -0.005 ? undefined : amountInputStep()"
                 class="input-field !py-1.5 !px-2 text-right w-[104px] shrink-0"
+                @input="onPayItemAmountInput(it, $event)"
               />
               <span v-else class="text-[11px] tabular-nums shrink-0" :class="it.arrears > 0.005 ? 'text-rose-500' : (it.arrears < -0.005 ? 'text-amber-600 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-400')">
                 {{ it.arrears > 0.005 ? `欠 ${fmtMoney(it.arrears)}` : (it.arrears < -0.005 ? `减 ${fmtMoney(Math.abs(it.arrears))}` : '已清') }}
@@ -592,6 +593,12 @@
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">本次收款合计（元）*</label>
           <input v-model.number="payAmount" aria-label="本次收款合计" type="number" :step="amountInputStep()" :min="amountInputStep()" class="input-field" required />
           <p v-if="payItems.length" class="text-[11px] text-muted-foreground mt-1">勾选项目的金额合计应等于本次收款合计；收款会记入收款记录。</p>
+          <p v-if="billingDefaults.carryoverEnabled" class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            收不齐可先收一部分：把「本次收款合计」和勾选项目金额改成实际收到的金额，差额留在欠缴，之后点账单的「补缴」继续收。已开启「少交多交结转次月」，下期账单会自动并入未收欠款。
+          </p>
+          <p v-else class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            收不齐可先收一部分：把「本次收款合计」和勾选项目金额改成实际收到的金额，差额留在欠缴，之后点账单的「补缴」继续收。当前未开启「少交多交结转次月」，未收欠款不会自动并入下期；需要的话到台账设置里开启。
+          </p>
           <div v-if="payRoundingHint" class="mt-2 rounded-lg border border-brand-500/20 bg-brand-500/10 px-3 py-2 text-xs leading-5 text-brand-700 dark:text-brand-200">
             {{ payRoundingHint }}
           </div>
@@ -618,12 +625,26 @@
               <option v-for="opt in PAY_METHOD_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </select>
           </div>
-          <p v-if="payActualGap < -0.004" class="mt-1 text-[11px] text-destructive">
-            实收不能大于入账金额；租客多给的零头请直接写进「本次收款合计」，由结转处理。
+          <p v-if="payActualOver > 0.004" class="mt-1 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+            实收比本次收款合计多 {{ fmtMoney(payActualOver) }} 元：确认后按实收 {{ fmtMoney(payActual) }} 元入账，多出的部分计入已收并结转到下期。
           </p>
           <p v-else-if="payActualGap > 0.004" class="mt-1 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
             比入账少 {{ fmtMoney(payActualGap) }} 元：账单仍按 {{ fmtMoney(payAmount) }} 元结清，差额只在「按实收」统计里体现。
           </p>
+        </div>
+
+        <!-- 收款时间 / 收款人（2026-12-22 粉丝建议）：默认当前时间与当前登记用户，可改回实际转账时间/经办人 -->
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">收款时间</label>
+            <input v-model="payPaidAt" aria-label="收款时间" type="datetime-local" class="input-field" :disabled="saving" />
+            <p class="mt-1 text-[11px] text-muted-foreground">默认现在，可改回租户实际转账时间。</p>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5">收款人</label>
+            <input v-model="payPayee" aria-label="收款人" class="input-field" maxlength="60" placeholder="默认当前登记用户" :disabled="saving" />
+            <p class="mt-1 text-[11px] text-muted-foreground">默认当前登记用户，可改为实际经办人。</p>
+          </div>
         </div>
 
         <VoucherPicker
@@ -722,7 +743,7 @@
     <!-- 账单详情：全部费用项目逐项列出，附收款流水 -->
     <Modal v-model="showDetail" title="账单详情" wide>
       <div v-if="detailBill">
-        <BillDetail :bill="detailBill" :items="detailItems" :payments="detailPayments" :fee-items="feeItems" />
+        <BillDetail :bill="detailBill" :items="detailItems" :payments="detailPayments" :fee-items="feeItems" :can-reverse="ledgerStore.canEdit('bills')" @reverse="openReverseFromDetail" />
         <div class="flex justify-end mt-4">
           <button class="btn-ghost" @click="showDetail = false">关闭</button>
         </div>
@@ -756,6 +777,7 @@
       @confirm="confirmState.action?.()"
     />
     <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" />
+    <PaymentReverseModal v-model="showReverse" :payment="reverseTarget" @done="onPaymentReversed" />
 
     <!-- 单张「保存 PDF」的隐藏渲染台：与批量 PDF 共用同一个 BillPdfDocument / RentalReceipt 模板 -->
     <div v-if="showReceipt && receiptBill" ref="receiptPdfStage" class="bill-pdf-stage" aria-hidden="true">
@@ -776,6 +798,7 @@ import BillDetail from '../components/BillDetail.vue'
 import BillPdfModal from '../components/BillPdfModal.vue'
 import BillPdfDocument from '../components/BillPdfDocument.vue'
 import BillExtraItemsEditor from '../components/BillExtraItemsEditor.vue'
+import PaymentReverseModal from '../components/PaymentReverseModal.vue'
 import Modal from '../components/Modal.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ListActionBar from '../components/ListActionBar.vue'
@@ -791,6 +814,7 @@ import TableColumnSettings from '../components/TableColumnSettings.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { useBusinessConfigStore } from '../stores/businessConfig'
 import { normalizeReceiptSettings, useReceiptStore } from '../stores/receipt'
+import { useAuthStore } from '../stores/auth'
 import RentalReceipt from '../components/RentalReceipt.vue'
 import ReceiptPaperPicker from '../components/ReceiptPaperPicker.vue'
 import ReceiptShareButton from '../components/ReceiptShareButton.vue'
@@ -821,6 +845,7 @@ const router = useRouter()
 const ledgerStore = useLedgerStore()
 const businessConfigStore = useBusinessConfigStore()
 const receiptStore = useReceiptStore()
+const authStore = useAuthStore()
 
 const bills = ref<Bill[]>([])
 const showBillPdf = ref(false)
@@ -995,14 +1020,25 @@ const payError = ref('')
 // 实收口径（2026-12-13 粉丝需求）：入账金额照旧核销账单，实收只用于统计。
 const payActual = ref(0)
 const payActualEdited = ref(false)
+// 收款时间 / 收款人（2026-12-22 粉丝建议）：默认现在、当前登记用户。
+const payPaidAt = ref('')
+const payPayee = ref('')
 const payMethod = ref<PayMethod>((localStorage.getItem('rental.pay_method_last') || '') as PayMethod)
 const payVoucherIds = ref<number[]>([])
 const voucherPickerRef = ref<InstanceType<typeof VoucherPicker> | null>(null)
-// 差多少：正数=少收（抹零/打白条），负数=填错了（实收不得大于入账）。
+// 差多少：正数=少收（抹零/打白条），负数=多收（按实收入账、多出部分结转下期）。
 const payActualGap = computed(() => {
   const actual = payActual.value > 0 ? payActual.value : payAmount.value
   return Math.round((payAmount.value - actual) * 100) / 100
 })
+// 实收大于本次收款合计的部分：按实收入账、多出的计入已收并结转到下期。
+const payActualOver = computed(() => Math.max(0, -payActualGap.value))
+
+// datetime-local 输入框要的本地墙钟字符串 YYYY-MM-DDTHH:mm（不转 UTC）。
+function localDateTimeInput(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
 // 收款合计变了（勾选项目/补齐欠缴）且用户没手动改过实收时，实收跟着走。
 watch(payAmount, (v) => {
   if (!payActualEdited.value) payActual.value = v
@@ -1035,8 +1071,27 @@ const detailItems = ref<BillItemDetail[]>([])
 interface DetailPayment {
   id: number; paid_at: string; amount: number; note: string
   items: { key: string; name: string; amount: number }[]
+  payee?: string; actual_amount?: number; pay_method_label?: string
+  reversed_at?: string | null; reverse_reason?: string; reversed_by_name?: string
 }
 const detailPayments = ref<DetailPayment[]>([])
+const showReverse = ref(false)
+const reverseTarget = ref<{ id: number; amount: number; paid_at: string; payee?: string; room_no?: string; tenant_name?: string; period?: string } | null>(null)
+
+function openReverseFromDetail(paymentId: number) {
+  const p = detailPayments.value.find((x) => x.id === paymentId)
+  if (!p || !detailBill.value) return
+  reverseTarget.value = {
+    id: p.id, amount: Number(p.amount), paid_at: p.paid_at, payee: p.payee,
+    room_no: detailBill.value.room_no, tenant_name: detailBill.value.tenant_name, period: detailBill.value.period,
+  }
+  showDetail.value = false
+  showReverse.value = true
+}
+
+function onPaymentReversed() {
+  void load(page.value)
+}
 
 // 批量导入改由 /admin/import/* 独立页面承载（2026-12-14 用户反馈弹窗显示不全），
 // 返回列表时页面重挂载、自动刷新。
@@ -1556,6 +1611,8 @@ async function openPay(b: Bill) {
   payItems.value = []
   payActual.value = 0
   payActualEdited.value = false
+  payPaidAt.value = localDateTimeInput()
+  payPayee.value = String(authStore.user?.display_name || authStore.user?.username || '')
   payVoucherIds.value = []
   voucherPickerRef.value?.clear()
   showPay.value = true
@@ -1606,6 +1663,16 @@ function onPayItemCheck(it: { checked: boolean; payAmount: number; arrears: numb
   payAmount.value = Math.round(payItems.value.reduce((s, x) => x.checked ? s + (x.payAmount || 0) : s, 0) * 100) / 100
 }
 
+// 按项目收款里手动改了某一项的金额（如把减免从 −20 改成 −30）：
+// 「本次收款合计」必须跟着重算，否则点确认会错误提示「勾选项目的金额合计应等于本次收款合计」。
+// 直接读事件值赋值，不依赖 v-model 的更新时序。
+function onPayItemAmountInput(it: { payAmount: number }, event: Event) {
+  const raw = (event.target as HTMLInputElement | null)?.value ?? ''
+  const value = raw === '' ? 0 : Number(raw)
+  it.payAmount = Number.isFinite(value) ? value : 0
+  payAmount.value = Math.round(payItems.value.reduce((s, x) => x.checked ? s + (Number(x.payAmount) || 0) : s, 0) * 100) / 100
+}
+
 // 勾选全部欠缴项目：金额填各项欠缴额，合计联动
 function fillAllArrears() {
   for (const it of payItems.value) {
@@ -1627,6 +1694,11 @@ async function savePay() {
     payError.value = '收款金额必须大于 0'
     return
   }
+  // 实收大于本次收款合计时（2026-12-22 粉丝反馈：租户多转了一点不能报错）：
+  // 按实收金额入账，多出的部分计入已收并结转到下期；用户不必先改「本次收款合计」。
+  const effectiveAmount = payActual.value > payAmount.value + 0.004
+    ? Math.round(payActual.value * 100) / 100
+    : payAmount.value
   saving.value = true
   payError.value = ''
   try {
@@ -1642,16 +1714,14 @@ async function savePay() {
     }
     if (items.length > 0) {
       const sum = Math.round(items.reduce((s, x) => s + x.amount, 0) * 100) / 100
-      if (Math.abs(sum - payAmount.value) > 0.005) {
+      if (sum > effectiveAmount + 0.005) {
+        payError.value = '勾选项目的金额合计不能大于本次收款合计'
+        return
+      }
+      if (effectiveAmount <= payAmount.value + 0.004 && Math.abs(sum - payAmount.value) > 0.005) {
         payError.value = '勾选项目的金额合计应等于本次收款合计'
         return
       }
-    }
-    // 自定义订单（合并欠账）必须走专用收款接口，普通 /bills/:id/pay 会返回
-    // 「自定义订单请使用合并欠账专用收款入口」，前端以前没接 → 点确定就报登记失败。
-    if (payActualGap.value < -0.004) {
-      payError.value = '实际收款不能大于本次收款合计'
-      return
     }
     const extras: PayExtras = {}
     // 实收一律带上（等于入账时后端自己归 0）；不再依赖 @input 标记位，
@@ -1661,16 +1731,18 @@ async function savePay() {
     }
     if (payMethod.value) extras.pay_method = payMethod.value
     if (payVoucherIds.value.length) extras.voucher_ids = [...payVoucherIds.value]
+    if (payPaidAt.value) extras.paid_at = payPaidAt.value
+    if (payPayee.value.trim()) extras.payee = payPayee.value.trim()
     const res = isCustomOrder(row)
-      ? await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
-      : await payBill(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
+      ? await payCustomOrder(row.id, effectiveAmount, payNote.value, items.length ? items : undefined, extras)
+      : await payBill(row.id, effectiveAmount, payNote.value, items.length ? items : undefined, extras)
     if (res.data?.code === 0) {
       if (payMethod.value) localStorage.setItem('rental.pay_method_last', payMethod.value)
       showPay.value = false
       await load(page.value)
     } else if (!isCustomOrder(row) && String(res.data?.message || '').includes('合并欠账专用收款入口')) {
       // 兜底：列表没带 is_custom_order 标记时普通接口会提示走专用入口，这里自动改走专用接口。
-      const retry = await payCustomOrder(row.id, payAmount.value, payNote.value, items.length ? items : undefined, extras)
+      const retry = await payCustomOrder(row.id, effectiveAmount, payNote.value, items.length ? items : undefined, extras)
       if (retry.data?.code === 0) {
         showPay.value = false
         await load(page.value)

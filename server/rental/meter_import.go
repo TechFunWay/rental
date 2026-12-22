@@ -31,7 +31,7 @@ const meterImportNoteMarker = "CSV 下月抄表导入"
 var meterImportColumns = []string{
 	"房源ID", "小区", "楼栋", "单元", "房号", "租户", "账期",
 	"上月水表", "本月水表", "上月电表", "本月电表", "上月燃气表", "本月燃气表",
-	"水费实际金额", "电费实际金额", "燃气实际金额", "备注",
+	"水费实际金额", "电费实际金额", "燃气实际金额", "备注", "抄表时间",
 }
 
 type meterImportReadings struct {
@@ -50,16 +50,18 @@ type meterImportAmounts struct {
 }
 
 type meterImportPreviewRow struct {
-	Line       int                 `json:"line"`
-	RoomID     uint                `json:"room_id"`
-	RoomLabel  string              `json:"room_label"`
-	TenantName string              `json:"tenant_name"`
-	Period     string              `json:"period"`
-	Readings   meterImportReadings `json:"readings"`
-	Amounts    meterImportAmounts  `json:"amounts"`
-	Total      float64             `json:"total"`
-	Payable    float64             `json:"payable"`
-	Errors     []string            `json:"errors"`
+	Line       int    `json:"line"`
+	RoomID     uint   `json:"room_id"`
+	RoomLabel  string `json:"room_label"`
+	TenantName string `json:"tenant_name"`
+	Period     string `json:"period"`
+	// ReadAt 抄表时间（2026-12-22 粉丝建议）：留空按导入当天记。
+	ReadAt   string              `json:"read_at"`
+	Readings meterImportReadings `json:"readings"`
+	Amounts  meterImportAmounts  `json:"amounts"`
+	Total    float64             `json:"total"`
+	Payable  float64             `json:"payable"`
+	Errors   []string            `json:"errors"`
 }
 
 type meterImportPreviewSummary struct {
@@ -88,6 +90,7 @@ type meterImportInput struct {
 	Unit      string
 	RoomNo    string
 	Period    string
+	ReadAt    string
 	Note      string
 	Readings  meterImportReadings
 	Amounts   meterImportAmounts
@@ -378,10 +381,9 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 			Building:  csvUnescapeMeterImportCell(meterImportCell(record, 2)),
 			Unit:      csvUnescapeMeterImportCell(meterImportCell(record, 3)),
 			RoomNo:    csvUnescapeMeterImportCell(meterImportCell(record, 4)),
-			Period:    strings.TrimSpace(meterImportCell(record, 6)),
 			Note:      csvUnescapeMeterImportCell(meterImportCell(record, 16)),
 		}
-		rowErrors := make([]string, 0, 4)
+		rowErrors := make([]string, 0, 6)
 		roomID, parseErr := strconv.ParseUint(strings.TrimSpace(meterImportCell(record, 0)), 10, 64)
 		if parseErr != nil || roomID == 0 || uint64(uint(roomID)) != roomID {
 			rowErrors = append(rowErrors, "房源ID必须是有效正整数")
@@ -394,10 +396,28 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 				seenRooms[input.RoomID] = line
 			}
 		}
-		if !isValidPeriod(input.Period) {
-			rowErrors = append(rowErrors, "账期格式应为 YYYY-MM")
-		} else if input.Period != period {
+		// 粉丝反馈（2026-12-22）：模板用 Excel/WPS 录入后「账期」常被自动改成日期
+		// （2027/3/1 或 Excel 日期序列号），只认 YYYY-MM 会把正常数据判成格式错误。
+		// 与账单导入共用 normalizeImportPeriod，同一套月份写法都接受。
+		rawPeriod := strings.TrimSpace(meterImportCell(record, 6))
+		if normalized, ok := normalizeImportPeriod(rawPeriod, ""); ok {
+			input.Period = normalized
+		} else {
+			input.Period = rawPeriod
+			rowErrors = append(rowErrors, "账期格式应为 YYYY-MM（也可填 YYYY/MM、YYYY-MM-DD 或 Excel 日期）")
+		}
+		if input.Period != "" && isValidPeriod(input.Period) && input.Period != period {
 			rowErrors = append(rowErrors, "账期必须与查询参数一致（"+period+"）")
+		}
+		// 抄表时间（2026-12-22 粉丝建议）：留空默认今天，如实记录上门抄表日期。
+		rawReadAt := strings.TrimSpace(meterImportCell(record, 17))
+		if rawReadAt == "" {
+			input.ReadAt = time.Now().Format("2006-01-02")
+		} else if normalized, ok := normalizeImportMeterReadAt(rawReadAt); ok {
+			input.ReadAt = normalized
+		} else {
+			input.ReadAt = rawReadAt
+			rowErrors = append(rowErrors, "抄表时间格式应为 YYYY-MM-DD（可留空，默认今天）")
 		}
 		preliminaryRows = append(preliminaryRows, preliminary{input: input, errors: rowErrors})
 	}
@@ -428,7 +448,7 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 	for _, pre := range preliminaryRows {
 		input := pre.input
 		row := meterImportPreviewRow{
-			Line: input.Line, RoomID: input.RoomID, Period: input.Period,
+			Line: input.Line, RoomID: input.RoomID, Period: input.Period, ReadAt: input.ReadAt,
 			Errors: append([]string{}, pre.errors...),
 		}
 		room, roomExists := rooms[input.RoomID]
@@ -546,7 +566,25 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 
 func parseMeterImportHasError(errs []string) bool { return len(errs) > 0 }
 
-func upsertMeterImportRecordTx(tx *gorm.DB, bill *Bill) error {
+// normalizeImportMeterReadAt 把表格里常见的日期写法归一成 YYYY-MM-DD。
+// 用户用 Excel/WPS 填模板后，日期可能变成 2026/12/1 或日期序列号。
+func normalizeImportMeterReadAt(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", false
+	}
+	for _, layout := range []string{"2006-01-02", "2006-1-2", "2006/01/02", "2006/1/2", "2006-01-02 15:04:05", "2006-01-02T15:04:05", time.RFC3339} {
+		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
+			return t.Format("2006-01-02"), true
+		}
+	}
+	if t, ok := parseExcelDateSerial(v); ok && t.Year() >= 1970 && t.Year() <= 2100 {
+		return t.Format("2006-01-02"), true
+	}
+	return "", false
+}
+
+func upsertMeterImportRecordTx(tx *gorm.DB, bill *Bill, readAt string) error {
 	var record MeterRecord
 	err := tx.Where("room_id = ? AND period = ? AND org_id = ?", bill.RoomID, bill.Period, bill.LedgerID).First(&record).Error
 	note := meterImportNoteMarker
@@ -556,7 +594,7 @@ func upsertMeterImportRecordTx(tx *gorm.DB, bill *Bill) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return tx.Create(&MeterRecord{
 			UserID: bill.UserID, LedgerID: bill.LedgerID, RoomID: bill.RoomID, Period: bill.Period,
-			ReadAt: time.Now().Format("2006-01-02"),
+			ReadAt: readAt,
 			Water:  bill.WaterNow, Elec: bill.ElecNow, Gas: bill.GasNow,
 			BillWaterAmount: bill.BillWaterAmount, BillElecAmount: bill.BillElecAmount, BillGasAmount: bill.BillGasAmount,
 			Note: note,
@@ -568,7 +606,7 @@ func upsertMeterImportRecordTx(tx *gorm.DB, bill *Bill) error {
 	return tx.Model(&record).Updates(map[string]interface{}{
 		"user_id": bill.UserID, "water": bill.WaterNow, "elec": bill.ElecNow, "gas": bill.GasNow,
 		"bill_water_amount": bill.BillWaterAmount, "bill_elec_amount": bill.BillElecAmount, "bill_gas_amount": bill.BillGasAmount,
-		"note": note,
+		"note": note, "read_at": readAt,
 	}).Error
 }
 
@@ -609,7 +647,7 @@ func handleMeterImportTemplate(db *gorm.DB) gin.HandlerFunc {
 				strconv.FormatUint(uint64(room.ID), 10), escapeMeterImportCSVCell(room.Community), escapeMeterImportCSVCell(room.Building),
 				escapeMeterImportCSVCell(room.Unit), escapeMeterImportCSVCell(room.RoomNo), escapeMeterImportCSVCell(tenantNames(tenants)), period,
 				formatPrice(waterLast), "", formatPrice(elecLast), "", formatPrice(gasLast), "",
-				"", "", "", "",
+				"", "", "", "", "",
 			})
 		}
 		audit.Log(db, c, "rental_meter_import_template", "meter_import", 0,
@@ -739,7 +777,7 @@ func handleMeterImportCommit(db *gorm.DB) gin.HandlerFunc {
 				if err := syncBillItems(tx, bill, customs); err != nil {
 					return err
 				}
-				if err := upsertMeterImportRecordTx(tx, bill); err != nil {
+				if err := upsertMeterImportRecordTx(tx, bill, input.ReadAt); err != nil {
 					return err
 				}
 				billIDs = append(billIDs, bill.ID)

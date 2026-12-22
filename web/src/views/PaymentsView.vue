@@ -13,7 +13,7 @@
         <span class="text-xs text-muted-foreground shrink-0">至</span>
         <DateField v-model="periodTo" type="month" class="!py-2 !w-[140px]" @change="load(1)" />
         <RoomCascadeFilters v-model="cascade" :rooms="allRooms" />
-        <input v-model="keyword" class="input-field flex-1 min-w-[160px] !py-2" placeholder="搜索房号 / 租户 / 备注…" @keyup.enter="applyFilters" />
+        <input v-model="keyword" class="input-field flex-1 min-w-[160px] !py-2" placeholder="搜索房号 / 租户 / 备注 / 收款人…" @keyup.enter="applyFilters" />
         <button class="btn-brand !py-2" @click="applyFilters">查询</button>
         <button type="button" class="btn-ghost !py-2" @click="resetFilters">重置</button>
         <div class="sm:ml-auto text-sm text-muted-foreground whitespace-nowrap w-full sm:w-auto">
@@ -95,6 +95,10 @@
                   实收 / 方式 / 凭证
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整实收列宽" @pointerdown="startResize($event, 'actual')" @keydown="resizeKeydown($event, 'actual')" @dblclick.stop="resetColumn('actual')" @click.stop></span>
                 </th>
+                <th v-if="isVisible('payee')" class="relative py-3 px-4 font-medium whitespace-nowrap">
+                  收款人
+                  <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整收款人列宽" @pointerdown="startResize($event, 'payee')" @keydown="resizeKeydown($event, 'payee')" @dblclick.stop="resetColumn('payee')" @click.stop></span>
+                </th>
                 <th v-if="isVisible('note')" class="relative py-3 px-4 font-medium">
                   备注
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'note')" @keydown="resizeKeydown($event, 'note')" @dblclick.stop="resetColumn('note')" @click.stop></span>
@@ -102,7 +106,8 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
-              <tr v-for="p in rows" :key="p.id" class="hover:bg-muted/30 transition-colors" :class="isSelected(p.id) ? 'bg-brand-500/[0.06]' : ''">
+              <template v-for="p in rows" :key="p.id">
+              <tr class="hover:bg-muted/30 transition-colors" :class="[isSelected(p.id) ? 'bg-brand-500/[0.06]' : '', p.reversed_at ? 'opacity-70' : '']">
                 <td class="px-3 py-3 text-center">
                   <SelectionCheckbox :label="`选择 ${p.room_no} ${p.period} 收款记录`" :checked="isSelected(p.id)" @change="toggle(p.id)" />
                 </td>
@@ -118,7 +123,10 @@
                   </div>
                   <span v-else class="text-xs text-muted-foreground">未按项目分摊（历史收款）</span>
                 </td>
-                <td v-if="isVisible('amount')" class="py-3 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{{ formatMoney(p.amount) }}</td>
+                <td v-if="isVisible('amount')" class="py-3 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                  <span :class="p.reversed_at ? 'line-through decoration-2 text-muted-foreground font-normal' : ''">{{ formatMoney(p.amount) }}</span>
+                  <span v-if="p.reversed_at" class="ml-1 badge !px-1.5 !py-0.5 text-[10px] bg-rose-500/10 text-rose-700 dark:text-rose-300">已撤回</span>
+                </td>
                 <td v-if="isVisible('actual')" class="py-3 px-4">
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-sm tabular-nums" :class="p.actual_filled ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'">{{ formatMoney(p.actual_amount) }}</span>
@@ -128,8 +136,19 @@
                     <span v-else class="text-[11px] text-muted-foreground/70 whitespace-nowrap">无凭证</span>
                   </div>
                 </td>
+                <td v-if="isVisible('payee')" class="py-3 px-4 text-muted-foreground text-xs whitespace-nowrap truncate" :title="p.payee">{{ p.payee || '—' }}</td>
                 <td v-if="isVisible('note')" class="py-3 px-4 text-muted-foreground text-xs max-w-[160px] truncate" :title="p.note">{{ p.note || '—' }}</td>
+                <td v-if="isVisible('reverse')" class="py-3 px-2 whitespace-nowrap">
+                  <button v-if="!p.reversed_at && canReverse" type="button" class="text-[11px] text-destructive hover:underline" @click="openReverse(p)">撤回</button>
+                  <span v-else class="text-[11px] text-muted-foreground">—</span>
+                </td>
               </tr>
+              <tr v-if="p.reversed_at" class="bg-rose-500/[0.04]">
+                <td :colspan="visiblePaymentColumns.length + 1" class="px-4 py-1.5 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
+                  已撤回：{{ fmtTime(p.reversed_at || '') }} · 撤回人 {{ p.reversed_by_name || '—' }} · 理由：{{ p.reverse_reason || '—' }}
+                </td>
+              </tr>
+              </template>
             </tbody>
           </table>
         </TableScroll>
@@ -144,7 +163,7 @@
                 <span class="text-[11px] text-muted-foreground ml-1.5">{{ p.tenant_name || '' }} · {{ p.period || '—' }}</span>
               </div>
               <div class="text-right shrink-0">
-                <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">+{{ formatMoney(p.amount) }}</div>
+                <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums" :class="p.reversed_at ? 'line-through text-muted-foreground' : ''">+{{ formatMoney(p.amount) }}</div>
                 <div class="text-[10px] text-muted-foreground tabular-nums">{{ fmtTime(p.paid_at) }}</div>
               </div>
             </div>
@@ -156,9 +175,16 @@
             <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
               <span :class="p.actual_filled ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-muted-foreground'">实收 {{ formatMoney(p.actual_amount) }}</span>
               <span class="text-muted-foreground">{{ p.pay_method_label || '未记录' }}</span>
+              <span class="text-muted-foreground">收款人 {{ p.payee || '—' }}</span>
               <button v-if="p.voucher_count" type="button" class="text-brand-600 hover:underline dark:text-brand-300" @click="openVouchers(p)">凭证 {{ p.voucher_count }}</button>
             </div>
             <div v-if="p.note" class="text-[11px] text-muted-foreground truncate" :title="p.note">备注 {{ p.note }}</div>
+            <div v-if="p.reversed_at" class="rounded-md bg-rose-500/10 px-2 py-1 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300">
+              已撤回 {{ fmtTime(p.reversed_at || '') }} · {{ p.reversed_by_name || '—' }}：{{ p.reverse_reason || '—' }}
+            </div>
+            <div v-if="!p.reversed_at && canReverse" class="text-right">
+              <button type="button" class="text-[11px] text-destructive" @click="openReverse(p)">撤回收款</button>
+            </div>
           </div>
         </div>
       </template>
@@ -185,6 +211,7 @@
       </div>
       <p class="mt-2 text-[11px] leading-relaxed text-muted-foreground">凭证只在收款记录与账单详情里可见，不会打进收据，也不会出现在租户端。</p>
     </Modal>
+    <PaymentReverseModal v-model="showReverse" :payment="reverseTarget" @done="onReversed" />
   </div>
 </template>
 
@@ -193,6 +220,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import DateField from '../components/DateField.vue'
 import Modal from '../components/Modal.vue'
+import PaymentReverseModal from '../components/PaymentReverseModal.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ListActionBar from '../components/ListActionBar.vue'
@@ -217,8 +245,10 @@ import {
   type SortOrder,
 } from '../api/rental'
 import { formatMoney } from '../utils/meterDisplay'
+import { useLedgerStore } from '../stores/ledger'
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
+const ledgerStore = useLedgerStore()
 
 // 查询后手机端收起筛选面板，与其他列表页一致
 function applyFilters() {
@@ -248,14 +278,16 @@ const loading = ref(false)
 const sortKey = ref('')
 const sortOrder = ref<SortOrder>('asc')
 const paymentColumns = [
-  { key: 'paid_at', label: '收款时间', defaultWidth: 130, minWidth: 110 },
+  { key: 'paid_at', label: '收款时间', defaultWidth: 150, minWidth: 120 },
   { key: 'room_no', label: '房号', defaultWidth: 100, minWidth: 80 },
   { key: 'tenant_name', label: '租户', defaultWidth: 140, minWidth: 100 },
   { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
   { key: 'items', label: '缴费明细', defaultWidth: 280, minWidth: 180 },
   { key: 'amount', label: '金额（元）', defaultWidth: 130, minWidth: 110 },
   { key: 'actual', label: '实收 / 方式 / 凭证', defaultWidth: 210, minWidth: 170 },
+  { key: 'payee', label: '收款人', defaultWidth: 110, minWidth: 80 },
   { key: 'note', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'reverse', label: '操作', defaultWidth: 70, minWidth: 56 },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns } = useResizableColumns('payments', paymentColumns)
 const visiblePaymentColumns = computed(() => paymentColumns.filter((column) => isVisible(column.key)))
@@ -293,8 +325,20 @@ const basisLabel = computed(() => (basis.value === "actual" ? "按实收" : "按
 const summaryTotal = computed(() => (basis.value === "actual" ? summaryActual.value : summaryPaid.value))
 // 本页合计跟随口径：按实收时把未填实收的流水按入账计（与后端同一回落规则）。
 const pageSum = computed(() =>
-  rows.value.reduce((sum, p) => sum + (basis.value === "actual" ? Number(p.actual_amount) || Number(p.amount) : Number(p.amount)), 0),
+  rows.value.reduce((sum, p) => p.reversed_at ? sum : sum + (basis.value === "actual" ? Number(p.actual_amount) || Number(p.amount) : Number(p.amount)), 0),
 )
+
+// 收款撤回（2026-12-22 粉丝需求）：必须有理由，撤回后由后端按有效流水重算并整体刷新。
+const canReverse = computed(() => ledgerStore.canEdit('bills'))
+const showReverse = ref(false)
+const reverseTarget = ref<PaymentRecord | null>(null)
+function openReverse(p: PaymentRecord) {
+  reverseTarget.value = p
+  showReverse.value = true
+}
+function onReversed() {
+  void load(page.value)
+}
 
 const showVouchers = ref(false)
 const voucherLoading = ref(false)
@@ -333,7 +377,7 @@ watch(showVouchers, (open) => {
 watch(basis, (v) => localStorage.setItem("rental.payment_stat_basis", v))
 
 function fmtTime(s: string): string {
-  return (s || '').slice(0, 10)
+  return (s || '').replace('T', ' ').slice(0, 16)
 }
 
 function toggleSort(key: string) {

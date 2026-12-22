@@ -666,7 +666,7 @@ func portalBillDetailPayload(db *gorm.DB, t *Tenant, bill *Bill) gin.H {
 	db.Where("bill_id = ? AND org_id = ?", bill.ID, t.LedgerID).Order("id ASC").Find(&items)
 
 	payments := make([]Payment, 0)
-	db.Where("bill_id = ? AND org_id = ?", bill.ID, t.LedgerID).
+	db.Where("bill_id = ? AND org_id = ? AND reversed_at IS NULL", bill.ID, t.LedgerID).
 		Order("paid_at DESC, id DESC").Find(&payments)
 
 	// 已缴金额按收费项分摊（收款流水的 items JSON），与房东侧口径一致。
@@ -747,7 +747,7 @@ func handlePortalPaymentList(db *gorm.DB) gin.HandlerFunc {
 		// 不把账单拉回内存（账单可能上千张）。
 		visibleBills := portalBillQuery(db, t).Select("id")
 		q := db.Model(&Payment{}).
-			Where("org_id = ? AND bill_id IN (?)", t.LedgerID, visibleBills)
+			Where("org_id = ? AND bill_id IN (?) AND reversed_at IS NULL", t.LedgerID, visibleBills)
 
 		var total int64
 		if err := q.Count(&total).Error; err != nil {

@@ -39,7 +39,9 @@ const settings = computed<ReceiptSettings>(() => {
 <style scoped>
 .bill-pdf-document {
   width: 794px;
-  min-height: 1123px;
+  /* 不要写死 A4 整页高度：html2pdf 的 pxPageHeight 取整后略小于 1123px，
+     内容只有半页也会被 1123px 的 min-height 顶出第二张空白页（2026-12-22 粉丝反馈）。
+     高度交给内容决定；PDF 纸张仍是 A4，空白不会变成额外一页。 */
   box-sizing: border-box;
   padding: 30px 36px;
   background: #fff;

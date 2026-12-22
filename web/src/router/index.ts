@@ -108,6 +108,7 @@ const router = createRouter({
         { path: 'meters/custom', name: 'RentalCustomMeters', component: () => import('../views/CustomMetersView.vue'), meta: { requiresAccess: true, module: 'meters' } },
         { path: 'payments', name: 'RentalPayments', component: () => import('../views/PaymentsView.vue'), meta: { requiresAccess: true, module: 'payments' } },
         { path: 'analytics', name: 'RentalAnalytics', component: () => import('../views/AnalyticsView.vue'), meta: { requiresAccess: true, module: 'analytics' } },
+        { path: 'reports', name: 'RentalReport', component: () => import('../views/ReportView.vue'), meta: { requiresAccess: true, module: 'analytics' } },
         { path: 'profile', name: 'Profile', component: () => import('../views/ProfileView.vue') },
         { path: 'settings', name: 'Settings', component: () => import('../views/SettingsView.vue') },
         { path: 'users', name: 'AdminUsers', component: () => import('../views/AdminUsersView.vue'), meta: { requiresAdmin: true, adminPerm: 'users' } },

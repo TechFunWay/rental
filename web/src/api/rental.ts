@@ -1398,6 +1398,8 @@ export function createBill(roomId: number, period: string, readings?: {
   /** 仅 manual 模式生效；未传按显式费用项求和 */
   total_amount?: number
   statement?: string
+  /** 抄表时间（YYYY-MM-DD，选填）：写回当期抄表台账；不填保持原值/按今天 */
+  read_at?: string
   /** 备注：抄表开票时可写（如"租金对应租期 2026-09~2027-08"） */
   remark?: string
 }) {
@@ -1433,7 +1435,7 @@ export function generateBillsForRooms(period: string, roomIds: number[]) {
   return request.post(withLedgerUrl('/api/rental/bills/generate-rooms'), { period, room_ids: roomIds })
 }
 
-export function updateBill(id: number, data: Partial<Bill>) {
+export function updateBill(id: number, data: Partial<Bill> & { read_at?: string }) {
   return request.put(withLedgerUrl(`/api/rental/bills/${id}`), data)
 }
 
@@ -1443,6 +1445,8 @@ function buildPayExtrasPayload(extras?: PayExtras) {
   if (typeof extras.actual_amount === 'number' && extras.actual_amount > 0) payload.actual_amount = extras.actual_amount
   if (extras.pay_method) payload.pay_method = extras.pay_method
   if (extras.voucher_ids && extras.voucher_ids.length) payload.voucher_ids = extras.voucher_ids
+  if (extras.paid_at) payload.paid_at = extras.paid_at
+  if (extras.payee) payload.payee = extras.payee
   // 少了这行 return，收款会把三个新字段全部丢掉（构建与类型检查都发现不了）。
   return payload
 }
@@ -1474,6 +1478,10 @@ export interface PayExtras {
   pay_method?: PayMethod
   /** 已用 uploadPaymentVouchers 上传、等待绑定的凭证 id */
   voucher_ids?: number[]
+  /** 收款时间（datetime-local 字符串）；不传 = 当前时间 */
+  paid_at?: string
+  /** 收款人；不传 = 当前登记用户显示名 */
+  payee?: string
 }
 
 export function payBill(
@@ -1524,6 +1532,14 @@ export function payCustomOrder(
   return request.post(withLedgerUrl(`/api/rental/custom-orders/${id}/pay`), { amount, note, items, ...buildPayExtrasPayload(extras) })
 }
 
+/** 撤回收款（2026-12-22 粉丝需求）：必须填理由；后端同事务把账单回滚到收款前状态。 */
+export function reversePayment(paymentId: number, reason: string, requestId = '') {
+  return request.post(withLedgerUrl(`/api/rental/payments/${paymentId}/reverse`), {
+    reason,
+    ...(requestId ? { request_id: requestId } : {}),
+  })
+}
+
 // ---------- 下月抄表 CSV 导入 ----------
 
 export interface MeterImportPreviewRow {
@@ -1532,6 +1548,8 @@ export interface MeterImportPreviewRow {
   room_label: string
   tenant_name: string
   period: string
+  /** 抄表时间 YYYY-MM-DD（模板留空默认导入当天） */
+  read_at: string
   readings: { water_last: number; water_now: number; elec_last: number; elec_now: number; gas_last: number; gas_now: number }
   amounts: { water: number; elec: number; gas: number }
   total: number
@@ -1996,6 +2014,12 @@ export interface PaymentRecord {
   actual_filled: boolean
   pay_method: PayMethod
   pay_method_label: string
+  /** 收款人（登记时填写，默认登记用户显示名） */
+  payee: string
+  /** 收款已撤回时非空：撤回时间、理由、操作人（留痕，不再计入任何合计） */
+  reversed_at?: string | null
+  reverse_reason?: string
+  reversed_by_name?: string
   voucher_count: number
   note: string
   items: { key: string; name: string; amount: number }[]
@@ -2173,6 +2197,87 @@ export function getAnalytics(months = 12, basis?: PaymentStatBasis) {
   return request.get('/api/rental/analytics', { params: withLedger({ months, basis: basis || undefined }) })
 }
 
+// ---------- 统计报表（2026-12-22 粉丝反馈：选定时间段的明细 + 多维度 + 多查询条件） ----------
+
+export interface AnalyticsReportPay {
+  id: number
+  paid_at: string
+  payee: string
+  amount: number
+  actual_amount: number
+  pay_method_label: string
+}
+
+export interface AnalyticsReportFeeItem {
+  key: string
+  name: string
+  amount: number
+}
+
+export interface AnalyticsReportRow {
+  bill_id: number
+  period: string
+  room_id: number
+  room_no: string
+  room_label: string
+  community: string
+  tenant_name: string
+  receipt_no: string
+  rent: number
+  water_fee: number
+  elec_fee: number
+  gas_fee: number
+  sanitation_fee: number
+  management_fee: number
+  deposit_fee: number
+  extra_amount: number
+  total_amount: number
+  carry_in: number
+  payable: number
+  paid_amount: number
+  actual_received: number
+  arrears: number
+  status: string
+  last_paid_at: string | null
+  last_payee: string
+  payees: string[]
+  payments: AnalyticsReportPay[]
+  fee_items: AnalyticsReportFeeItem[]
+}
+
+export interface AnalyticsReportSummary {
+  bill_count: number
+  billed: number
+  payable: number
+  received: number
+  actual_received: number
+  arrears: number
+  rate: number
+}
+
+export interface AnalyticsReportResponse {
+  summary: AnalyticsReportSummary
+  rows: AnalyticsReportRow[]
+  total: number
+  truncated: boolean
+  period_from: string
+  period_to: string
+  payees: string[]
+}
+
+export interface AnalyticsReportParams {
+  period_from: string
+  period_to: string
+  status?: string
+  keyword?: string
+  fee_key?: string
+  payee?: string
+}
+
+export function getAnalyticsReport(params: AnalyticsReportParams) {
+  return request.get('/api/rental/analytics/report', { params: withLedger({ ...params }) })
+}
+
 // ---------- 空置分析（GitHub issue #2：房屋空置对收益的影响） ----------
 
 /**
@@ -2260,6 +2365,8 @@ export interface BillingDefaultsPayload {
   elec_enabled?: boolean
   gas_enabled?: boolean
   payment_rounding?: 'off' | 'down' | 'nearest' | 'up'
+  /** 当前台账是否开启「少交多交结转次月」（收款弹窗提示用） */
+  carryover_enabled?: boolean
 }
 
 export function getBillingDefaults() {

@@ -123,6 +123,11 @@
           填了金额就按金额计（官方账单场景），读数只作备注；留空则按「用量 × 单价」算。
         </p>
         <div>
+          <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间</label>
+          <DateField v-model="reading.read_at" type="date" />
+          <p class="mt-1 text-[11px] text-muted-foreground">默认今天，可改回实际抄表日期。</p>
+        </div>
+        <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
           <input v-model="reading.note" class="input-field" maxlength="100" placeholder="选填" />
         </div>
@@ -148,6 +153,7 @@
 import { onMounted, reactive, ref } from "vue"
 
 import ConfirmDialog from "./ConfirmDialog.vue"
+import DateField from "./DateField.vue"
 import Modal from "./Modal.vue"
 import RoomSelect from "./RoomSelect.vue"
 import { amountInputStep, formatMoney } from "../utils/meterDisplay"
@@ -178,7 +184,12 @@ const showForm = ref(false)
 
 const showReading = ref(false)
 const readingMeter = ref<CustomMeter | null>(null)
-const reading = reactive({ period: "", now: 0, amount: 0, note: "" })
+const reading = reactive({ period: "", now: 0, amount: 0, note: "", read_at: "" })
+
+function todayDate(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+}
 
 const confirm = reactive({ show: false, message: "", action: null as null | (() => Promise<void>) })
 
@@ -272,6 +283,7 @@ function openReading(m: CustomMeter) {
   reading.now = 0
   reading.amount = 0
   reading.note = ""
+  reading.read_at = todayDate()
   showReading.value = true
   void loadExistingReading()
 }
@@ -282,11 +294,12 @@ async function loadExistingReading() {
   readingLoading.value = true
   try {
     const res = await getCustomMeterReadings({ meter_id: readingMeter.value.id, period: reading.period })
-    const rows = (res.data?.code === 0 ? res.data.data : []) as Array<{ now: number; amount: number; note: string }>
+    const rows = (res.data?.code === 0 ? res.data.data : []) as Array<{ now: number; amount: number; note: string; read_at?: string }>
     const old = rows[0]
     reading.now = old?.now ?? 0
     reading.amount = old?.amount ?? 0
     reading.note = old?.note ?? ''
+    reading.read_at = old?.read_at || todayDate()
   } finally {
     readingLoading.value = false
   }
@@ -307,6 +320,7 @@ async function saveReading() {
       now: Number(reading.now) || 0,
       amount: Number(reading.amount) || 0,
       note: reading.note,
+      read_at: reading.read_at,
     })
     if (res.data?.code === 0) {
       showReading.value = false

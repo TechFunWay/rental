@@ -53,6 +53,8 @@ export interface BillingDefaults {
   gasEnabled: boolean
   /** 收款金额抹零方式 */
   paymentRounding: PaymentRoundingMode
+  /** 当前台账是否开启「少交多交结转次月」（收款弹窗的补缴说明用） */
+  carryoverEnabled: boolean
 }
 
 export const defaultBilling: BillingDefaults = {
@@ -62,6 +64,7 @@ export const defaultBilling: BillingDefaults = {
   // 表种默认启用：与后端 ConfigDef 默认值一致，避免首屏闪一下再消失。
   waterEnabled: true, elecEnabled: true, gasEnabled: true,
   paymentRounding: 'off',
+  carryoverEnabled: false,
 }
 
 function toNumber(v: string, fallback: number): number {
@@ -96,6 +99,7 @@ export async function fetchBillingDefaults(): Promise<BillingDefaults> {
       elecEnabled: d.elec_enabled !== false,
       gasEnabled: d.gas_enabled !== false,
       paymentRounding: normalizePaymentRounding(d.payment_rounding),
+      carryoverEnabled: d.carryover_enabled === true,
     }
   } catch {
     return { ...defaultBilling }

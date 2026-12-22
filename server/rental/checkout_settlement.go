@@ -1063,7 +1063,7 @@ func checkoutSettlementBills(db *gorm.DB, tenant *Tenant, moveOut string, shared
 			return nil, 0, deposit, suggested, err
 		}
 		payments := make([]Payment, 0)
-		if err := db.Where("bill_id IN ?", eligibleIDs).Order("paid_at ASC, id ASC").Find(&payments).Error; err != nil {
+		if err := db.Where("bill_id IN ? AND reversed_at IS NULL", eligibleIDs).Order("paid_at ASC, id ASC").Find(&payments).Error; err != nil {
 			return nil, 0, deposit, suggested, err
 		}
 		charges := make(map[uint]map[string]float64)

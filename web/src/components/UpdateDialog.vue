@@ -1,6 +1,6 @@
 <template>
   <!-- 版本与更新弹窗：常驻入口（顶栏版本号按钮 / 系统设置「版本与更新」卡片）。
-       一键更新只对管理员开放；普通用户看到的是版本信息与发行页链接。 -->
+       整个弹窗只给超级管理员渲染（见 MainLayout）；其他用户不显示。 -->
   <Modal :model-value="supportStore.updateDialogVisible" title="版本与更新" @update:model-value="supportStore.closeUpdateDialog()">
     <div class="space-y-4">
       <div class="rounded-xl border border-border bg-muted/40 px-3.5 py-3 space-y-1.5 text-sm">
@@ -37,7 +37,7 @@
           <!-- 飞牛安装形态：应用内自动更新已关闭（自替换曾是更新后白屏的根源，
                2026-11-01 定调），只保留提示与手动安装引导。 -->
           <div
-            v-if="authStore.isAdmin && supportStore.isFnosInstall"
+            v-if="authStore.isSuperAdmin && supportStore.isFnosInstall"
             class="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-5 text-foreground"
           >
             当前为飞牛安装形态，应用内自动更新已关闭（避免更新后页面白屏）。请前往
@@ -45,7 +45,7 @@
             <strong>.fpk 安装包</strong>后手动安装。
           </div>
           <button
-            v-if="authStore.isAdmin && supportStore.updateInfo?.fpk_assets?.length && !supportStore.isFnosInstall"
+            v-if="authStore.isSuperAdmin && supportStore.updateInfo?.fpk_assets?.length && !supportStore.isFnosInstall"
             type="button"
             class="btn-brand min-h-11 w-full"
             :disabled="supportStore.applying"
@@ -55,7 +55,7 @@
           </button>
           <!-- 按部署形态说明点下去会发生什么：飞牛安装形态装 .fpk（含网关基址前端），
                Docker/直连形态装发行包 .tar.gz。 -->
-          <p v-if="authStore.isAdmin && supportStore.updateInfo?.fpk_assets?.length && !supportStore.isFnosInstall" class="text-xs leading-5 text-muted-foreground">
+          <p v-if="authStore.isSuperAdmin && supportStore.updateInfo?.fpk_assets?.length && !supportStore.isFnosInstall" class="text-xs leading-5 text-muted-foreground">
             {{ applyPlanHint }}
           </p>
 
@@ -96,7 +96,7 @@
             <a v-if="supportStore.updateInfo?.github_url" :href="supportStore.updateInfo.github_url" target="_blank" rel="noopener" class="font-medium text-brand-600 dark:text-brand-300 hover:underline">GitHub 发行版</a>
           </div>
         </div>
-        <p v-if="authStore.isAdmin && !supportStore.updateInfo?.fpk_assets?.length" class="text-[11px] leading-5 text-muted-foreground">
+        <p v-if="authStore.isSuperAdmin && !supportStore.updateInfo?.fpk_assets?.length" class="text-[11px] leading-5 text-muted-foreground">
           该版本发行页里没有可一键更新的安装包，请从上面的链接手动下载。
         </p>
       </template>
