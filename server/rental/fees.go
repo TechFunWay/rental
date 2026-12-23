@@ -223,13 +223,14 @@ func defaultFeeItems() []FeeItem {
 	}
 }
 
-// seedDefaultFeeItems 把内置六项写入指定台账。
-func seedDefaultFeeItems(db *gorm.DB, ledgerID uint) {
+// seedDefaultFeeItems 把内置六项写入指定台账。返回错误让调用方能看到
+// 约束冲突（0.15.1 修复：旧全局唯一索引曾让新台账内置项 seed 静默失败）。
+func seedDefaultFeeItems(db *gorm.DB, ledgerID uint) error {
 	items := defaultFeeItems()
 	for i := range items {
 		items[i].LedgerID = ledgerID
 	}
-	db.Create(&items)
+	return db.Create(&items).Error
 }
 
 // ensureFeeItems 惰性 seed：指定台账内还没有任何收费项目定义时写入内置六项。
@@ -237,22 +238,21 @@ func seedDefaultFeeItems(db *gorm.DB, ledgerID uint) {
 // v0.6.0 起收费项目按台账各一套：各台账的启用项目与自定义项目互不干扰。
 // 老库在 ledger_id 列补齐前退回旧口径（按整表是否为空判断），避免启动期报
 // 「no such column: ledger_id」。
-func ensureFeeItems(db *gorm.DB, ledgerID uint) {
+func ensureFeeItems(db *gorm.DB, ledgerID uint) error {
 	var count int64
 	q := db.Model(&FeeItem{})
 	if !ledgerColumnReady(db, "fee_items") {
 		q.Count(&count)
 		if count > 0 {
-			return
+			return nil
 		}
-		seedDefaultFeeItems(db, ledgerID)
-		return
+		return seedDefaultFeeItems(db, ledgerID)
 	}
 	q.Where("org_id = ?", ledgerID).Count(&count)
 	if count > 0 {
-		return
+		return nil
 	}
-	seedDefaultFeeItems(db, ledgerID)
+	return seedDefaultFeeItems(db, ledgerID)
 }
 
 // enabledCustomFeeItems 指定台账启用的自定义（fixed 类）收费项目，出账并入账单。
@@ -478,7 +478,10 @@ func handleFeeItemList(db *gorm.DB) gin.HandlerFunc {
 		if writeLedger, ok := writeLedgerID(c); ok {
 			seedLedger = writeLedger
 		}
-		ensureFeeItems(db, seedLedger)
+		if err := ensureFeeItems(db, seedLedger); err != nil {
+			response.ErrorInternal(c, "初始化收费项目失败")
+			return
+		}
 		items := make([]FeeItem, 0)
 		q, _ := scopeLedger(db.Order("built_in DESC, sort ASC, id ASC"), c)
 		q.Find(&items)
@@ -543,7 +546,10 @@ func handleFeeItemCreate(db *gorm.DB) gin.HandlerFunc {
 			response.ErrorBadRequest(c, "请指定要操作的台账（ledger_id）")
 			return
 		}
-		ensureFeeItems(db, writeLedger)
+		if err := ensureFeeItems(db, writeLedger); err != nil {
+			response.ErrorInternal(c, "初始化收费项目失败")
+			return
+		}
 
 		item := FeeItem{
 			UserID:        currentUserID(c), // 录入人戳

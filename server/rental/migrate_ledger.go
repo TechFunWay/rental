@@ -126,6 +126,18 @@ func init() {
 		NoTx:    true,
 		Upgrade: backfillFinancialChildLedgers,
 	})
+	// 0.15.1：全新安装没有用户，0.5.1 的 migrateOrgEraSchema 会在
+	// legacyTenantDataExists=false 时提前返回，跳过「删旧全局唯一索引 +
+	// 建按台账唯一索引」。0.3.3 建的 idx_rental_fee_item_key 于是残留：
+	// 第一个台账 seed 走完后，新台账再 seed 六个内置项目就撞全局唯一键
+	// （错误当时被吞掉），偏好设置的收费项目列表变成空的。
+	// 这里对所有库幂等补跑一次，已有按台账索引的库不受影响。
+	database.Upgrades = append(database.Upgrades, database.Upgrade{
+		Version: "0.15.1",
+		Name:    "rental_ledger_unique_indexes_repair",
+		NoTx:    true,
+		Upgrade: rebuildLedgerUniqueIndexes,
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +204,14 @@ func migrateOrgEraSchema(db *gorm.DB) error {
 	}
 
 	// 2) 唯一索引换成按台账版本。先删全局的，再建带归属列的。
+	return rebuildLedgerUniqueIndexes(db)
+}
+
+// rebuildLedgerUniqueIndexes 把 0.3.3 的全局唯一索引换成按台账的唯一索引。
+// 0.5.1 的老库分支原本内联执行同一段 DDL；0.15.1 抽出复用，补跑
+// 「全新安装跳过 0.5.1」留下的缺口（旧全局 fee_items.key 唯一索引）。
+// 全部语句带 IF EXISTS / IF NOT EXISTS，可重复执行。
+func rebuildLedgerUniqueIndexes(db *gorm.DB) error {
 	for _, idx := range oldGlobalIndexes {
 		if err := db.Exec("DROP INDEX IF EXISTS " + idx).Error; err != nil {
 			return err
