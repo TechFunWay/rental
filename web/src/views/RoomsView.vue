@@ -43,7 +43,8 @@
       <!-- 功能按钮行：表格卡片顶部（与用户参照的中后台布局一致），手机端同一行同样可见 -->
       <ListActionBar>
         <button v-if="ledgerStore.canEdit('rooms')" class="btn-brand" @click="openCreate">＋ 新增房源</button>
-        <button class="btn-ghost" @click="exportRooms">导出房源{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <button class="btn-ghost" @click="exportRooms()">导出房源{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <ExportFieldsButton kind="rooms" @export="(fields) => exportRooms(fields)" />
         <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="router.push({ name: 'ImportRooms' })">导入</button>
         <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedCount }} 套
@@ -610,6 +611,7 @@ import { useTableSelection } from '../composables/useTableSelection'
 import Pagination from '../components/Pagination.vue'
 import TableScroll from '../components/TableScroll.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import RoomDetailModal from '../components/RoomDetailModal.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
@@ -1083,7 +1085,7 @@ async function load(p = page.value) {
 }
 
 // 导出房源：勾选了行就只导勾选的（与租户页同一口径），未勾选按筛选导全部。
-function exportRooms() {
+function exportRooms(fields?: string[]) {
   exportRoomsApi({
     keyword: keyword.value || undefined,
     status: status.value || undefined,
@@ -1091,6 +1093,7 @@ function exportRooms() {
     tag: filterTag.value || undefined,
     ...roomCascadeParams(cascade.value),
     ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+    fields: fields?.length ? fields : undefined,
   })
 }
 

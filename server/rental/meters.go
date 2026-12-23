@@ -288,7 +288,7 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 		rows := [][]string{meterExportColumns[:]}
 		query, empty := meterListQuery(db, c, ids)
 		if empty {
-			writeCSV(c, utils.ExportFilename("租房管理-抄表记录", "csv"), rows)
+			writeExportRows(c, rows, "租房管理-抄表记录", "csv")
 			return
 		}
 		records := make([]meterRow, 0)
@@ -310,7 +310,7 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 				formatter.exportAmount(rec.BillWaterAmount), formatter.exportAmount(rec.BillElecAmount), formatter.exportAmount(rec.BillGasAmount),
 			})
 		}
-		writeCSV(c, utils.ExportFilename("租房管理-抄表记录", "csv"), rows)
+		writeExportRows(c, rows, "租房管理-抄表记录", "csv")
 	}
 }
 

@@ -1614,6 +1614,8 @@ export function exportBills(
     room_id?: number
     /** 勾选导出：只导这些账单（2026-12-10 用户要求所有列表支持勾选） */
     ids?: string
+    /** 自选导出字段（导出表头逐字）；不传 = 导出全部字段（兼容旧行为） */
+    fields?: string[]
   } = {},
 ) {
   // 账期筛选三选一：单月（period）优先；否则用区间 period_from / period_to
@@ -1634,11 +1636,12 @@ export function exportBills(
   if (filters.unit) qs.set('unit', filters.unit)
   if (filters.floor) qs.set('floor', filters.floor)
   if (filters.room_id) qs.set('room_id', String(filters.room_id))
+  if (filters.fields?.length) qs.set('fields', filters.fields.join(','))
   const q = qs.toString()
   download(withLedgerUrl(`/api/rental/export${q ? `?${q}` : ''}`), exportFilename('租房管理-账单', 'xlsx'), true)
 }
 
-export function exportRooms(params: { keyword?: string; status?: string; house_type?: HouseType; tag?: string; ids?: string } & RoomLocationFilters = {}) {
+export function exportRooms(params: { keyword?: string; status?: string; house_type?: HouseType; tag?: string; ids?: string; fields?: string[] } & RoomLocationFilters = {}) {
   const qs = new URLSearchParams()
   // 勾选导出：只导列表里勾选的房源（2026-12-10 用户要求所有列表支持勾选）。
   if (params.ids) qs.set('ids', params.ids)
@@ -1651,6 +1654,7 @@ export function exportRooms(params: { keyword?: string; status?: string; house_t
   if (params.unit) qs.set('unit', params.unit)
   if (params.floor) qs.set('floor', params.floor)
   if (params.room_id) qs.set('room_id', String(params.room_id))
+  if (params.fields?.length) qs.set('fields', params.fields.join(','))
   const q = qs.toString()
   download(withLedgerUrl(`/api/rental/rooms/export${q ? `?${q}` : ''}`))
 }
@@ -1680,6 +1684,8 @@ export function downloadTenantTemplate() {
 export function exportTenants(params: {
   keyword?: string; active?: string; tag?: string
   columns?: string[]; format?: 'csv' | 'xlsx'; ids?: string
+  /** 自选导出字段（导出表头逐字）；不传 = 全量租住信息（与导入模板一致） */
+  fields?: string[]
 } & RoomLocationFilters = {}) {
   const q = new URLSearchParams()
   if (params.ids) q.set('ids', params.ids)
@@ -1693,8 +1699,20 @@ export function exportTenants(params: {
   if (params.tag) q.set('tag', params.tag)
   if (params.columns?.length) q.set('columns', params.columns.join(','))
   if (params.format) q.set('format', params.format)
+  if (params.fields?.length) q.set('fields', params.fields.join(','))
   const qs = q.toString()
   download(withLedgerUrl(`/api/rental/tenants/export${qs ? `?${qs}` : ''}`))
+}
+
+/** 导出字段选择器：可选的导出表头（与导出文件逐字一致）。 */
+export type ExportFieldKind = 'bills' | 'rooms' | 'tenants' | 'meters' | 'payments' | 'custom-meters'
+export interface ExportFieldOption {
+  label: string
+  /** 勾掉后导出文件不能再导回（如房号/姓名等定位列） */
+  required?: boolean
+}
+export function getExportFields(kind: ExportFieldKind) {
+  return request.get<{ code: number; message?: string; data: { kind: string; fields: ExportFieldOption[] } }>(`/api/rental/export-fields/${kind}`)
 }
 
 // ---------- 租户级特殊费用与收据偏好 ----------

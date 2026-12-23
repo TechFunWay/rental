@@ -49,7 +49,8 @@
           <button class="btn-ghost" @click="openForm()">录入读数</button>
           <button class="btn-ghost" @click="openBatchMeter()">集中抄表</button>
         </template>
-        <button class="btn-ghost" @click="doExport">{{ selectedCount ? `导出（已选 ${selectedCount}）` : '导出' }}</button>
+        <button class="btn-ghost" @click="doExport()">{{ selectedCount ? `导出（已选 ${selectedCount}）` : '导出' }}</button>
+        <ExportFieldsButton kind="meters" @export="(fields) => doExport(fields)" />
         <!-- 集中抄表后「全选核对 → 一次开票」（2026-12-10 粉丝需求） -->
         <button
           v-if="ledgerStore.canEdit('bills') && selectedCount > 0"
@@ -388,6 +389,7 @@ import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
 import TableScroll from '../components/TableScroll.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { useLedgerStore } from '../stores/ledger'
 import { useBusinessConfigStore } from '../stores/businessConfig'
@@ -775,13 +777,14 @@ async function load(p = page.value) {
 
 // 导出抄表记录：始终带上查询表单的条件；勾选了行时再叠加 ids（与其它列表口径一致，
 // 不再出现「勾选后导出丢掉筛选条件」的不一致），2026-12-10 用户要求所有页面按查询条件导出。
-function doExport() {
+function doExport(fields?: string[]) {
   exportMeterRecords({
     period_from: periodFrom.value || undefined,
     period_to: periodTo.value || undefined,
     bill_status: billStatus.value || undefined,
     ...roomCascadeParams(cascade.value),
     ids: selectedIds.value.length ? [...selectedIds.value] : undefined,
+    fields: fields?.length ? fields : undefined,
   })
 }
 

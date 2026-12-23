@@ -49,7 +49,7 @@ var billExportExtraColumns = []string{
 	"峰谷分时", "上月峰时电表", "本月峰时电表", "上月谷时电表", "本月谷时电表", "峰时电价", "谷时电价",
 	"按金额计水费", "按金额计电费", "按金额计燃气费",
 	"不参与计费项目", "停用收费项目",
-	"单据编号", "开单人", "开单时间", "收款时间", "实收合计", "账单类型",
+	"单据编号", "开单人", "开单时间", "收款时间", "收款人", "实收合计", "账单类型",
 }
 
 // billExportColumns 是账单导出的完整表头 = 模板 19 列 + 追加列。
@@ -132,7 +132,7 @@ func billExportLeaseEndDates(db *gorm.DB, c *gin.Context, bills []Bill) map[uint
 }
 
 // billExportExtraValues 拼账单导出追加列的值，列序与 billExportExtraColumns 对齐。
-func billExportExtraValues(b *Bill, community, leaseEnd string, actual float64, feeNames map[string]string, billType string, formatter meterDisplayFormatter) []string {
+func billExportExtraValues(b *Bill, community, leaseEnd string, actual float64, payee string, feeNames map[string]string, billType string, formatter meterDisplayFormatter) []string {
 	payable := b.Payable
 	if payable == 0 {
 		payable = b.TotalAmount
@@ -175,9 +175,51 @@ func billExportExtraValues(b *Bill, community, leaseEnd string, actual float64, 
 		formatter.exportAmount(b.BillWaterAmount), formatter.exportAmount(b.BillElecAmount), formatter.exportAmount(b.BillGasAmount),
 		strings.Join(excluded, "、"), strings.Join(disabled, "、"),
 		b.ReceiptNo, b.IssuerName,
-		b.CreatedAt.Format("2006-01-02 15:04:05"), paidAt,
+		b.CreatedAt.Format("2006-01-02 15:04:05"), paidAt, payee,
 		formatter.exportAmount(actual), billType,
 	}
+}
+
+// billExportPayeeMap 账单导出用的「收款人」列：按有效收款的时间顺序去重后
+// 以顿号连接，与统计报表明细的 payees 口径一致；已撤回的收款不算。
+// 多人都收过同一张账单时全部列出，方便对账。未记录收款人则为空串。
+func billExportPayeeMap(db *gorm.DB, billIDs, ledgerIDs []uint) map[uint]string {
+	out := make(map[uint]string, len(billIDs))
+	if len(billIDs) == 0 {
+		return out
+	}
+	type payRow struct {
+		BillID uint
+		Payee  string
+	}
+	var pays []payRow
+	if err := db.Model(&Payment{}).
+		Select("bill_id, payee").
+		Where("bill_id IN ? AND org_id IN ? AND reversed_at IS NULL", billIDs, ledgerIDs).
+		Order("paid_at ASC, id ASC").
+		Scan(&pays).Error; err != nil {
+		return out
+	}
+	grouped := make(map[uint][]string, len(billIDs))
+	seen := make(map[uint]map[string]bool, len(billIDs))
+	for _, p := range pays {
+		name := strings.TrimSpace(p.Payee)
+		if name == "" {
+			continue
+		}
+		if seen[p.BillID] == nil {
+			seen[p.BillID] = map[string]bool{}
+		}
+		if seen[p.BillID][name] {
+			continue
+		}
+		seen[p.BillID][name] = true
+		grouped[p.BillID] = append(grouped[p.BillID], name)
+	}
+	for id, names := range grouped {
+		out[id] = strings.Join(names, "、")
+	}
+	return out
 }
 
 const maxImportBytes = 2 << 20 // 2MB
@@ -199,6 +241,13 @@ func setupDataRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/tenants/import", requireLedgerModule(db, ModuleTenants, PermFull), handleTenantsImport(db))
 	// 导入预览 + 逐条导入（2026-12-13 用户要求）：预览与逐行落库与整文件导入同档权限。
 	setupImportPreviewRoutes(api, db)
+	// 导出字段选择器：字段清单与导出表头同源，按各自模块的查看档返回。
+	api.GET("/rental/export-fields/bills", requireModule(db, ModuleBills, PermView), exportFieldsHandler("bills"))
+	api.GET("/rental/export-fields/rooms", requireModule(db, ModuleRooms, PermView), exportFieldsHandler("rooms"))
+	api.GET("/rental/export-fields/tenants", requireModule(db, ModuleTenants, PermView), exportFieldsHandler("tenants"))
+	api.GET("/rental/export-fields/meters", requireModule(db, ModuleMeters, PermView), exportFieldsHandler("meters"))
+	api.GET("/rental/export-fields/payments", requireModule(db, ModulePayments, PermView), exportFieldsHandler("payments"))
+	api.GET("/rental/export-fields/custom-meters", requireModule(db, ModuleMeters, PermView), exportFieldsHandler("custom-meters"))
 }
 
 // handleTemplate 下载导入模板：表头 + 2 行示例。
@@ -255,11 +304,7 @@ func handleBillsExport(db *gorm.DB) gin.HandlerFunc {
 			query = query.Where("id IN ?", selectedIDs)
 		}
 		if empty {
-			if c.Query("format") == "xlsx" {
-				writeXLSX(c, utils.ExportFilename("租房管理-账单", "xlsx"), rows)
-			} else {
-				writeCSV(c, utils.ExportFilename("租房管理-账单", "csv"), rows)
-			}
+			writeExportRows(c, rows, "租房管理-账单", c.Query("format"))
 			return
 		}
 		if period != "" {
@@ -327,6 +372,7 @@ func handleBillsExport(db *gorm.DB) gin.HandlerFunc {
 		leaseEndByRoom := billExportLeaseEndDates(db, c, bills)
 		feeNamesByLedger := feeNameMapByLedger(db, ledgerIDs)
 		actualByBill := billActualReceivedMap(db, billIDs)
+		payeeByBill := billExportPayeeMap(db, billIDs, ledgerIDs)
 		copied, customOrders, linkErr := customOrderLinkMaps(db, billIDs)
 		if linkErr != nil {
 			response.ErrorInternal(c, "查询账单转移状态失败")
@@ -353,13 +399,9 @@ func handleBillsExport(db *gorm.DB) gin.HandlerFunc {
 				formatter.exportAmount(b.SanitationFee), formatter.exportAmount(b.ManagementFee),
 				formatter.exportAmount(b.PaidAmount), b.Remark,
 				waterModeLabel(b.WaterMode), cycleLabel(b.PayCycle),
-			}, billExportExtraValues(b, communityByRoom[b.RoomID], leaseEndByRoom[b.RoomID], actual, feeNamesByLedger[b.LedgerID], billType, formatter)...))
+			}, billExportExtraValues(b, communityByRoom[b.RoomID], leaseEndByRoom[b.RoomID], actual, payeeByBill[b.ID], feeNamesByLedger[b.LedgerID], billType, formatter)...))
 		}
-		if c.Query("format") == "xlsx" {
-			writeXLSX(c, utils.ExportFilename("租房管理-账单", "xlsx"), rows)
-		} else {
-			writeCSV(c, utils.ExportFilename("租房管理-账单", "csv"), rows)
-		}
+		writeExportRows(c, rows, "租房管理-账单", c.Query("format"))
 	}
 }
 
@@ -404,7 +446,7 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 		}
 		rows := [][]string{roomExportColumns[:]}
 		if empty {
-			writeCSV(c, utils.ExportFilename("租房管理-房源", "csv"), rows)
+			writeExportRows(c, rows, "租房管理-房源", "csv")
 			return
 		}
 		rooms := make([]Room, 0)
@@ -475,7 +517,7 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 				strconv.FormatInt(view.PhotoCount, 10),
 			})
 		}
-		writeCSV(c, utils.ExportFilename("租房管理-房源", "csv"), rows)
+		writeExportRows(c, rows, "租房管理-房源", "csv")
 	}
 }
 

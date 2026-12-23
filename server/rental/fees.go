@@ -1351,7 +1351,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			query = query.Where("payments.id IN ?", selectedIDs)
 		}
 		if empty {
-			writeCSV(c, utils.ExportFilename("租房管理-收款记录", "csv"), rows)
+			writeExportRows(c, rows, "租房管理-收款记录", "csv")
 			return
 		}
 
@@ -1389,7 +1389,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 				reversedState, reversedAt, row.ReverseReason, row.ReversedByName,
 			})
 		}
-		writeCSV(c, utils.ExportFilename("租房管理-收款记录", "csv"), rows)
+		writeExportRows(c, rows, "租房管理-收款记录", "csv")
 	}
 }
 

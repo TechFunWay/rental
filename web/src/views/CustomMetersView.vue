@@ -23,7 +23,8 @@
     <div class="surface rounded-2xl overflow-visible">
       <ListActionBar>
         <button v-if="canEdit" class="btn-ghost" :disabled="!currentMeter" @click="openForm()">录入读数</button>
-        <button class="btn-ghost" :disabled="!rows.length" @click="doExport">导出</button>
+        <button class="btn-ghost" :disabled="!rows.length" @click="doExport()">导出</button>
+        <ExportFieldsButton kind="custom-meters" :disabled="!rows.length" @export="(fields) => doExport(fields)" />
         <button v-if="canEdit && canBill" class="btn-brand" :disabled="!currentMeter" @click="openBatchBill">批量开票</button>
         <span class="ml-auto text-xs text-muted-foreground hidden sm:block">
           金额填了按金额收，否则按（本期-上期）× 单价
@@ -159,6 +160,7 @@ import FilterPanel from '../components/FilterPanel.vue'
 import ListActionBar from '../components/ListActionBar.vue'
 import DateField from '../components/DateField.vue'
 import Modal from '../components/Modal.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
@@ -307,9 +309,16 @@ function allocExportCells(r: CustomMeterReading): string[] {
     : (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${money(s.amount)} 元`).join('；')
   return [mode, heads, detail, String(photoCounts[r.period] || 0)]
 }
-function doExport() {
-  const header = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注', '分摊方式', '分摊人数', '分摊明细', '照片数']
-  const lines = filteredRows.value.map((r) => [r.period, num(r.now), num(r.last), num(Math.max(0, r.now - r.last)), num(currentMeter.value?.price || 0), money(rowAmount(r)), r.read_at || '', (r.note || '').replace(/[\r\n]/g, ' '), ...allocExportCells(r)])
+function doExport(fields?: string[]) {
+  const allHeader = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注', '分摊方式', '分摊人数', '分摊明细', '照片数']
+  const allLines = filteredRows.value.map((r) => [r.period, num(r.now), num(r.last), num(Math.max(0, r.now - r.last)), num(currentMeter.value?.price || 0), money(rowAmount(r)), r.read_at || '', (r.note || '').replace(/[\r\n]/g, ' '), ...allocExportCells(r)])
+  let header = allHeader
+  let lines = allLines
+  if (fields?.length) {
+    const indexes = allHeader.map((h, i) => (fields.includes(h) ? i : -1)).filter((i) => i >= 0)
+    header = indexes.map((i) => allHeader[i])
+    lines = allLines.map((row) => indexes.map((i) => row[i] ?? ''))
+  }
   const csv = [header, ...lines].map((cols) => cols.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n')
   const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
   const a = document.createElement('a')

@@ -11,6 +11,8 @@ export interface MeterExportParams {
   floor?: string
   room_id?: number
   ids?: number[]
+  /** 自选导出字段（导出表头逐字）；不传 = 导出全部字段 */
+  fields?: string[]
 }
 
 export interface PaymentExportParams {
@@ -24,6 +26,8 @@ export interface PaymentExportParams {
   room_id?: number
   /** 勾选导出：只导这些收款记录（2026-12-10 用户要求所有列表支持勾选） */
   ids?: string
+  /** 自选导出字段（导出表头逐字）；不传 = 导出全部字段 */
+  fields?: string[]
 }
 
 function queryOf(params: MeterExportParams | PaymentExportParams) {

@@ -16,4 +16,6 @@ export const SK = {
   // 最近一次抄表使用的账期（YYYY-MM）：水电表常不在一处，先抄水再抄电，
   // 重开弹窗要停在上次抄的月份而不是退回系统当月（2026-10-31 粉丝反馈）。
   meterPeriod: `${P}meter_period`,
+  // 自选导出字段按类型记住（键后缀：bills / rooms / tenants / meters / payments）。
+  exportFieldsPrefix: `${P}export_fields.`,
 } as const

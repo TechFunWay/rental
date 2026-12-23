@@ -39,7 +39,8 @@
         <button v-if="ledgerStore.canEdit('tenants')" class="btn-brand" @click="openCreate">＋ 登记租户</button>
         <!-- 导出：派出所场景按当前筛选条件导出租户（只读操作，查看档即可见）；
              列表勾选了行时优先按勾选导出（2026-12-10 用户要求支持勾选条件）。 -->
-        <button v-if="ledgerStore.canView('tenants')" class="btn-ghost" @click="exportList">导出{{ selectedIds.length ? `（已选 ${selectedIds.length}）` : '' }}</button>
+        <button v-if="ledgerStore.canView('tenants')" class="btn-ghost" @click="exportList()">导出{{ selectedIds.length ? `（已选 ${selectedIds.length}）` : '' }}</button>
+        <ExportFieldsButton v-if="ledgerStore.canView('tenants')" kind="tenants" @export="(fields) => exportList(fields)" />
         <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="router.push({ name: 'ImportTenants' })">导入</button>
         <!-- 粘贴识别：外网不通、登记链接打不开时，租客把资料微信发过来，在这里粘贴识别入库 -->
         <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showPaste = true">粘贴识别</button>
@@ -1124,6 +1125,7 @@ import TenantDepositPhotos from '../components/TenantDepositPhotos.vue'
 import TenantMembersModal from '../components/TenantMembersModal.vue'
 import TenantPasteModal from '../components/TenantPasteModal.vue'
 import LeaseTermChips from '../components/LeaseTermChips.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import ContractPrintModal from '../components/ContractPrintModal.vue'
 import RenewModal from '../components/RenewModal.vue'
 import CheckoutSettlementModal from '../components/CheckoutSettlementModal.vue'
@@ -1269,7 +1271,7 @@ function sortMark(key: string) {
 // 「列表看到什么，导出就是什么」；导出的是全部匹配行（不受分页限制）。
 // 2026-12-10 用户要求：导出列跟随列表勾选的显示列（含楼栋/单元/楼层），
 // 输出 xlsx 便于打印归档；操作列不导出。
-function exportList() {
+function exportList(fields?: string[]) {
   // 导出走「全量租住信息」：表头与导入模板逐字一致，导出的文件可直接修改再导回。
   // 不再只导列表当前勾选的列（那样会丢掉身份证号、紧急联系人等字段）。
   exportTenants({
@@ -1278,6 +1280,7 @@ function exportList() {
     ...roomCascadeParams(cascade.value),
     tag: filterTag.value || undefined,
     ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+    fields: fields?.length ? fields : undefined,
     format: 'xlsx',
   })
 }

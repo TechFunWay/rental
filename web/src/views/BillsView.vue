@@ -41,7 +41,8 @@
       <ListActionBar>
         <button v-if="ledgerStore.canEdit('bills')" class="btn-brand" @click="openGenerate">生成账单</button>
         <button class="btn-ghost" @click="downloadTemplate">下载模板</button>
-        <button class="btn-ghost" @click="doExport">导出{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <button class="btn-ghost" @click="doExport()">导出{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <ExportFieldsButton kind="bills" @export="(fields) => doExport(fields)" />
         <button class="btn-ghost" @click="openBillPdf">生成 PDF{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
         <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
         <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="router.push({ name: 'ImportBills' })">导入</button>
@@ -811,6 +812,7 @@ import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomC
 import TableScroll from '../components/TableScroll.vue'
 import VoucherPicker from '../components/VoucherPicker.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import { useLedgerStore } from '../stores/ledger'
 import { useBusinessConfigStore } from '../stores/businessConfig'
 import { normalizeReceiptSettings, useReceiptStore } from '../stores/receipt'
@@ -1376,7 +1378,7 @@ async function loadRooms() {
   allRooms.value = await getAllRooms()
 }
 
-function doExport() {
+function doExport(fields?: string[]) {
   // 导出与列表使用同一套筛选条件；分页参数不参与，导出全部匹配账单。
   exportBills(undefined, periodFrom.value || undefined, periodTo.value || undefined, {
     bill_type: billType.value || undefined,
@@ -1384,6 +1386,7 @@ function doExport() {
     keyword: keyword.value || undefined,
     ...roomCascadeParams(cascade.value),
     ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+    fields: fields?.length ? fields : undefined,
   })
 }
 

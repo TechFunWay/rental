@@ -102,6 +102,11 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 		} else {
 			rows = [][]string{tenantExportColumns()}
 		}
+		// 字段选择先校验，未知字段要在写「导出成功」审计之前拒绝。
+		if _, err := selectExportColumns(c, rows[:1]); err != nil {
+			response.ErrorBadRequest(c, err.Error())
+			return
+		}
 		ledgerIDs := append([]uint{}, visibleLedgerIDs(c)...)
 
 		// v0.6.0：只导本次请求可见台账内的租户；没有可见台账时只剩表头。
@@ -111,11 +116,7 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 				LedgerIDs: ledgerIDs,
 				Result:    "success",
 			})
-			if strings.EqualFold(c.Query("format"), "xlsx") {
-				writeXLSX(c, utils.ExportFilename("租房管理-租户名单", "xlsx"), rows)
-				return
-			}
-			writeCSV(c, utils.ExportFilename("租房管理-租户名单", "csv"), rows)
+			writeExportRows(c, rows, "租房管理-租户名单", c.Query("format"))
 			return
 		}
 		if keyword != "" {
@@ -201,11 +202,7 @@ func handleTenantsExport(db *gorm.DB) gin.HandlerFunc {
 		} else {
 			logTenantExportAudit(db, c, tenantExportAuditAction, auditDetail)
 		}
-		if strings.EqualFold(c.Query("format"), "xlsx") {
-			writeXLSX(c, utils.ExportFilename("租房管理-租户名单", "xlsx"), rows)
-			return
-		}
-		writeCSV(c, utils.ExportFilename("租房管理-租户名单", "csv"), rows)
+		writeExportRows(c, rows, "租房管理-租户名单", c.Query("format"))
 	}
 }
 

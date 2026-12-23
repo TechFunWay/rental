@@ -27,7 +27,8 @@
     <div class="surface rounded-2xl overflow-visible">
       <!-- 功能按钮行：表格卡片顶部 -->
       <ListActionBar>
-        <button type="button" class="btn-ghost" @click="exportList">导出记录{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <button type="button" class="btn-ghost" @click="exportList()">导出记录{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
+        <ExportFieldsButton kind="payments" @export="(fields) => exportList(fields)" />
         <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedCount }} 条
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
@@ -231,6 +232,7 @@ import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
 import TableScroll from '../components/TableScroll.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
+import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { exportPayments } from '../api/rentalP1'
 import {
@@ -401,13 +403,14 @@ function sortMark(key: string) {
 
 // 导出全部匹配记录（不受分页限制），筛选参数与列表逐项一致。
 // 导出收款记录：勾选了行就只导勾选的，未勾选按筛选导全部。
-function exportList() {
+function exportList(fields?: string[]) {
   exportPayments({
     period_from: periodFrom.value || undefined,
     period_to: periodTo.value || undefined,
     keyword: keyword.value,
     ...roomCascadeParams(cascade.value),
     ids: selectedIds.value.length ? selectedIds.value.join(',') : undefined,
+    fields: fields?.length ? fields : undefined,
   })
 }
 
