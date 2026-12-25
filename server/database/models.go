@@ -98,6 +98,10 @@ type SecurityQuestion struct {
 	Answer2   string
 	Question3 string
 	Answer3   string
+	// Items 保存自定义数量的安全问题（JSON 数组，答案同样为 bcrypt 哈希）。
+	// 老数据没有这一列时回退到 Question1-3，最多 6 组；前 3 组同步写回老列，
+	// 保证旧版本或旧客户端仍可读取与找回。
+	Items     string `gorm:"type:text;default:''"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

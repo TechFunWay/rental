@@ -46,6 +46,12 @@
         <button class="btn-ghost" @click="openBillPdf">生成 PDF{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
         <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
         <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="router.push({ name: 'ImportBills' })">导入</button>
+        <button
+          v-if="ledgerStore.canFull('bills') && selectedIds.length"
+          class="btn-ghost text-destructive"
+          :disabled="batchRunning"
+          @click="batchDeleteSelected"
+        >批量删除（{{ selectedIds.length }}）</button>
         <span v-if="selectedIds.length" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedIds.length }} 张
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="selectedIds = []">清空</button>
@@ -777,6 +783,23 @@
       confirm-type="danger"
       @confirm="confirmState.action?.()"
     />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
     <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" />
     <PaymentReverseModal v-model="showReverse" :payment="reverseTarget" @done="onPaymentReversed" />
 
@@ -789,9 +812,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { RouterLink } from 'vue-router'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
 import DateField from '../components/DateField.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import MeterReadingModal from '../components/MeterReadingModal.vue'
@@ -806,6 +829,7 @@ import ListActionBar from '../components/ListActionBar.vue'
 import SelectionCheckbox from '../components/SelectionCheckbox.vue'
 import TableActionColumn from '../components/TableActionColumn.vue'
 import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Pagination from '../components/Pagination.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
@@ -836,13 +860,14 @@ import {
 } from '../utils/billing'
 import { billTypeLabel, coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel, cycleMonths, payCycleOptions, type PayCycle } from '../utils/cycle'
 import {
-  arrearsOf, billExtraSignedAmount, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
+  arrearsOf, batchDeleteBills, billExtraSignedAmount, carryInOf, createBill, currentPeriod, deleteBill, deleteCustomOrder, downloadTemplate, exportBills, fmtMoney,
   generateBills, getAllRooms, getBillDetail, getBillReceipts, getBills, getFeeItems, getRooms, isArrears,
   payableOf, payBill, payCustomOrder,
   PAY_METHOD_OPTIONS, type PayMethod, type PayExtras, previewBill, updateBill, updateCustomOrder,
   type Bill, type BillExtraItemInput, type BillItemDetail, type FeeItem, type PropertyMeta, type ReceiptEntry, type RoomView, type SortOrder,
 } from '../api/rental'
 
+const route = useRoute()
 const router = useRouter()
 const ledgerStore = useLedgerStore()
 const businessConfigStore = useBusinessConfigStore()
@@ -1174,9 +1199,37 @@ function resetFilters() {
   status.value = ''
   keyword.value = ''
   cascade.value = emptyRoomCascade()
-  if (!cascadeChanged) load(1)
+  if (Object.keys(route.query).length > 0) {
+    void router.replace({ query: {} })
+  } else if (!cascadeChanged) {
+    load(1)
+  }
   filterRef.value?.collapse()
 }
+
+// 支持从首页总览带筛选进入（本月应收/已收/欠缴、历史欠缴、提醒与最近账单）
+function applyRouteQuery() {
+  const q = route.query
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  const month = (v: unknown) => {
+    const m = text(v)
+    return /^\d{4}-\d{2}$/.test(m) ? m : ''
+  }
+  periodFrom.value = month(q.period_from)
+  periodTo.value = month(q.period_to)
+  const st = text(q.status)
+  status.value = ['arrears', 'unpaid', 'partial', 'paid'].includes(st) ? st : ''
+  const bt = text(q.bill_type)
+  const cycle = payCycleOptions.find((o) => o.value === bt)
+  billType.value = cycle ? cycle.value : ''
+  keyword.value = text(q.keyword)
+}
+
+watch(() => route.query, () => {
+  applyRouteQuery()
+  clearSelection()
+  load(1)
+})
 
 function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
@@ -1990,7 +2043,30 @@ function remove(b: Bill) {
   }
 }
 
+// ---------- 批量删除账单（2026-12-25 用户需求） ----------
+// 已有收款记录或已收金额、来源账单已转移、已有收款的自定义订单都会跳过并说明原因；
+// 其余账单（含无收款的自定义订单）正常删除。
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
+
+function batchDeleteSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除账单结果',
+    action: '删除',
+    unit: '张',
+    confirmMessage: `确定删除选中的 ${ids.length} 张账单？已有收款记录或已收金额、来源账单已转移、已有收款的自定义订单不能删除，将跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteBills(ids)),
+    onDone: async () => {
+      clearSelection()
+      await load(page.value)
+    },
+  })
+}
+
 onMounted(async () => {
+  applyRouteQuery()
   billingDefaults.value = await fetchBillingDefaults()
   try {
     const res = await getFeeItems()

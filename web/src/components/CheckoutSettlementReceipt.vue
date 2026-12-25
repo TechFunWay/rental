@@ -133,6 +133,7 @@ interface Settlement {
   room_label: string
   move_out_date: string
   confirmed_at: string
+  property_fee?: number
   charges_total: number
   credits_total: number
   refund_amount: number

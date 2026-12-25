@@ -108,19 +108,23 @@
         安全问题已设置，可用于找回密码
       </div>
 
-      <p class="text-sm text-muted-foreground mb-4">{{ hasQuestions ? '修改安全问题，忘记密码时用于身份验证。' : '设置三组安全问题，忘记密码时用于身份验证。' }}</p>
+      <p class="text-sm text-muted-foreground mb-4">{{ hasQuestions ? '修改安全问题，忘记密码时用于身份验证。' : '设置安全问题，忘记密码时用于身份验证。' }}可设置 1–6 组，默认 3 组。</p>
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        <div v-for="n in 3" :key="n" class="space-y-3">
+        <div v-for="(item, idx) in qa" :key="idx" class="space-y-3">
           <div>
-            <label class="block text-sm font-medium text-foreground mb-1.5">问题 {{ n }}</label>
-            <input v-model="qa[n - 1].q" type="text" class="input-field" :placeholder="`安全问题 ${n}`" />
+            <div class="mb-1.5 flex items-center justify-between">
+              <label class="block text-sm font-medium text-foreground">问题 {{ idx + 1 }}</label>
+              <button v-if="qa.length > 1" type="button" class="text-xs text-rose-600 hover:underline dark:text-rose-400" @click="removeQuestion(idx)">移除</button>
+            </div>
+            <input v-model="item.q" type="text" class="input-field" :placeholder="`安全问题 ${idx + 1}`" />
           </div>
           <div>
-            <label class="block text-sm font-medium text-foreground mb-1.5">答案 {{ n }}</label>
-            <input v-model="qa[n - 1].a" type="text" class="input-field" :placeholder="`答案 ${n}`" />
+            <label class="block text-sm font-medium text-foreground mb-1.5">答案 {{ idx + 1 }}</label>
+            <input v-model="item.a" type="text" class="input-field" :placeholder="`答案 ${idx + 1}`" />
           </div>
         </div>
       </div>
+      <button v-if="qa.length < 6" type="button" class="btn-secondary mt-3 text-sm" @click="addQuestion">＋ 增加一组安全问题</button>
       <p v-if="secMsg" :class="secSuccess ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" class="text-sm mt-4">{{ secMsg }}</p>
       <button @click="handleSetQuestions" :disabled="secLoading" class="btn-brand mt-4">{{ secLoading ? '保存中...' : (hasQuestions ? '修改安全问题' : '设置安全问题') }}</button>
     </section>
@@ -128,11 +132,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { changePassword, getCurrentUser, regenerateAPIKey } from '../api/auth'
-import { getSecurityQuestions, setSecurityQuestions } from '../api/security'
+import { getSecurityQuestions, setSecurityQuestionsList } from '../api/security'
 import { passwordValidationError } from '../utils/password'
 
 const authStore = useAuthStore()
@@ -147,11 +151,19 @@ const pwdMsg = ref('')
 const pwdSuccess = ref(false)
 
 const hasQuestions = ref(false)
-const qa = reactive([
+const qa = ref<{ q: string; a: string }[]>([
   { q: '', a: '' },
   { q: '', a: '' },
   { q: '', a: '' },
 ])
+
+function addQuestion() {
+  if (qa.value.length < 6) qa.value.push({ q: '', a: '' })
+}
+
+function removeQuestion(idx: number) {
+  if (qa.value.length > 1) qa.value.splice(idx, 1)
+}
 const secLoading = ref(false)
 const secMsg = ref('')
 const secSuccess = ref(false)
@@ -177,9 +189,16 @@ onMounted(async () => {
     const res = await getSecurityQuestions()
     if (res.data?.code === 0 && res.data.data?.has_questions) {
       hasQuestions.value = true
-      qa[0].q = res.data.data.question1 || ''
-      qa[1].q = res.data.data.question2 || ''
-      qa[2].q = res.data.data.question3 || ''
+      const list: string[] = Array.isArray(res.data.data.questions) ? res.data.data.questions : []
+      if (list.length > 0) {
+        qa.value = list.map((q) => ({ q, a: '' }))
+      } else {
+        qa.value = [
+          { q: res.data.data.question1 || '', a: '' },
+          { q: res.data.data.question2 || '', a: '' },
+          { q: res.data.data.question3 || '', a: '' },
+        ]
+      }
     }
   } catch {}
 })
@@ -226,7 +245,7 @@ async function handleSetQuestions() {
   secLoading.value = true
   secMsg.value = ''
   try {
-    const res = await setSecurityQuestions(qa[0].q, qa[0].a, qa[1].q, qa[1].a, qa[2].q, qa[2].a)
+    const res = await setSecurityQuestionsList(qa.value.map((item) => ({ question: item.q, answer: item.a })))
     if (res.data?.code === 0) {
       secMsg.value = hasQuestions.value ? '安全问题修改成功' : '安全问题设置成功'
       secSuccess.value = true

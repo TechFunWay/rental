@@ -105,8 +105,12 @@ type Room struct {
 	WaterMode            string   `gorm:"default:''" json:"-"` // Deprecated: 见类型注释
 	WaterPrice           float64  `gorm:"default:0" json:"-"`  // Deprecated: 见类型注释
 	WaterMonthlyFee      float64  `gorm:"default:0" json:"-"`  // Deprecated: 见类型注释
-	ElecPrice            float64  `gorm:"default:0" json:"elec_price"`
-	GasPrice             float64  `gorm:"default:0" json:"gas_price"`
+	// WaterPriceOverride 是房源级水费单价覆盖（2026-12-24 粉丝反馈：房源导入
+	// 没有水费单价列，批量导入的房子只能跟全局默认）。用独立的可空字段而
+	// 不复用遗留的 WaterPrice，避免老库里 0.2.2 之前的旧值突然生效。
+	WaterPriceOverride *float64 `gorm:"default:null" json:"water_price_override,omitempty"`
+	ElecPrice          float64  `gorm:"default:0" json:"elec_price"`
+	GasPrice           float64  `gorm:"default:0" json:"gas_price"`
 	// 峰谷分时电价（2026-10-20 粉丝反馈）：分表装的是双读数峰谷表时开启。
 	// ElecTou=true 后开票/抄表按峰、谷两路读数各自单价计费；ElecPrice 在
 	// TOU 房里仍保留，作为未启用分时或切换前的单一电价备份。
@@ -1001,7 +1005,7 @@ func registerBillingConfigs() {
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: "rental_pay_day", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,
 		Default: "0", Group: "billing", Label: "缴费日（每月几号）",
-		Description: "默认缴费日（每月 1-28 号，0=不提醒）；租户可单独设置",
+		Description: "默认缴费日（每月 1-31 号，当月没有这一天按月末算；0=不提醒）；租户可单独设置",
 	})
 	sysconfig.RegisterConfig(sysconfig.ConfigDef{
 		Key: "rental_remind_days", Scope: sysconfig.ScopeSystem, Type: sysconfig.TypeInt,

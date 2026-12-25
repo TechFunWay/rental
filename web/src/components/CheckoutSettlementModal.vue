@@ -120,10 +120,11 @@
           <label class="block"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">燃气费</span><input v-model.number="form.gas_fee" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" @input="form.auto_calc_fees = false" /></label>
           <label class="block"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">租金</span><input v-model.number="form.rent_fee" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" /></label>
           <label class="block"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">违约金</span><input v-model.number="form.penalty_fee" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" /></label>
+          <label class="block"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">物业费</span><input v-model.number="form.property_fee" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" /></label>
           <label class="block"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">维修费</span><input v-model.number="form.repair_fee" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" /></label>
           <label class="block sm:col-span-2"><span class="mb-1 block text-[11px] font-medium text-muted-foreground">抵扣额（其他已确认可减退项）</span><input v-model.number="form.offset_amount" type="number" min="0" :step="amountInputStep()" class="input-field" :placeholder="formatMoney(0)" /></label>
         </div>
-        <p class="mt-1.5 text-[10px] leading-4 text-muted-foreground">应退 = 实收押金 + 抵扣额 − 水费 − 电费 − 燃气费 − 租金 − 违约金 − 维修费；小于 0 时记为应补。</p>
+        <p class="mt-1.5 text-[10px] leading-4 text-muted-foreground">应退 = 实收押金 + 抵扣额 − 水费 − 电费 − 燃气费 − 租金 − 违约金 − 物业费 − 维修费；小于 0 时记为应补。</p>
       </section>
 
       <section class="rounded-xl border border-border bg-muted/30 p-2.5 sm:p-3">
@@ -285,6 +286,7 @@ const form = ref({
   gas_fee: 0,
   rent_fee: 0,
   penalty_fee: 0,
+  property_fee: 0,
   repair_fee: 0,
   offset_amount: 0,
   allow_multi_tenant: false,
@@ -344,6 +346,7 @@ function applySuggestions(data: Preview, resetExtras = false) {
   form.value.rent_fee = data.suggested?.rent || 0
   if (resetExtras) {
     form.value.penalty_fee = 0
+    form.value.property_fee = 0
     form.value.repair_fee = 0
     form.value.offset_amount = 0
     form.value.allow_multi_tenant = false
@@ -523,7 +526,7 @@ const amountOf = (v: unknown): number => (typeof v === 'number' && Number.isFini
 
 const totals = computed(() => {
   const f = form.value
-  const charges = round2(amountOf(f.water_fee) + amountOf(f.electricity_fee) + amountOf(f.gas_fee) + amountOf(f.rent_fee) + amountOf(f.penalty_fee) + amountOf(f.repair_fee))
+  const charges = round2(amountOf(f.water_fee) + amountOf(f.electricity_fee) + amountOf(f.gas_fee) + amountOf(f.rent_fee) + amountOf(f.penalty_fee) + amountOf(f.property_fee) + amountOf(f.repair_fee))
   const credits = round2(amountOf(f.deposit_received) + amountOf(f.offset_amount))
   return { charges, credits, refund: round2(Math.max(0, credits - charges)), due: round2(Math.max(0, charges - credits)) }
 })
@@ -545,7 +548,7 @@ async function confirmSettlement() {
       return
     }
     // 空输入是 ''：提交前按 0 归一，避免后端 float64 绑定失败（「参数错误」）。
-    for (const key of ['deposit_received', 'water_fee', 'electricity_fee', 'gas_fee', 'rent_fee', 'penalty_fee', 'repair_fee', 'offset_amount'] as const) {
+    for (const key of ['deposit_received', 'water_fee', 'electricity_fee', 'gas_fee', 'rent_fee', 'penalty_fee', 'property_fee', 'repair_fee', 'offset_amount'] as const) {
       form.value[key] = amountOf(form.value[key])
     }
     const response = await request.post<ApiEnvelope<Preview>>(`/api/rental/tenants/${tenant.id}/checkout-settlement/confirm`, {

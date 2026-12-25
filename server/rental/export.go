@@ -331,6 +331,7 @@ func setupExportRoutes(admin *gin.RouterGroup, db *gorm.DB) {
 	backupAdmin.POST("/rental/exports", handleCreateExport(db))
 	backupAdmin.GET("/rental/exports/:name/download", handleDownloadExport(db))
 	backupAdmin.DELETE("/rental/exports/:name", handleDeleteExport(db))
+	backupAdmin.POST("/rental/exports/batch-delete", handleBatchDeleteExport(db))
 }
 
 // handleListExports 列出存档，并回带当前配置（前端配置区直接用这份数据渲染）。
@@ -416,6 +417,37 @@ func handleDeleteExport(db *gorm.DB) gin.HandlerFunc {
 		}
 		audit.Log(db, c, "export_delete", "export", 0, name)
 		response.Success(c, gin.H{"ok": true})
+	}
+}
+
+// handleBatchDeleteExport 批量删除导出存档（2026-12-25）：逐个删除并汇总，
+// 不存在的写进失败明细，不影响其余存档删除。
+func handleBatchDeleteExport(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		names, ok := bindBatchNames(c, "请选择要删除的导出存档")
+		if !ok {
+			return
+		}
+		res := newBatchResult(len(names))
+		dir := exportsDir()
+		for _, name := range names {
+			if !exportNamePattern.MatchString(name) {
+				res.addFailure(0, name, "文件名无效，已跳过")
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				if os.IsNotExist(err) {
+					res.addFailure(0, name, "导出存档不存在或已被删除")
+				} else {
+					logger.Error("删除导出存档失败 %s: %v", name, err)
+					res.addFailure(0, name, "删除失败，请稍后重试")
+				}
+				continue
+			}
+			res.Success++
+			audit.Log(db, c, "export_delete", "export", 0, name)
+		}
+		response.Success(c, res)
 	}
 }
 

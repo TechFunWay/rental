@@ -30,6 +30,16 @@ export function toggleUserStatus(id: number) {
   return request.put(`/api/users/${id}/status`)
 }
 
+/** 批量删除用户（2026-12-25）：自己/超管/最后管理员/有业务数据等会被拦下并给出原因。 */
+export function batchDeleteUsers(ids: number[]) {
+  return request.post('/api/users/batch-delete', { ids })
+}
+
+/** 批量启用/禁用用户：status 1 启用，0 禁用。 */
+export function batchSetUserStatus(ids: number[], status: 0 | 1) {
+  return request.post('/api/users/batch-status', { ids, status })
+}
+
 export function resetUserPassword(id: number, newPassword: string) {
   return request.put(`/api/users/${id}/password`, { new_password: newPassword })
 }

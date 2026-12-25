@@ -87,6 +87,7 @@ type CheckoutSettlement struct {
 	GasFee              float64 `gorm:"default:0" json:"gas_fee"`
 	RentFee             float64 `gorm:"default:0" json:"rent_fee"`
 	PenaltyFee          float64 `gorm:"default:0" json:"penalty_fee"`
+	PropertyFee         float64 `gorm:"default:0" json:"property_fee"`
 	RepairFee           float64 `gorm:"default:0" json:"repair_fee"`
 	OffsetAmount        float64 `gorm:"default:0" json:"offset_amount"`
 	ChargesTotal        float64 `gorm:"default:0" json:"charges_total"`
@@ -189,6 +190,7 @@ type checkoutSettlementConfirmRequest struct {
 	GasFee           float64               `json:"gas_fee"`
 	RentFee          float64               `json:"rent_fee"`
 	PenaltyFee       float64               `json:"penalty_fee"`
+	PropertyFee      float64               `json:"property_fee"`
 	RepairFee        float64               `json:"repair_fee"`
 	OffsetAmount     float64               `json:"offset_amount"`
 	AllowMultiTenant bool                  `json:"allow_multi_tenant"`
@@ -360,11 +362,11 @@ func handleCheckoutSettlementConfirm(db *gorm.DB) gin.HandlerFunc {
 				TenantName: current.Name, RoomNo: room.RoomNo, RoomLabel: roomLocationLabel(*room), MoveOutDate: moveOut,
 				DepositDeclared: round2(current.Deposit), DepositReceived: round2(req.DepositReceived),
 				WaterFee: round2(req.WaterFee), ElectricityFee: round2(req.ElectricityFee), GasFee: round2(req.GasFee), RentFee: round2(req.RentFee),
-				PenaltyFee: round2(req.PenaltyFee), RepairFee: round2(req.RepairFee), OffsetAmount: round2(req.OffsetAmount),
+				PenaltyFee: round2(req.PenaltyFee), PropertyFee: round2(req.PropertyFee), RepairFee: round2(req.RepairFee), OffsetAmount: round2(req.OffsetAmount),
 				FinalReading: finalReading, SharedRoom: preview.SharedRoom, SharedTenants: preview.SharedTenantNames,
 				UnsettledBillsTotal: preview.OutstandingTotal, Note: req.Note, ConfirmedAt: now,
 			}
-			row.ChargesTotal = round2(row.WaterFee + row.ElectricityFee + row.GasFee + row.RentFee + row.PenaltyFee + row.RepairFee)
+			row.ChargesTotal = round2(row.WaterFee + row.ElectricityFee + row.GasFee + row.RentFee + row.PenaltyFee + row.PropertyFee + row.RepairFee)
 			row.CreditsTotal = round2(row.DepositReceived + row.OffsetAmount)
 			row.RefundAmount = round2(math.Max(0, row.CreditsTotal-row.ChargesTotal))
 			row.DueAmount = round2(math.Max(0, row.ChargesTotal-row.CreditsTotal))
@@ -441,7 +443,7 @@ func validateCheckoutSettlementAmounts(req *checkoutSettlementConfirmRequest) st
 		value float64
 	}{
 		{"实收押金", req.DepositReceived}, {"水费", req.WaterFee}, {"电费", req.ElectricityFee}, {"燃气费", req.GasFee},
-		{"租金", req.RentFee}, {"违约金", req.PenaltyFee}, {"维修费", req.RepairFee}, {"抵扣额", req.OffsetAmount},
+		{"租金", req.RentFee}, {"违约金", req.PenaltyFee}, {"物业费", req.PropertyFee}, {"维修费", req.RepairFee}, {"抵扣额", req.OffsetAmount},
 	}
 	for _, item := range values {
 		if math.IsNaN(item.value) || math.IsInf(item.value, 0) || item.value < 0 {
@@ -1162,7 +1164,7 @@ func checkoutBillEligibleForTenant(bill Bill, tenant *Tenant, shared bool) bool 
 }
 
 func checkoutSettlementItems(settlement *CheckoutSettlement, userID uint) []CheckoutSettlementItem {
-	return []CheckoutSettlementItem{
+	items := []CheckoutSettlementItem{
 		{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: feeKeyRent, Name: "租金", Kind: checkoutItemKindCharge, Amount: settlement.RentFee, SortOrder: 10},
 		{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: feeKeyWater, Name: "水费", Kind: checkoutItemKindCharge, Amount: settlement.WaterFee, SortOrder: 20},
 		{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: feeKeyElec, Name: "电费", Kind: checkoutItemKindCharge, Amount: settlement.ElectricityFee, SortOrder: 30},
@@ -1172,6 +1174,10 @@ func checkoutSettlementItems(settlement *CheckoutSettlement, userID uint) []Chec
 		{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: feeKeyDeposit, Name: "实收押金", Kind: checkoutItemKindCredit, Amount: settlement.DepositReceived, Detail: "退租结算可退押金", SortOrder: 60},
 		{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: "offset", Name: "抵扣额", Kind: checkoutItemKindCredit, Amount: settlement.OffsetAmount, Detail: "已确认的其他抵扣", SortOrder: 70},
 	}
+	if settlement.PropertyFee > 0 {
+		items = append(items, CheckoutSettlementItem{UserID: userID, LedgerID: settlement.LedgerID, SettlementID: settlement.ID, FeeKey: "property", Name: "物业费", Kind: checkoutItemKindCharge, Amount: settlement.PropertyFee, SortOrder: 45})
+	}
+	return items
 }
 
 func isDuplicateCheckoutSettlement(err error) bool {

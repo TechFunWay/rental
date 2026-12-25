@@ -12,7 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"smallgo/server/audit"
 	"smallgo/server/database"
+	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/utils"
 )
@@ -31,6 +33,8 @@ func setupCustomMeterRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/custom-meter-readings", view, handleCustomReadingList(db))
 	api.POST("/rental/custom-meter-readings", edit, handleCustomReadingUpsert(db))
 	api.DELETE("/rental/custom-meter-readings/:id", full, handleCustomReadingDelete(db))
+	// 批量删除自定义表读数（2026-12-25）：逐条复核台账 full 权限，删后重算受影响表的上期链。
+	api.POST("/rental/custom-meter-readings/batch-delete", full, handleCustomReadingBatchDelete(db))
 	api.GET("/rental/custom-meter-allocations", view, handleCustomMeterAllocationList(db))
 }
 
@@ -397,6 +401,103 @@ func handleCustomReadingDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		response.Success(c, gin.H{"id": id})
+	}
+}
+
+// handleCustomReadingBatchDelete 批量删除自定义表读数。与单条删除同一口径：
+// 只删读数，删除后按账期重算受影响自定义表的「上期读数」链。
+func handleCustomReadingBatchDelete(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ids, ok := bindBatchIDs(c, "请选择要删除的读数记录")
+		if !ok {
+			return
+		}
+		var rows []CustomMeterReading
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&rows).Error; err != nil {
+				response.ErrorInternal(c, "查询读数记录失败")
+				return
+			}
+		}
+		byID := make(map[uint]CustomMeterReading, len(rows))
+		meterIDSet := make(map[uint]struct{}, len(rows))
+		for _, r := range rows {
+			byID[r.ID] = r
+			meterIDSet[r.MeterID] = struct{}{}
+		}
+		meterNames := make(map[uint]string, len(meterIDSet))
+		if len(meterIDSet) > 0 {
+			meterIDs := make([]uint, 0, len(meterIDSet))
+			for id := range meterIDSet {
+				meterIDs = append(meterIDs, id)
+			}
+			var meters []CustomMeter
+			if err := db.Select("id", "name").Where("id IN ?", meterIDs).Find(&meters).Error; err == nil {
+				for _, m := range meters {
+					meterNames[m.ID] = m.Name
+				}
+			}
+		}
+		permReason := make(map[uint]string, len(rows))
+		for _, r := range rows {
+			permReason[r.ID] = batchLedgerPermReason(db, c, r.LedgerID, ModuleMeters, PermFull)
+		}
+
+		res := newBatchResult(len(ids))
+		toDelete := make([]uint, 0, len(rows))
+		for _, id := range ids {
+			rec, exists := byID[id]
+			if !exists {
+				res.addFailure(id, "", "读数记录不存在或无权操作")
+				continue
+			}
+			name := strings.TrimSpace(meterNames[rec.MeterID] + " " + rec.Period)
+			if reason := permReason[id]; reason != "" {
+				res.addFailure(rec.ID, batchDisplayName(name, rec.ID), reason)
+				continue
+			}
+			toDelete = append(toDelete, id)
+		}
+
+		type chainKey struct {
+			meterID  uint
+			ledgerID uint
+		}
+		if len(toDelete) > 0 {
+			chains := make(map[chainKey]struct{})
+			err := withImmediateTx(db, func(tx *gorm.DB) error {
+				for _, id := range toDelete {
+					rec := byID[id]
+					result := tx.Where("id = ? AND org_id = ?", rec.ID, rec.LedgerID).Delete(&CustomMeterReading{})
+					if result.Error != nil {
+						return result.Error
+					}
+					if result.RowsAffected == 0 {
+						name := strings.TrimSpace(meterNames[rec.MeterID] + " " + rec.Period)
+						res.addFailure(rec.ID, batchDisplayName(name, rec.ID), "记录不存在或已被删除")
+						continue
+					}
+					chains[chainKey{meterID: rec.MeterID, ledgerID: rec.LedgerID}] = struct{}{}
+					res.addSuccess(rec.ID)
+				}
+				// 删除完成后对受影响的表按账期重算上期读数链。
+				for key := range chains {
+					if err := recalculateCustomMeterReadingChain(tx, key.meterID, key.ledgerID); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				logger.Error("批量删除自定义表读数失败: %v", err)
+				response.ErrorInternal(c, "批量删除读数失败")
+				return
+			}
+		}
+		audit.Log(db, c, "rental_custom_meter_reading_batch_delete", "custom_meter_reading", 0,
+			fmt.Sprintf("批量删除自定义表读数：共 %d 条，成功 %d 条，未删除 %d 条；请求 ID：%v", res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, res)
 	}
 }
 

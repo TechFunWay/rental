@@ -70,6 +70,9 @@ func setupBillRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 沿账期重算一遍。只动结转额与应缴，不动本期费用与收款流水。
 	api.POST("/rental/bills/carryover/recalc", edit, handleCarryoverRecalc(db))
 	api.DELETE("/rental/bills/:id", full, handleBillDelete(db))
+	// 批量删除账单（2026-12-25）：逐张复核收款/转移/自定义订单条件，可删的删、
+	// 不可删的跳过并写明原因。
+	api.POST("/rental/bills/batch-delete", full, handleBillBatchDelete(db))
 }
 
 // handleBillUnsettledCount 返回当前可见台账内全部未结清账单数量。
@@ -3246,39 +3249,7 @@ func handleBillDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		err := withImmediateTx(db, func(tx *gorm.DB) error {
-			bill, err := loadBillForImmediateWrite(tx, c, initial.ID, initial.LedgerID)
-			if err != nil {
-				return err
-			}
-			if err := ensureBillWritableTx(tx, bill, "删除"); err != nil {
-				return err
-			}
-			// 收款流水与已收金额都是资金事实；删除前必须在立即事务内复检，
-			// 避免并发收款后仍把账单和流水一起级联删除。
-			_, paymentCount, err := billPaymentTotal(tx, bill.ID, bill.LedgerID)
-			if err != nil {
-				return err
-			}
-			if paymentCount > 0 || bill.PaidAmount > feeTolerance {
-				return newBillWriteError("已有收款记录或已收金额的账单不能删除")
-			}
-			result := tx.Delete(bill)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return gorm.ErrRecordNotFound
-			}
-			// 明细与流水按账单 ID 级联清理，同时限定台账，避免误删跨台账孤儿行。
-			iq, _ := scopeLedger(tx.Where("bill_id = ?", bill.ID), c)
-			if err := iq.Delete(&BillItem{}).Error; err != nil {
-				return err
-			}
-			pq, _ := scopeLedger(tx.Where("bill_id = ?", bill.ID), c)
-			if err := pq.Delete(&Payment{}).Error; err != nil {
-				return err
-			}
-			return cleanupCustomMeterAllocationsWithoutBills(tx, bill.LedgerID, bill.Period)
+			return deleteBillInTx(tx, c, initial)
 		})
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -3294,6 +3265,182 @@ func handleBillDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		response.Success(c, nil)
+	}
+}
+
+// deleteBillInTx 删除普通账单（单条与批量共用）：先复核自定义订单/转移状态，
+// 再复检收款流水与已收金额，最后级联清理明细与流水。
+func deleteBillInTx(tx *gorm.DB, c *gin.Context, initial *Bill) error {
+	bill, err := loadBillForImmediateWrite(tx, c, initial.ID, initial.LedgerID)
+	if err != nil {
+		return err
+	}
+	if err := ensureBillWritableTx(tx, bill, "删除"); err != nil {
+		return err
+	}
+	// 收款流水与已收金额都是资金事实；删除前必须在立即事务内复检，
+	// 避免并发收款后仍把账单和流水一起级联删除。
+	_, paymentCount, err := billPaymentTotal(tx, bill.ID, bill.LedgerID)
+	if err != nil {
+		return err
+	}
+	if paymentCount > 0 || bill.PaidAmount > feeTolerance {
+		return newBillWriteError("已有收款记录或已收金额的账单不能删除")
+	}
+	result := tx.Delete(bill)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	// 明细与流水按账单 ID 级联清理，同时限定台账，避免误删跨台账孤儿行。
+	iq, _ := scopeLedger(tx.Where("bill_id = ?", bill.ID), c)
+	if err := iq.Delete(&BillItem{}).Error; err != nil {
+		return err
+	}
+	pq, _ := scopeLedger(tx.Where("bill_id = ?", bill.ID), c)
+	if err := pq.Delete(&Payment{}).Error; err != nil {
+		return err
+	}
+	return cleanupCustomMeterAllocationsWithoutBills(tx, bill.LedgerID, bill.Period)
+}
+
+// deleteBillOrCustomOrderInTx 批量删除账单时使用：自定义订单走合并欠账专用删除
+// 逻辑（无有效收款才可删、删后来源单恢复并重算结转），普通账单走 deleteBillInTx。
+func deleteBillOrCustomOrderInTx(tx *gorm.DB, c *gin.Context, initial *Bill) error {
+	bill, err := loadBillForImmediateWrite(tx, c, initial.ID, initial.LedgerID)
+	if err != nil {
+		return err
+	}
+	custom, err := isCustomOrderBillID(tx, bill.ID)
+	if err != nil {
+		return err
+	}
+	if custom || strings.HasPrefix(bill.Remark, customOrderRemarkPrefix) {
+		return deleteCustomOrderInTx(tx, bill)
+	}
+	return deleteBillInTx(tx, c, initial)
+}
+
+// deleteCustomOrderInTx 删除合并欠账/自定义订单（与 handleCustomOrderDelete 同一套
+// 校验），供批量删除复用。
+func deleteCustomOrderInTx(tx *gorm.DB, current *Bill) error {
+	if target, transferred, err := customOrderTransferTarget(tx, current.ID); err != nil {
+		return err
+	} else if transferred {
+		return customOrderBadRequest(fmt.Sprintf("自定义订单已转移到 %d，不能删除", target))
+	}
+	var links []CustomOrderSource
+	if err := tx.Where("custom_order_bill_id = ? AND org_id = ?", current.ID, current.LedgerID).
+		Order("source_bill_id ASC").Find(&links).Error; err != nil {
+		return err
+	}
+	var paymentCount int64
+	if err := tx.Model(&Payment{}).Where("bill_id = ? AND org_id = ? AND reversed_at IS NULL", current.ID, current.LedgerID).
+		Count(&paymentCount).Error; err != nil {
+		return err
+	}
+	if paymentCount > 0 || current.PaidAmount > feeTolerance {
+		return customOrderBadRequest("已有收款记录的自定义订单不能删除")
+	}
+	if err := tx.Where("custom_order_bill_id = ? AND org_id = ?", current.ID, current.LedgerID).
+		Delete(&CustomOrderSource{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("bill_id = ? AND org_id = ?", current.ID, current.LedgerID).
+		Delete(&BillItem{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("bill_id = ? AND org_id = ?", current.ID, current.LedgerID).
+		Delete(&Payment{}).Error; err != nil {
+		return err
+	}
+	result := tx.Where("id = ? AND org_id = ? AND paid_amount <= ?", current.ID, current.LedgerID, feeTolerance).
+		Delete(&Bill{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return customOrderBadRequest("已有收款记录的自定义订单不能删除")
+	}
+	// 删除后来源单恢复活跃，从最早来源账期重建结转，恢复被合并打断的链。
+	sourceIDs := customOrderSourceIDs(links)
+	if len(sourceIDs) > 0 {
+		var earliestSourcePeriod string
+		if err := tx.Model(&Bill{}).Where("id IN ?", sourceIDs).
+			Order("period ASC").Limit(1).Pluck("period", &earliestSourcePeriod).Error; err != nil {
+			return err
+		}
+		if earliestSourcePeriod != "" {
+			roomForCarryover := Room{ID: current.RoomID, LedgerID: current.LedgerID}
+			if _, err := recalcCarryoverFrom(tx, &roomForCarryover, earliestSourcePeriod); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// handleBillBatchDelete 批量删除账单：逐张按单条删除的保护条件处理，
+// 已收款、来源已转移、自定义订单有收款等情况写进失败明细并跳过。
+func handleBillBatchDelete(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ids, ok := bindBatchIDs(c, "请选择要删除的账单")
+		if !ok {
+			return
+		}
+		var bills []Bill
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&bills).Error; err != nil {
+				response.ErrorInternal(c, "查询账单失败")
+				return
+			}
+		}
+		byID := make(map[uint]Bill, len(bills))
+		for _, b := range bills {
+			byID[b.ID] = b
+		}
+		permReason := make(map[uint]string, len(bills))
+		for _, b := range bills {
+			permReason[b.ID] = batchLedgerPermReason(db, c, b.LedgerID, ModuleBills, PermFull)
+		}
+		res := newBatchResult(len(ids))
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			for _, id := range ids {
+				bill, exists := byID[id]
+				if !exists {
+					res.addFailure(id, "", "账单不存在或无权操作")
+					continue
+				}
+				name := strings.TrimSpace(fmt.Sprintf("%s %s", bill.RoomNo, bill.Period))
+				if name == "" {
+					name = batchDisplayName("", bill.ID)
+				}
+				if reason := permReason[id]; reason != "" {
+					res.addFailure(id, name, reason)
+					continue
+				}
+				if err := deleteBillOrCustomOrderInTx(tx, c, &bill); err != nil {
+					if reason, handled := batchBusinessReason(err); handled {
+						res.addFailure(id, name, reason)
+						continue
+					}
+					return err
+				}
+				res.addSuccess(id)
+			}
+			return nil
+		})
+		if err != nil {
+			logger.Error("批量删除账单失败: %v", err)
+			response.ErrorInternal(c, "批量删除账单失败")
+			return
+		}
+		audit.Log(db, c, "rental_bill_batch_delete", "bill", 0,
+			fmt.Sprintf("批量删除账单：共 %d 张，成功 %d 张，未删除 %d 张；请求 ID：%v", res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, res)
 	}
 }
 

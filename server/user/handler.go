@@ -666,6 +666,9 @@ func RegisterRoutes(publicGroup *gin.RouterGroup, optionalAuthGroup *gin.RouterG
 	adminGroup.PUT("/users/:id", userPerm, handleUpdateUser(db))
 	adminGroup.DELETE("/users/:id", userPerm, handleDeleteUser(db))
 	adminGroup.PUT("/users/:id/status", userPerm, handleToggleStatus(db))
+	// 批量操作（2026-12-25）：勾选多个用户一次删除/启用/禁用，逐条带失败原因。
+	adminGroup.POST("/users/batch-delete", userPerm, handleBatchDeleteUsers(db))
+	adminGroup.POST("/users/batch-status", userPerm, handleBatchSetUserStatus(db))
 	adminGroup.PUT("/users/:id/password", userPerm, handleResetPassword(db))
 
 	// 超管专属（设超管、给管理员授权）与权限自述。

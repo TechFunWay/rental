@@ -4,6 +4,7 @@ package rental
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -151,16 +152,24 @@ func setupTenantRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 首期账单状态同时暴露租户与账单信息，两个模块都必须有查看权；
 	// requireModule 会把可见台账逐步收窄到两者的交集。
 	api.GET("/rental/tenants/:id/first-bill-status", view, requireModule(db, ModuleBills, PermView), handleFirstBillStatus(db))
+	// 租户详情统计（2026-12-25）：资料 + 入住天数 + 每月账单/水电/交租记录。
+	// 同时含账单与收款金额，权限与首期账单同口径：租户查看 + 账单查看。
+	api.GET("/rental/tenants/:id/overview", view, requireModule(db, ModuleBills, PermView), handleTenantOverview(db))
 	api.POST("/rental/tenants", edit, handleTenantCreate(db))
 	api.PUT("/rental/tenants/:id", edit, handleTenantUpdate(db))
 	api.POST("/rental/tenants/:id/checkout", edit, handleTenantCheckout(db))
 	api.DELETE("/rental/tenants/:id", full, handleTenantDelete(db))
+	// 批量删除租户（2026-12-25）：逐条走与单条相同的保护判断（退租结算单、
+	// 已收款账单/流水、押金单凭证都会拦下并写明原因）。
+	api.POST("/rental/tenants/batch-delete", full, handleTenantBatchDelete(db))
 	// 粘贴识别（外网不通时的录入路径，见 tenant_parse.go）：解析不写库、只读档；
 	// 批量入库会整批写库，按 CSV 导入同口径的单台账完全档。
 	api.POST("/rental/tenants/parse-text", view, handleTenantTextParse())
 	api.POST("/rental/tenants/batch", requireLedgerModule(db, ModuleTenants, PermFull), handleTenantsBatch(db))
 	// 独立退租结算单：模型与路由都在新文件注册，避免挤占租户 CRUD 的职责。
 	setupCheckoutSettlementRoutes(api, db)
+	// 换房（转房）：一键完成旧房结算 + 资料迁移 + 新房首期按天账单。
+	setupTenantTransferRoutes(api, db)
 	// 入住押金单/入住收据：只读聚合租户、房源、抬头与首期账单。
 	setupCheckinReceiptRoutes(api, db)
 }
@@ -957,24 +966,7 @@ func handleTenantDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		err := withImmediateTx(db, func(tx *gorm.DB) error {
-			var current Tenant
-			if err := tx.First(&current, tenant.ID).Error; err != nil {
-				return err
-			}
-			if current.LedgerID != tenant.LedgerID {
-				return errDeleteTargetChanged
-			}
-			if err := deleteTenantDependenciesTx(tx, &current); err != nil {
-				return err
-			}
-			result := tx.Delete(&current)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return errDeleteTargetChanged
-			}
-			return nil
+			return deleteTenantInTx(tx, tenant)
 		})
 		if err != nil {
 			handleDeleteTransactionError(c, "租户不存在", "删除租户失败", err)
@@ -982,6 +974,88 @@ func handleTenantDelete(db *gorm.DB) gin.HandlerFunc {
 		}
 		flushFileCleanupOutbox(db)
 		response.Success(c, nil)
+	}
+}
+
+// deleteTenantInTx 在事务内删除租户档案及其合同/附件等依赖；单条与批量共用。
+func deleteTenantInTx(tx *gorm.DB, tenant *Tenant) error {
+	var current Tenant
+	if err := tx.First(&current, tenant.ID).Error; err != nil {
+		return err
+	}
+	if current.LedgerID != tenant.LedgerID {
+		return errDeleteTargetChanged
+	}
+	if err := deleteTenantDependenciesTx(tx, &current); err != nil {
+		return err
+	}
+	result := tx.Delete(&current)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errDeleteTargetChanged
+	}
+	return nil
+}
+
+// handleTenantBatchDelete 批量删除租户：有退租结算单/已收款账单/押金单凭证的租户
+// 逐条跳过并写明原因，其余在同一事务内删除。
+func handleTenantBatchDelete(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ids, ok := bindBatchIDs(c, "请选择要删除的租户")
+		if !ok {
+			return
+		}
+		var tenants []Tenant
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&tenants).Error; err != nil {
+				response.ErrorInternal(c, "查询租户失败")
+				return
+			}
+		}
+		byID := make(map[uint]Tenant, len(tenants))
+		for _, t := range tenants {
+			byID[t.ID] = t
+		}
+		permReason := make(map[uint]string, len(tenants))
+		for _, t := range tenants {
+			permReason[t.ID] = batchLedgerPermReason(db, c, t.LedgerID, ModuleTenants, PermFull)
+		}
+		res := newBatchResult(len(ids))
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			for _, id := range ids {
+				tenant, exists := byID[id]
+				if !exists {
+					res.addFailure(id, "", "租户不存在或无权操作")
+					continue
+				}
+				name := batchDisplayName(tenant.Name, tenant.ID)
+				if reason := permReason[id]; reason != "" {
+					res.addFailure(id, name, reason)
+					continue
+				}
+				if err := deleteTenantInTx(tx, &tenant); err != nil {
+					if reason, handled := batchBusinessReason(err); handled {
+						res.addFailure(id, name, reason)
+						continue
+					}
+					return err
+				}
+				res.addSuccess(id)
+			}
+			return nil
+		})
+		if err != nil {
+			logger.Error("批量删除租户失败: %v", err)
+			response.ErrorInternal(c, "批量删除租户失败")
+			return
+		}
+		flushFileCleanupOutbox(db)
+		audit.Log(db, c, "rental_tenant_batch_delete", "tenant", 0,
+			fmt.Sprintf("批量删除租户：共 %d 人，成功 %d 人，未删除 %d 人；请求 ID：%v", res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, res)
 	}
 }
 

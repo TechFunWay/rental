@@ -29,6 +29,13 @@
       <ListActionBar>
         <button type="button" class="btn-ghost" @click="exportList()">导出记录{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
         <ExportFieldsButton kind="payments" @export="(fields) => exportList(fields)" />
+        <button
+          v-if="canReverse && selectedCount > 0"
+          type="button"
+          class="btn-ghost text-destructive"
+          :disabled="batchRunning"
+          @click="openBatchReverse"
+        >批量撤回（已选 {{ selectedCount }}）</button>
         <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedCount }} 条
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
@@ -213,6 +220,46 @@
       <p class="mt-2 text-[11px] leading-relaxed text-muted-foreground">凭证只在收款记录与账单详情里可见，不会打进收据，也不会出现在租户端。</p>
     </Modal>
     <PaymentReverseModal v-model="showReverse" :payment="reverseTarget" @done="onReversed" />
+
+    <!-- 批量撤回收款（2026-12-25 用户需求）：统一填一个撤回理由，逐笔按单条口径撤回 -->
+    <Modal v-model="showBatchReverse" :title="`批量撤回收款（已选 ${selectedCount} 条）`">
+      <div class="space-y-3">
+        <div class="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+          确认后会对选中的 {{ selectedCount }} 笔收款统一用下面的理由撤回：能撤回的账单会恢复为未收状态并重算后续结转；已撤回或无权撤回的记录会跳过，结果里会列出原因。原收款流水保留不删除。
+        </div>
+        <div>
+          <label for="batch-payment-reverse-reason" class="text-xs font-semibold text-muted-foreground block mb-1.5">撤回理由 *</label>
+          <textarea
+            id="batch-payment-reverse-reason"
+            v-model="batchReverseReason"
+            class="input-field min-h-[72px] text-base sm:text-sm"
+            rows="3"
+            maxlength="200"
+            placeholder="例如：点错账单 / 重复登记 / 金额录错"
+            :disabled="batchRunning"
+          />
+          <div class="mt-1 flex flex-wrap items-center gap-1.5">
+            <button v-for="hint in batchReverseHints" :key="hint" type="button" class="badge !px-2 !py-1 text-[11px] bg-muted text-muted-foreground hover:text-foreground" :disabled="batchRunning" @click="batchReverseReason = hint">{{ hint }}</button>
+            <span class="ml-auto text-[10px] text-muted-foreground tabular-nums">{{ batchReverseReason.length }}/200</span>
+          </div>
+        </div>
+        <p v-if="batchReverseError" class="text-sm text-destructive" role="alert">{{ batchReverseError }}</p>
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="btn-ghost flex-1" @click="showBatchReverse = false">取消</button>
+          <button type="button" class="btn-brand flex-1" :disabled="batchRunning" @click="submitBatchReverse">{{ batchRunning ? '撤回中…' : '确定撤回' }}</button>
+        </div>
+      </div>
+    </Modal>
+
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
@@ -222,11 +269,13 @@ import { RouterLink } from 'vue-router'
 import DateField from '../components/DateField.vue'
 import Modal from '../components/Modal.vue'
 import PaymentReverseModal from '../components/PaymentReverseModal.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ListActionBar from '../components/ListActionBar.vue'
 import SelectionCheckbox from '../components/SelectionCheckbox.vue'
 import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Pagination from '../components/Pagination.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
@@ -236,6 +285,7 @@ import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { exportPayments } from '../api/rentalP1'
 import {
+  batchReversePayments,
   fetchPaymentVoucherBlob,
   getAllRooms,
   getPaymentVouchers,
@@ -340,6 +390,50 @@ function openReverse(p: PaymentRecord) {
 }
 function onReversed() {
   void load(page.value)
+}
+
+// ---------- 批量撤回收款（2026-12-25 用户需求） ----------
+// 页内先填统一理由，再直接调批量接口（不再叠一层确认）；结果弹窗列出成功笔数与
+// 每笔未撤回的原因（如已撤回、跨台账异常）。
+const { result: batchResult, running: batchRunning, runNow: runBatchNow } = useBatchAction()
+const showBatchReverse = ref(false)
+const batchReverseReason = ref('')
+const batchReverseError = ref('')
+const batchReverseHints = ['点错账单', '重复登记', '金额录错']
+
+function openBatchReverse() {
+  if (!selectedCount.value || batchRunning.value) return
+  batchReverseReason.value = ''
+  batchReverseError.value = ''
+  showBatchReverse.value = true
+}
+
+async function submitBatchReverse() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  const reason = batchReverseReason.value.trim()
+  if (!reason) {
+    batchReverseError.value = '请填写撤回理由'
+    return
+  }
+  if ([...reason].length > 200) {
+    batchReverseError.value = '撤回理由不能超过 200 个字'
+    return
+  }
+  batchReverseError.value = ''
+  showBatchReverse.value = false
+  const requestId = `batch-reverse-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  await runBatchNow({
+    title: '批量撤回收款结果',
+    action: '撤回',
+    unit: '笔',
+    confirmMessage: '',
+    run: async () => batchResultOf(await batchReversePayments(ids, reason, requestId)),
+    onDone: async () => {
+      clearSelection()
+      await load(page.value)
+    },
+  })
 }
 
 const showVouchers = ref(false)

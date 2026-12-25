@@ -460,6 +460,8 @@ func setupFeeRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.GET("/rental/payments/export", paymentView, handlePaymentExport(db))
 	// 撤回收款要回到操作前状态（重算已收/状态/结转），属于账单写权限。
 	api.POST("/rental/payments/:id/reverse", handlePaymentReverse(db))
+	// 批量撤回收款（2026-12-25）：统一理由，逐笔按单条撤回口径处理并返回失败明细。
+	api.POST("/rental/payments/batch-reverse", handlePaymentBatchReverse(db))
 	api.GET("/rental/analytics", requireModule(db, ModuleAnalytics, PermView), handleAnalytics(db))
 	api.GET("/rental/analytics/report", requireModule(db, ModuleAnalytics, PermView), handleAnalyticsReport(db))
 }

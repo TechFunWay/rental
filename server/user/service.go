@@ -832,6 +832,30 @@ func ToggleUserStatus(db *gorm.DB, userID uint) error {
 	})
 }
 
+// SetUserStatus 把用户设为指定状态（1 启用 / 0 禁用），已是目标状态视为成功。
+// 批量启用/禁用使用；管理员保护与 ToggleUserStatus 同一套（ensureAdminRemains）。
+func SetUserStatus(db *gorm.DB, userID uint, status int) error {
+	if status != 0 && status != 1 {
+		return errors.New("无效的用户状态")
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var target database.User
+		if err := tx.First(&target, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserNotFound
+			}
+			return err
+		}
+		if err := ensureAdminRemains(tx, target, nil, &status); err != nil {
+			return err
+		}
+		if target.Status == status {
+			return nil
+		}
+		return tx.Model(&target).Update("status", status).Error
+	})
+}
+
 func DeleteUser(db *gorm.DB, userID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var target database.User

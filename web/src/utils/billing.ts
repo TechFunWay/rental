@@ -41,7 +41,7 @@ export interface BillingDefaults {
   gasPrice: number
   /** 默认缴费周期 */
   payCycle: PayCycle
-  /** 默认缴费日（1-28，0=不提醒） */
+  /** 默认缴费日（1-31，0=不提醒） */
   payDay: number
   /** 默认提前提醒天数 */
   remindDays: number
@@ -91,7 +91,7 @@ export async function fetchBillingDefaults(): Promise<BillingDefaults> {
       elecValleyPrice: toNumber(String(d.elec_valley_price), defaultBilling.elecValleyPrice),
       gasPrice: toNumber(String(d.gas_price), defaultBilling.gasPrice),
       payCycle: normalizeCycle(d.pay_cycle),
-      payDay: Number.isFinite(payDay) && payDay >= 0 && payDay <= 28 ? payDay : defaultBilling.payDay,
+      payDay: Number.isFinite(payDay) && payDay >= 0 && payDay <= 31 ? payDay : defaultBilling.payDay,
       remindDays: Number.isFinite(remindDays) && remindDays >= 0 ? remindDays : defaultBilling.remindDays,
       // 表种开关：服务端只在显式配置过时才回键，缺省按启用（不能写成 === true
       // 那种严格判断，否则老台账会被误判成「已关闭」而隐藏整块抄表输入）。
@@ -140,10 +140,10 @@ export function priceUnit(kind: MeterKind): string {
   return `元/${meterUnit(kind)}`
 }
 
-/** 缴费日文案：1-28 → "每月N号"，0 → "未设缴费日" */
+/** 缴费日文案：1-31 → "每月N号"，0 → "未设缴费日" */
 export function payDayText(payDay: number | undefined | null): string {
   const d = Number(payDay || 0)
-  return d >= 1 && d <= 28 ? `每月${d}号` : '未设缴费日'
+  return d >= 1 && d <= 31 ? `每月${d}号` : '未设缴费日'
 }
 
 // ---------- 租户级解析 ----------
@@ -223,7 +223,7 @@ export function tenantBillingSummary(t: BillingLike | null | undefined, d: Billi
   // 整单按周期出账时把「整单」标出来：同为季付，账单是按月出还是按季出，
   // 房东看到的提醒节奏完全不同，摘要里必须能区分（2026-12-01 粉丝反馈）。
   if (t?.cycle_billing && cycleMonths(r.payCycle) > 1) parts.push('整单按周期')
-  if (r.payDay >= 1 && r.payDay <= 28) parts.push(`${payDayText(r.payDay)}收`)
+  if (r.payDay >= 1 && r.payDay <= 31) parts.push(`${payDayText(r.payDay)}收`)
   parts.push(`提前 ${r.remindDays} 天提醒`)
   return parts.join(' · ')
 }
@@ -234,7 +234,7 @@ export function roomBillingSummary(b: RoomBilling | null | undefined): string {
   const parts = [`${waterModeLabel(b.water_mode)} ${waterAmountText(b.water_mode, b.water_amount)}`]
   parts.push(cycleLabel(b.pay_cycle))
   if (b.cycle_billing && cycleMonths(b.pay_cycle) > 1) parts.push('整单按周期')
-  if (b.pay_day >= 1 && b.pay_day <= 28) parts.push(`${payDayText(b.pay_day)}收`)
+  if (b.pay_day >= 1 && b.pay_day <= 31) parts.push(`${payDayText(b.pay_day)}收`)
   return parts.join(' · ')
 }
 
@@ -244,7 +244,7 @@ export function globalBillingText(d: BillingDefaults): string {
     `水费按吨 ${waterAmountText('meter', d.waterMeterPrice)}`,
     `包月 ${waterAmountText('monthly', d.waterMonthlyFee)}`,
     cycleLabel(d.payCycle),
-    d.payDay >= 1 && d.payDay <= 28 ? `${payDayText(d.payDay)}收` : '不设缴费日',
+    d.payDay >= 1 && d.payDay <= 31 ? `${payDayText(d.payDay)}收` : '不设缴费日',
     `提前 ${d.remindDays} 天提醒`,
   ]
   return parts.join(' · ')

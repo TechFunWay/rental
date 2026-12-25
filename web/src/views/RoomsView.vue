@@ -46,6 +46,11 @@
         <button class="btn-ghost" @click="exportRooms()">导出房源{{ selectedCount ? `（已选 ${selectedCount}）` : '' }}</button>
         <ExportFieldsButton kind="rooms" @export="(fields) => exportRooms(fields)" />
         <button v-if="ledgerStore.canFull('rooms')" class="btn-ghost" @click="router.push({ name: 'ImportRooms' })">导入</button>
+        <template v-if="ledgerStore.canFull('rooms') && selectedCount > 0">
+          <button class="btn-ghost text-destructive" :disabled="batchRunning" @click="batchDeleteSelected">批量删除（{{ selectedCount }}）</button>
+          <button class="btn-ghost" :disabled="batchRunning" @click="batchArchiveSelected">批量归档（{{ selectedCount }}）</button>
+          <button class="btn-ghost" :disabled="batchRunning" @click="batchRestoreSelected">批量恢复（{{ selectedCount }}）</button>
+        </template>
         <span v-if="selectedCount" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedCount }} 套
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
@@ -593,13 +598,31 @@
       confirm-type="danger"
       @confirm="confirmState.action?.()"
     />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import TagInput from '../components/TagInput.vue'
 import Modal from '../components/Modal.vue'
@@ -608,6 +631,7 @@ import ListActionBar from '../components/ListActionBar.vue'
 import SelectionCheckbox from '../components/SelectionCheckbox.vue'
 import TableActionColumn from '../components/TableActionColumn.vue'
 import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Pagination from '../components/Pagination.vue'
 import TableScroll from '../components/TableScroll.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
@@ -631,12 +655,13 @@ import {
   type BillingDefaults,
 } from '../utils/billing'
 import {
-  archiveRoom, createRoom, deleteRoom, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney, restoreRoom,
+  archiveRoom, batchArchiveRooms, batchDeleteRooms, batchRestoreRooms, createRoom, deleteRoom, exportRooms as exportRoomsApi, fetchRoomApplyQRCodeBlob, fmtMoney, restoreRoom,
   getAllRooms, getRoomApplyLink, roomApplyQRCodeDownloadUrl,
   getRoomApplications, getRooms, updateRoom,
   type HouseType, type Room, type RoomApplyLink, type RoomView, type SortOrder,
 } from '../api/rental'
 
+const route = useRoute()
 const router = useRouter()
 const ledgerStore = useLedgerStore()
 const rooms = ref<RoomView[]>([])
@@ -720,9 +745,28 @@ function resetFilters() {
   filterTag.value = ''
   status.value = ''
   cascade.value = emptyRoomCascade()
-  if (!cascadeChanged) load(1)
+  if (Object.keys(route.query).length > 0) {
+    void router.replace({ query: {} })
+  } else if (!cascadeChanged) {
+    load(1)
+  }
   filterRef.value?.collapse()
 }
+
+// 支持从首页总览带筛选进入（如「在租 / 空闲」卡片、房源总数卡片）
+function applyRouteQuery() {
+  const q = route.query
+  const s = typeof q.status === 'string' ? q.status : ''
+  status.value = ['occupied', 'vacant', 'archived'].includes(s) ? s : ''
+  keyword.value = typeof q.keyword === 'string' ? q.keyword : ''
+}
+
+// 同一页面内通过菜单回到 /admin/rooms（无 query）时清掉上一条首页带来的筛选
+watch(() => route.query, () => {
+  applyRouteQuery()
+  clearSelection()
+  load(1)
+})
 
 function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
@@ -1224,7 +1268,64 @@ function restore(r: RoomView) {
   }
 }
 
+// ---------- 批量操作（2026-12-25 用户需求）：勾选多套一次删除 / 归档 / 恢复 ----------
+// 每一步都走后端逐间校验：能处理的处理，不能处理的由结果弹窗列出名称与原因。
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
+
+async function reloadAfterRoomBatch() {
+  clearSelection()
+  await load(page.value)
+  await loadAllRooms()
+}
+
+function batchDeleteSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除房源结果',
+    action: '删除',
+    unit: '套',
+    confirmMessage: `确定删除选中的 ${ids.length} 套房源？仍有在租租户、存在账单记录或历史押金/结算记录的房源不会删除，将跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteRooms(ids)),
+    onDone: reloadAfterRoomBatch,
+  })
+}
+
+function batchArchiveSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量归档房源结果',
+    action: '归档',
+    unit: '套',
+    confirmTitle: '批量归档房源',
+    confirmText: '确定归档',
+    confirmMessage: `确定归档选中的 ${ids.length} 套房源？归档后默认列表和下拉都不显示，历史账单、收款与抄表记录全部保留；仍有在租租户的房源会跳过并说明原因。`,
+    danger: false,
+    run: async () => batchResultOf(await batchArchiveRooms(ids)),
+    onDone: reloadAfterRoomBatch,
+  })
+}
+
+function batchRestoreSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量恢复房源结果',
+    action: '恢复',
+    unit: '套',
+    confirmTitle: '批量恢复房源',
+    confirmText: '确定恢复',
+    confirmMessage: `确定恢复选中的 ${ids.length} 套房源到正常列表？同小区、同楼栋、同单元同房号已有其他房源的会跳过并说明原因。`,
+    danger: false,
+    run: async () => batchResultOf(await batchRestoreRooms(ids)),
+    onDone: reloadAfterRoomBatch,
+  })
+}
+
 onMounted(async () => {
+  applyRouteQuery()
   billingDefaults.value = await fetchBillingDefaults()
   loadAllRooms()
   load(1)

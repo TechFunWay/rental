@@ -26,6 +26,16 @@
         <button class="btn-ghost" :disabled="!rows.length" @click="doExport()">导出</button>
         <ExportFieldsButton kind="custom-meters" :disabled="!rows.length" @export="(fields) => doExport(fields)" />
         <button v-if="canEdit && canBill" class="btn-brand" :disabled="!currentMeter" @click="openBatchBill">批量开票</button>
+        <button
+          v-if="canFull && selectedCount > 0"
+          class="btn-ghost text-destructive"
+          :disabled="batchRunning"
+          @click="batchDeleteSelected"
+        >批量删除（已选 {{ selectedCount }}）</button>
+        <span v-if="selectedCount > 0" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          已选 {{ selectedCount }} 条
+          <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="clearSelection">清空</button>
+        </span>
         <span class="ml-auto text-xs text-muted-foreground hidden sm:block">
           金额填了按金额收，否则按（本期-上期）× 单价
         </span>
@@ -35,6 +45,9 @@
         <table class="w-full text-sm">
           <thead>
             <tr class="border-b border-border text-left text-xs text-muted-foreground">
+              <th v-if="canFull" class="py-2.5 px-2 text-center">
+                <SelectionCheckbox label="选择本页全部读数" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+              </th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">账期</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">本期读数</th>
               <th class="py-2.5 px-3 font-medium whitespace-nowrap">上期读数</th>
@@ -49,10 +62,13 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loading"><td colspan="11" class="py-8 text-center text-muted-foreground">加载中…</td></tr>
-            <tr v-else-if="!currentMeter"><td colspan="11" class="py-8 text-center text-muted-foreground">请先选择一个自定义表</td></tr>
-            <tr v-else-if="!filteredRows.length"><td colspan="11" class="py-8 text-center text-muted-foreground">该表暂无读数记录</td></tr>
-            <tr v-for="r in filteredRows" :key="r.id" class="border-b border-border/60">
+            <tr v-if="loading"><td :colspan="canFull ? 12 : 11" class="py-8 text-center text-muted-foreground">加载中…</td></tr>
+            <tr v-else-if="!currentMeter"><td :colspan="canFull ? 12 : 11" class="py-8 text-center text-muted-foreground">请先选择一个自定义表</td></tr>
+            <tr v-else-if="!filteredRows.length"><td :colspan="canFull ? 12 : 11" class="py-8 text-center text-muted-foreground">该表暂无读数记录</td></tr>
+            <tr v-for="r in filteredRows" :key="r.id" class="border-b border-border/60" :class="isSelected(r.id) ? 'bg-brand-500/[0.06]' : ''">
+              <td v-if="canFull" class="py-2.5 px-2 text-center">
+                <SelectionCheckbox :label="`选择 ${r.period} 读数`" :checked="isSelected(r.id)" @change="toggle(r.id)" />
+              </td>
               <td class="py-2.5 px-3 whitespace-nowrap">{{ r.period }}</td>
               <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ num(r.now) }}</td>
               <td class="py-2.5 px-3 tabular-nums text-muted-foreground whitespace-nowrap">{{ num(r.last) }}</td>
@@ -149,6 +165,23 @@
     </Modal>
 
     <ConfirmDialog v-model="confirmState.show" title="删除读数" :message="confirmState.message" confirm-type="danger" @confirm="confirmState.action?.()" />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
@@ -162,9 +195,14 @@ import DateField from '../components/DateField.vue'
 import Modal from '../components/Modal.vue'
 import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
 import {
+  batchDeleteCustomMeterReadings,
   getCustomMeters, getCustomMeterReadings, upsertCustomMeterReading, deleteCustomMeterReading,
   getCustomMeterAllocations, getMeterPhotos, uploadMeterPhotos, deleteMeterPhoto, fetchMeterPhotoBlob,
   generateBillsForRooms, type CustomMeter, type CustomMeterAllocation, type CustomMeterReading, type MeterPhoto,
@@ -215,6 +253,8 @@ const filteredRows = computed(() => rows.value.filter((r) => {
   if (periodTo.value && r.period > periodTo.value) return false
   return true
 }))
+// 列表勾选（2026-12-25）：跨筛选保留，批量删除按勾选提交，删后重算受影响表的上期链。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle, toggleAllPage, clear: clearSelection } = useTableSelection(filteredRows)
 
 function num(v: number | undefined | null) { return Number(v || 0).toFixed(2).replace(/\.00$/, '') }
 function money(v: number) { return Number(v || 0).toFixed(2) }
@@ -231,6 +271,7 @@ async function loadMeters() {
 }
 
 async function loadReadings() {
+  clearSelection()
   if (!meterID.value) { rows.value = []; allocations.value = []; return }
   loading.value = true
   try {
@@ -295,6 +336,25 @@ function askDelete(r: CustomMeterReading) {
     try { await deleteCustomMeterReading(r.id); toast('已删除'); await loadReadings() } catch { toast('删除失败', 'error') }
   }
   confirmState.show = true
+}
+
+// ---------- 批量删除读数（2026-12-25 用户需求） ----------
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
+
+function batchDeleteSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除读数结果',
+    action: '删除',
+    unit: '条',
+    confirmMessage: `确定删除选中的 ${ids.length} 条读数？删除后会按账期重算该自定义表后续的「上期读数」；已不存在或无权删除的记录会跳过并说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteCustomMeterReadings(ids)),
+    onDone: async () => {
+      await loadReadings()
+    },
+  })
 }
 
 // ---- 导出 ----

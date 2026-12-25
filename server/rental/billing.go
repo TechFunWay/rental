@@ -574,7 +574,12 @@ func effectiveRoomBillingForTenantsWithDefaults(room *Room, tenants []Tenant, de
 		}
 	}
 	if amount <= 0 {
-		amount = defaults.waterAmount(mode)
+		// 房源级水费单价覆盖（按吨口径）优先于全局默认；包月仍取租户/全局。
+		if mode != waterModeMonthly && room != nil && room.WaterPriceOverride != nil && *room.WaterPriceOverride > 0 {
+			amount = *room.WaterPriceOverride
+		} else {
+			amount = defaults.waterAmount(mode)
+		}
 	}
 
 	// 缴费周期：租户显式设置 → 全局默认。
@@ -681,6 +686,9 @@ func waterAmountForModeForTenantsWithDefaults(room *Room, mode string, tenants [
 			return v
 		}
 	}
+	if normalizeWaterMode(mode) != waterModeMonthly && room != nil && room.WaterPriceOverride != nil && *room.WaterPriceOverride > 0 {
+		return *room.WaterPriceOverride
+	}
 	return defaults.waterAmount(mode)
 }
 
@@ -723,7 +731,7 @@ func handleBillingDefaults(db *gorm.DB) gin.HandlerFunc {
 	}
 }
 
-// clampPayDay 把缴费日收进 0-28（0=不提醒，负数按 0 处理）。
+// clampPayDay 把缴费日收进 0-31（0=不提醒，负数按 0 处理）。
 func clampPayDay(day int) int {
 	if day < 0 {
 		return 0
@@ -747,7 +755,7 @@ func validateTenantBilling(waterMode string, waterPrice, waterMonthlyFee float64
 		return "缴费周期无效，应为月付（monthly）、两月付（bimonthly）、季付（quarterly）、半年付（semiannual）或年付（annual）"
 	}
 	if payDay < tenantFollowGlobal || payDay > payDayMax {
-		return "缴费日应为 1-28 号，0 表示不提醒，-1 表示跟随全局默认"
+		return "缴费日应为 1-31 号（当月没有这一天按月末算），0 表示不提醒，-1 表示跟随全局默认"
 	}
 	if remindDays < remindDaysMin || remindDays > remindDaysMax {
 		return "提前提醒天数应为 0-30，-1 表示跟随全局默认"

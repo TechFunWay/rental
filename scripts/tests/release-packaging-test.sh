@@ -33,8 +33,12 @@ assert_contains scripts/build-fnpack.sh 'write_sha256sums'
 assert_contains scripts/build-docker-multi.sh 'write_sha256sums'
 assert_contains scripts/build-all.sh 'techfunways/rental:v${VERSION}'
 
+# 2026-12-16 起默认数据目录改为 compose 同级的 ./data 相对绑定，不再默认用命名卷
 for file in deploy/docker-compose.yml deploy/docker-compose.version.yml deploy/docker-compose.latest.yml; do
-  assert_contains "$file" 'name: techfunway-rental-data'
+  assert_contains "$file" './data:/app/data'
+  if grep -q 'name: techfunway-rental-data' "$file"; then
+    fail "$file 仍默认使用旧命名卷 techfunway-rental-data，应改为 ./data:/app/data"
+  fi
 done
 
 VERSION="$(cat VERSION | tr -d '\n')"

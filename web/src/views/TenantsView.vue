@@ -45,6 +45,12 @@
         <!-- 粘贴识别：外网不通、登记链接打不开时，租客把资料微信发过来，在这里粘贴识别入库 -->
         <button v-if="ledgerStore.canFull('tenants')" class="btn-ghost" @click="showPaste = true">粘贴识别</button>
         <button v-if="ledgerStore.canEdit('bills')" class="btn-ghost" @click="openCustomOrder">合并欠账</button>
+        <button
+          v-if="ledgerStore.canFull('tenants') && selectedIds.length"
+          class="btn-ghost text-destructive"
+          :disabled="batchRunning"
+          @click="batchDeleteSelected"
+        >批量删除（{{ selectedIds.length }}）</button>
         <span v-if="selectedIds.length" class="inline-flex items-center gap-2 text-xs text-muted-foreground">
           已选 {{ selectedIds.length }} 人
           <button type="button" class="!p-0 !text-[11px] text-brand-600 hover:underline dark:text-brand-300" @click="selectedIds = []">清空</button>
@@ -238,7 +244,13 @@
                 <SelectionCheckbox :label="`选择 ${t.name} 租户`" :checked="isSelected(t.id)" @change="toggleSelected(t.id)" />
               </td>
               <td v-if="isVisible('name')" class="py-3 px-4">
-                <div class="font-semibold text-foreground">{{ t.name }}</div>
+                <RouterLink
+                  v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
+                  :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
+                  class="block font-semibold text-brand-600 dark:text-brand-300 hover:underline"
+                  :title="`查看 ${t.name} 的详情与统计`"
+                >{{ t.name }}</RouterLink>
+                <div v-else class="font-semibold text-foreground">{{ t.name }}</div>
               </td>
               <td v-if="isVisible('active')" class="py-3 px-4">
                 <span v-if="t.active" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">在租</span>
@@ -369,6 +381,11 @@
                   <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300 hover:underline" @click="openEdit(t)">编辑</button>
                   <button v-if="ledgerStore.canFull('tenants')" class="text-destructive hover:underline" @click="remove(t)">删除</button>
                   <template #more>
+                    <RouterLink
+                      v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
+                      :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
+                      class="text-brand-600 dark:text-brand-300"
+                    >详情与统计</RouterLink>
                     <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openCheckinReceipts(t)">入住单据</button>
                     <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openFirstBill(t)">首期账单</button>
                     <!-- 住户成员：只登记身份、不参与计费；0 人时也留入口（随时补录） -->
@@ -377,6 +394,7 @@
                     </button>
                     <!-- 续租：老租户续半年/一年是最常见的动作 -->
                     <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300" @click="openRenew(t)">续租</button>
+                    <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-brand-600 dark:text-brand-300" @click="openTransfer(t)">换房</button>
                     <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkoutOnly(t)">退租</button>
                     <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkout(t)">退租结算</button>
                     <button v-else-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills') && t.checkout_settlement_id" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">结算单</button>
@@ -398,7 +416,13 @@
           <div class="flex items-start justify-between gap-2">
             <SelectionCheckbox class="mt-0.5" :label="`选择 ${t.name} 租户`" :checked="isSelected(t.id)" @change="toggleSelected(t.id)" />
             <div class="min-w-0 flex-1">
-              <span class="text-sm font-semibold text-foreground">{{ t.name }}</span>
+              <RouterLink
+                v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
+                :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
+                class="text-sm font-semibold text-brand-600 dark:text-brand-300 underline decoration-dotted underline-offset-2"
+                :title="`查看 ${t.name} 的详情与统计`"
+              >{{ t.name }}</RouterLink>
+              <span v-else class="text-sm font-semibold text-foreground">{{ t.name }}</span>
               <span class="text-[11px] text-muted-foreground ml-1.5 tabular-nums">{{ t.phone || '' }}</span>
               <div v-if="t.tags?.length" class="flex flex-wrap gap-1 mt-1">
                 <span v-for="tag in t.tags" :key="tag" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ tag }}</span>
@@ -453,12 +477,18 @@
               <button v-if="ledgerStore.canEdit('tenants')" class="text-brand-600 dark:text-brand-300" @click="openEdit(t)">编辑</button>
               <button v-if="ledgerStore.canFull('tenants')" class="text-destructive" @click="remove(t)">删除</button>
               <template #more>
+                <RouterLink
+                  v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
+                  :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
+                  class="text-brand-600 dark:text-brand-300"
+                >详情与统计</RouterLink>
                 <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openCheckinReceipts(t)">入住单据</button>
                 <button v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')" class="text-brand-600 dark:text-brand-300" @click="openFirstBill(t)">首期账单</button>
                 <button class="text-brand-600 dark:text-brand-300" @click="openMembers(t)">
                   {{ t.members_count ? `成员 ${t.members_count}` : '成员' }}
                 </button>
                 <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-brand-600 dark:text-brand-300" @click="openRenew(t)">续租</button>
+                <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-brand-600 dark:text-brand-300" @click="openTransfer(t)">换房</button>
                 <button v-if="ledgerStore.canEdit('tenants') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkoutOnly(t)">退租</button>
                 <button v-if="ledgerStore.canEdit('tenants') && ledgerStore.canEdit('bills') && t.active" class="text-amber-600 dark:text-amber-300" @click="checkout(t)">退租结算</button>
                 <button v-else-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills') && t.checkout_settlement_id" class="text-brand-600 dark:text-brand-300" @click="checkout(t)">结算单</button>
@@ -605,7 +635,7 @@
             <div>
               <label class="text-xs text-muted-foreground block mb-1.5">缴费日（几号）</label>
               <input
-                v-model="payDayInput" type="number" min="0" max="28" class="input-field !py-2"
+                v-model="payDayInput" type="number" min="0" max="31" class="input-field !py-2"
                 placeholder="跟随全局"
               />
               <p class="text-[11px] text-muted-foreground mt-1">填了出账日后，出账日优先。</p>
@@ -649,7 +679,7 @@
               : (formWaterMode === 'monthly'
                 ? '水费按每月固定金额计，不抄表；金额留空或 0 = 跟随全局默认'
                 : '水费按用量 × 单价计；单价留空或 0 = 跟随全局默认') }}
-            缴费周期决定固定费（租金/卫生费/管理费）多久收一次；默认水/电/燃气仍按月抄表出账，勾上下面「整单按缴费周期出账」后水电也按周期一次收。缴费日留空或 0 表示不提醒，1-28 号按日提醒。
+            缴费周期决定固定费（租金/卫生费/管理费）多久收一次；默认水/电/燃气仍按月抄表出账，勾上下面「整单按缴费周期出账」后水电也按周期一次收。缴费日留空或 0 表示不提醒，1-31 号按日提醒（当月没有这一天按月末算）。
           </p>
         </div>
         <TenantBillingOverridesCard v-model="form" :room="formRoom" :billing-defaults="billingDefaults" />
@@ -1060,6 +1090,13 @@
       @confirmed="onCheckoutSettlementConfirmed"
     />
 
+    <!-- 换房（转房）：旧房按天结算 + 资料迁移到新房 + 新房首期按天账单 -->
+    <TenantTransferModal
+      v-model="showTransfer"
+      :tenant="transferTenant"
+      @confirmed="onTransferConfirmed"
+    />
+
     <!-- 入住押金单 / 入住收据：保存租户后自动打开，也可从列表补打 -->
     <CheckinReceiptsModal
       v-model="showCheckinReceipts"
@@ -1088,15 +1125,33 @@
       confirm-type="danger"
       @confirm="onConfirm"
     />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useLedgerStore } from '../stores/ledger'
 import { ID_CARD_PATTERN, deriveFromIdCard, genderLabel, idCardHint } from '../utils/id-card'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
 import DateField from '../components/DateField.vue'
 import FilePick from '../components/FilePick.vue'
 import FilterPanel from '../components/FilterPanel.vue'
@@ -1107,6 +1162,7 @@ import SelectionCheckbox from '../components/SelectionCheckbox.vue'
 import TableActionColumn from '../components/TableActionColumn.vue'
 import RowActionMenu from '../components/RowActionMenu.vue'
 import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Pagination from '../components/Pagination.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import RoomSelect from '../components/RoomSelect.vue'
@@ -1129,13 +1185,14 @@ import ExportFieldsButton from '../components/ExportFieldsButton.vue'
 import ContractPrintModal from '../components/ContractPrintModal.vue'
 import RenewModal from '../components/RenewModal.vue'
 import CheckoutSettlementModal from '../components/CheckoutSettlementModal.vue'
+import TenantTransferModal from '../components/TenantTransferModal.vue'
 import CheckinReceiptsModal from '../components/CheckinReceiptsModal.vue'
 import FirstBillGenerateModal from '../components/FirstBillGenerateModal.vue'
 import { getChangeRequestPendingCount } from '../api/tenant'
 import { toast } from '../utils/toast'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import {
-  checkoutTenant, createTenant, deleteAttachment, deleteContract, deleteTenant, downloadAttachment,
+  batchDeleteTenants, createTenant, deleteAttachment, deleteContract, deleteTenant, downloadAttachment,
   downloadContract, exportTenants, fetchAttachmentBlob, fetchContractBlob, getAttachments,
   getContracts, getFeeItems, getAllRooms, getAllTenants, getTenants, getTenantApplications, getTenantMembers, fetchApplicationPhoto,
   getFirstBillStatus,
@@ -1151,6 +1208,7 @@ import {
 import { billingIntervalText, cycleLabel, cycleMonths, normalizeCycle, payCycleOptions, type PayCycle } from '../utils/cycle'
 import { leaseEndDateStr } from '../utils/lease'
 
+const route = useRoute()
 const router = useRouter()
 const ledgerStore = useLedgerStore()
 
@@ -1244,9 +1302,27 @@ function resetFilters() {
   active.value = ''
   filterTag.value = ''
   cascade.value = emptyRoomCascade()
-  if (!cascadeChanged) load(1)
+  if (Object.keys(route.query).length > 0) {
+    void router.replace({ query: {} })
+  } else if (!cascadeChanged) {
+    load(1)
+  }
   filterRef.value?.collapse()
 }
+
+// 支持从首页总览带筛选进入（如「在租租户 / 住户成员 / 在住人数」→ 在租；到期提醒行 → 姓名搜索）
+function applyRouteQuery() {
+  const q = route.query
+  const a = typeof q.active === 'string' ? q.active : ''
+  active.value = a === '1' || a === '0' ? a : ''
+  keyword.value = typeof q.keyword === 'string' ? q.keyword : ''
+}
+
+watch(() => route.query, () => {
+  applyRouteQuery()
+  selectedIds.value = []
+  load(1)
+})
 
 function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
@@ -1965,31 +2041,12 @@ function checkout(t: Tenant) {
   showCheckoutSettlement.value = true
 }
 
-// 明确退租：只办理租户状态变更，随后打开结算预览；结算金额必须由用户另行确认。
+// 退租（2026-12-24 粉丝反馈）：以前点「退租」会先直接调退租接口把房间标成
+// 已退租，再打开结算预览；用户在结算弹窗里点取消/关掉，租户却已经是已退租。
+// 现在统一只打开退租结算弹窗，确认「确认并办理退租」时才在同一个事务里
+// 生成结算单并标记退租；没确认就退出，租户状态保持不变。
 function checkoutOnly(t: Tenant) {
-  askConfirm('办理退租', `确认为租户「${t.name}」办理退租？历史账单不受影响。退租后将自动打开结算预览，请核对并确认结算金额。`, async () => {
-    try {
-      const res = await checkoutTenant(t.id)
-      if (res.data?.code !== 0) {
-        toast(res.data?.message || '退租失败', 'error')
-        return
-      }
-      const checkedOut = (res.data.data || {}) as Partial<Tenant>
-      checkoutSettlementTenant.value = {
-        ...t,
-        ...checkedOut,
-        active: false,
-        move_out_date: checkedOut.move_out_date || t.move_out_date,
-      }
-      toast('已办理退租，请核对结算预览')
-      if (ledgerStore.canView('bills')) showCheckoutSettlement.value = true
-      else toast('当前账号无账单查看权限，暂时无法打开结算预览', 'error')
-      void load(page.value)
-      void loadRooms()
-    } catch {
-      toast('退租失败，请重试', 'error')
-    }
-  })
+  checkout(t)
 }
 
 const showCheckoutSettlement = ref(false)
@@ -2020,6 +2077,19 @@ async function onCheckoutSettlementConfirmed() {
   await loadRooms()
 }
 
+const showTransfer = ref(false)
+const transferTenant = ref<Tenant | null>(null)
+
+function openTransfer(t: Tenant) {
+  transferTenant.value = t
+  showTransfer.value = true
+}
+
+async function onTransferConfirmed() {
+  await load(page.value)
+  await loadRooms()
+}
+
 const showCustomOrder = ref(false)
 
 function openCustomOrder() {
@@ -2040,6 +2110,29 @@ function remove(t: Tenant) {
     toast('已删除')
     await load(page.value)
     await loadRooms()
+  })
+}
+
+// ---------- 批量删除租户（2026-12-25 用户需求） ----------
+// 有退租结算单、已收款账单/流水、押金单凭证的租户由后端逐条拦下并说明原因，
+// 其余正常删除；结果弹窗汇总「共选几个、删了几个、哪几个没删及原因」。
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
+
+function batchDeleteSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除租户结果',
+    action: '删除',
+    unit: '人',
+    confirmMessage: `确定删除选中的 ${ids.length} 位租户？有退租结算单、已收款账单或收款流水、押金单凭证的租户不能删除，将跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteTenants(ids)),
+    onDone: async () => {
+      clearSelection()
+      await load(page.value)
+      await loadRooms()
+    },
   })
 }
 
@@ -2345,6 +2438,7 @@ async function loadFeeItems() {
 }
 
 onMounted(async () => {
+  applyRouteQuery()
   billingDefaults.value = await fetchBillingDefaults()
   await Promise.all([loadRooms(), loadFeeItems()])
   loadTagOptions()

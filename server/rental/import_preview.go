@@ -116,6 +116,8 @@ type tenantImportRow struct {
 	CycleBillingSet    bool
 	ExcludedFeeNames   []string
 	ExcludedFeesSet    bool
+	Rent               float64
+	RentSet            bool
 	Notes              string
 }
 

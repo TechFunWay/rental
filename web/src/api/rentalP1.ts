@@ -48,7 +48,17 @@ export function exportMeterRecords(params: MeterExportParams = {}) {
 }
 
 export function batchDeleteMeterRecords(ids: number[]) {
-  return request.post<{ code: number; message: string; data: { deleted: number } }>(
+  return request.post<{
+    code: number
+    message: string
+    data: {
+      deleted: number
+      total?: number
+      success?: number
+      success_ids?: number[]
+      failed?: { id: number; name: string; reason: string }[]
+    }
+  }>(
     withLedgerUrl('/api/rental/meter-records/batch-delete'),
     { ids },
   )

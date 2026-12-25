@@ -26,9 +26,15 @@
 
     <!-- Step 2: security questions -->
     <form v-else-if="step === 2" @submit.prevent="handleVerify" class="space-y-3 sm:space-y-5">
-      <AuthField v-model="answer1" :label="questions.question1" required placeholder="请输入答案" autofocus />
-      <AuthField v-model="answer2" :label="questions.question2" required placeholder="请输入答案" />
-      <AuthField v-model="answer3" :label="questions.question3" required placeholder="请输入答案" />
+      <AuthField
+        v-for="(q, idx) in questionList"
+        :key="idx"
+        v-model="answers[idx]"
+        :label="q"
+        required
+        placeholder="请输入答案"
+        :autofocus="idx === 0"
+      />
       <div v-if="errorMsg" class="text-xs sm:text-sm text-red-300 bg-red-500/10 border border-red-500/25 rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5">{{ errorMsg }}</div>
       <button type="submit" :disabled="loading" class="btn-premium">下一步</button>
     </form>
@@ -69,7 +75,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { getQuestionsByUsername, verifyAnswers, verifyAndReset } from '../api/security'
+import { getQuestionsByUsername, verifyAnswersList, verifyAndResetList } from '../api/security'
 import AuthShell from '../components/auth/AuthShell.vue'
 import AuthField from '../components/auth/AuthField.vue'
 import { passwordValidationError } from '../utils/password'
@@ -78,15 +84,13 @@ const router = useRouter()
 
 const step = ref(1)
 const username = ref('')
-const answer1 = ref('')
-const answer2 = ref('')
-const answer3 = ref('')
+const answers = ref<string[]>([])
 const newPassword = ref('')
 const confirmPassword = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
 const successMsg = ref('')
-const questions = ref<Record<string, string>>({})
+const questionList = ref<string[]>([])
 
 const stepSubtitle = computed(() =>
   step.value === 1 ? '输入用户名以获取安全问题' : step.value === 2 ? '回答你设置的安全问题' : '设置一个新的登录密码',
@@ -98,7 +102,16 @@ async function handleGetQuestions() {
   try {
     const res = await getQuestionsByUsername(username.value)
     if (res.data?.code === 0) {
-      questions.value = res.data.data
+      const data = res.data.data || {}
+      const list: string[] = Array.isArray(data.questions) && data.questions.length > 0
+        ? data.questions
+        : [data.question1, data.question2, data.question3].filter((q: string) => !!q)
+      if (list.length === 0) {
+        errorMsg.value = '该账号未设置安全问题'
+        return
+      }
+      questionList.value = list
+      answers.value = list.map(() => '')
       step.value = 2
     } else {
       errorMsg.value = res.data?.message || '获取安全问题失败'
@@ -114,7 +127,7 @@ async function handleVerify() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const res = await verifyAnswers(username.value, answer1.value, answer2.value, answer3.value)
+    const res = await verifyAnswersList(username.value, answers.value)
     if (res.data?.code === 0) {
       step.value = 3
     } else {
@@ -141,7 +154,7 @@ async function handleReset() {
   errorMsg.value = ''
   successMsg.value = ''
   try {
-    const res = await verifyAndReset(username.value, answer1.value, answer2.value, answer3.value, newPassword.value)
+    const res = await verifyAndResetList(username.value, answers.value, newPassword.value)
     if (res.data?.code === 0) {
       successMsg.value = '密码重置成功，即将跳转登录页'
       setTimeout(() => router.push('/login'), 1500)

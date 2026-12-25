@@ -126,7 +126,7 @@ export interface RoomBilling {
    * 是一个周期的累计用量，提醒也只在周期到期前出现。默认 false。
    */
   cycle_billing: boolean
-  /** 1-28 号；0 = 不提醒 */
+  /** 1-31 号；0 = 不提醒 */
   pay_day: number
   /**
    * 出账日锚点（1-28）。16 表示账单按「16 号到次月 15 号」出，不再按自然月；
@@ -207,7 +207,7 @@ export interface Tenant {
    * 的累计用量，缴费提醒也只在周期到期前出现。默认不勾选，行为与改造前一致。
    */
   cycle_billing?: boolean
-  /** 缴费日 1-28 号，0 = 不提醒，-1 = 跟随全局默认 */
+  /** 缴费日 1-31 号，0 = 不提醒，-1 = 跟随全局默认 */
   pay_day: number
   /**
    * 出账日锚点（1-28）。16 表示账单按「16 号到次月 15 号」出，不再按自然月；
@@ -888,6 +888,21 @@ export function restoreRoom(id: number) {
   return request.post(withLedgerUrl(`/api/rental/rooms/${id}/restore`))
 }
 
+/** 批量删除房源（2026-12-25）：逐间校验，返回成功与失败原因明细。 */
+export function batchDeleteRooms(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/rooms/batch-delete'), { ids })
+}
+
+/** 批量归档房源：仍有在租租户的会跳过并在 failed 里说明原因。 */
+export function batchArchiveRooms(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/rooms/batch-archive'), { ids })
+}
+
+/** 批量恢复已归档房源：同位置同房号被占用等会跳过并说明原因。 */
+export function batchRestoreRooms(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/rooms/batch-restore'), { ids })
+}
+
 /**
  * 把房源移动到另一个共同台账：连同它的租户与入住成员、抄表记录与照片、账单与收款、
  * 合同与附件、房间照片、待审登记一起迁移（附件文件也会搬到新台账目录）。
@@ -940,6 +955,95 @@ export function getTenants(params: { page?: number; pageSize?: number; keyword?:
   return request.get('/api/rental/tenants', { params: withLedger(params) })
 }
 
+export interface TenantOverviewStats {
+  stay_days: number
+  stay_ongoing: boolean
+  bill_count: number
+  paid_bill_count: number
+  unpaid_bill_count: number
+  billed_total: number
+  payable_total: number
+  paid_total: number
+  actual_received: number
+  arrears_total: number
+  paid_rate: number
+  payment_count: number
+  last_paid_at: string | null
+  water_usage: number
+  elec_usage: number
+  gas_usage: number
+  water_fee: number
+  elec_fee: number
+  gas_fee: number
+  first_period: string
+  last_period: string
+}
+
+export interface TenantOverviewMonth {
+  bill_id: number
+  period: string
+  coverage_start: string
+  coverage_end: string
+  room_no: string
+  receipt_no: string
+  rent: number
+  water_fee: number
+  elec_fee: number
+  gas_fee: number
+  sanitation_fee: number
+  management_fee: number
+  deposit_fee: number
+  extra_amount: number
+  total_amount: number
+  carry_in: number
+  payable: number
+  paid_amount: number
+  actual_received: number
+  arrears: number
+  status: string
+  water_last: number
+  water_now: number
+  elec_last: number
+  elec_now: number
+  gas_last: number
+  gas_now: number
+  water_usage: number
+  elec_usage: number
+  gas_usage: number
+  water_mode: string
+  pay_cycle: string
+  paid_at: string | null
+  payees: string[]
+  payment_count: number
+}
+
+export interface TenantOverviewPayment {
+  id: number
+  bill_id: number
+  period: string
+  paid_at: string
+  amount: number
+  actual_amount: number
+  pay_method: string
+  pay_method_label: string
+  payee: string
+  note: string
+}
+
+export interface TenantOverviewData {
+  tenant: Tenant & { room_no: string; room_label: string }
+  stats: TenantOverviewStats
+  monthly: TenantOverviewMonth[]
+  payments: TenantOverviewPayment[]
+  truncated_bills: boolean
+  truncated_payments: boolean
+}
+
+/** 租户详情统计（资料 + 入住天数 + 每月账单/水电用量 + 交租记录）。 */
+export function getTenantOverview(id: number) {
+  return request.get(withLedgerUrl(`/api/rental/tenants/${id}/overview`))
+}
+
 /**
  * 表单里的成员行：带 id = 改这一行、不带 = 新增；**没出现在数组里的成员会被删除**
  * （登记/编辑租户表单的「入住成员」列表即真相）。传 undefined（字段不出现）则不动成员。
@@ -962,6 +1066,11 @@ export function checkoutTenant(id: number, moveOutDate?: string) {
 
 export function deleteTenant(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/tenants/${id}`))
+}
+
+/** 批量删除租户（2026-12-25）：有结算单/已收款账单/押金凭证的租户跳过并给出原因。 */
+export function batchDeleteTenants(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/tenants/batch-delete'), { ids })
 }
 
 /** 入住押金单/入住收据：租户、房源、台账抬头与首期账单聚合数据。 */
@@ -1498,6 +1607,11 @@ export function deleteBill(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/bills/${id}`))
 }
 
+/** 批量删除账单（2026-12-25）：已收款、来源已转移等不可删的跳过并给出原因。 */
+export function batchDeleteBills(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/bills/batch-delete'), { ids })
+}
+
 /** 自定义订单/合并欠账：来源账单保持原样，新账单承载复制欠账与已结算金额。 */
 export function createCustomOrder(data: CustomOrderInput) {
   return request.post(withLedgerUrl('/api/rental/custom-orders'), data)
@@ -1535,6 +1649,15 @@ export function payCustomOrder(
 /** 撤回收款（2026-12-22 粉丝需求）：必须填理由；后端同事务把账单回滚到收款前状态。 */
 export function reversePayment(paymentId: number, reason: string, requestId = '') {
   return request.post(withLedgerUrl(`/api/rental/payments/${paymentId}/reverse`), {
+    reason,
+    ...(requestId ? { request_id: requestId } : {}),
+  })
+}
+
+/** 批量撤回收款（2026-12-25）：统一撤回理由，逐笔校验，已撤回等跳过并给出原因。 */
+export function batchReversePayments(ids: number[], reason: string, requestId = '') {
+  return request.post(withLedgerUrl('/api/rental/payments/batch-reverse'), {
+    ids,
     reason,
     ...(requestId ? { request_id: requestId } : {}),
   })
@@ -2578,4 +2701,9 @@ export function upsertCustomMeterReading(data: {
 
 export function deleteCustomMeterReading(id: number) {
   return request.delete(withLedgerUrl(`/api/rental/custom-meter-readings/${id}`))
+}
+
+/** 批量删除自定义表读数（2026-12-25）：删除后重算受影响表的上期读数链。 */
+export function batchDeleteCustomMeterReadings(ids: number[]) {
+  return request.post(withLedgerUrl('/api/rental/custom-meter-readings/batch-delete'), { ids })
 }

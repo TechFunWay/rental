@@ -765,27 +765,12 @@ func handleMeterDelete(db *gorm.DB) gin.HandlerFunc {
 
 // handleMeterBatchDelete 批量删除抄表记录。与单条删除保持同一语义：只删
 // meter_record，不级联删除账单或表盘照片。不可见或所属台账没有 full 权限的
-// ID 会被跳过，返回值让前端提示「部分未删除」；真正执行的删除在一个事务内。
+// ID 不再静默跳过，而是写进 failed 明细（原因可展示），其余在同一个事务内删除；
+// deleted 字段保留给旧调用方（等于 success）。
 func handleMeterBatchDelete(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var req struct {
-			IDs []uint `json:"ids" binding:"required"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			response.ErrorBadRequest(c, "请选择要删除的抄表记录")
-			return
-		}
-		if len(req.IDs) > meterBatchDeleteMaxRaw {
-			response.ErrorBadRequest(c, "单次删除的抄表记录数量过多")
-			return
-		}
-		ids := uniqueMeterIDs(req.IDs)
-		if len(ids) == 0 {
-			response.ErrorBadRequest(c, "请选择要删除的抄表记录")
-			return
-		}
-		if len(ids) > meterBatchDeleteMaxIDs {
-			response.ErrorBadRequest(c, "单次最多删除 500 条抄表记录")
+		ids, ok := bindBatchIDs(c, "请选择要删除的抄表记录")
+		if !ok {
 			return
 		}
 
@@ -800,41 +785,79 @@ func handleMeterBatchDelete(db *gorm.DB) gin.HandlerFunc {
 				return
 			}
 		}
-		userID := c.GetUint("userID")
-		activeIDs := activeLedgerIDsOrNil(db, userID)
-		allowedIDs := make([]uint, 0, len(records))
-		allowedLedgers := make([]uint, 0)
-		seenLedger := make(map[uint]struct{})
+		byID := make(map[uint]MeterRecord, len(records))
+		roomIDSet := make(map[uint]struct{}, len(records))
 		for _, rec := range records {
-			if !containsLedger(activeIDs, rec.LedgerID) ||
-				permRank[ledgerPerms(db, userID, rec.LedgerID)[ModuleMeters]] < permRank[PermFull] {
-				continue
+			byID[rec.ID] = rec
+			roomIDSet[rec.RoomID] = struct{}{}
+		}
+		roomNos := make(map[uint]string, len(roomIDSet))
+		if len(roomIDSet) > 0 {
+			roomIDs := make([]uint, 0, len(roomIDSet))
+			for id := range roomIDSet {
+				roomIDs = append(roomIDs, id)
 			}
-			allowedIDs = append(allowedIDs, rec.ID)
-			if _, ok := seenLedger[rec.LedgerID]; !ok {
-				seenLedger[rec.LedgerID] = struct{}{}
-				allowedLedgers = append(allowedLedgers, rec.LedgerID)
+			var rooms []Room
+			if err := db.Select("id", "room_no", "community", "building", "unit", "floor").
+				Where("id IN ?", roomIDs).Find(&rooms).Error; err == nil {
+				for _, room := range rooms {
+					roomNos[room.ID] = roomLocationLabel(room)
+				}
 			}
 		}
+		permReason := make(map[uint]string, len(records))
+		for _, rec := range records {
+			permReason[rec.ID] = batchLedgerPermReason(db, c, rec.LedgerID, ModuleMeters, PermFull)
+		}
 
-		var deleted int64
-		if len(allowedIDs) > 0 {
-			err := db.Transaction(func(tx *gorm.DB) error {
-				result := tx.Where("id IN ? AND org_id IN ?", allowedIDs, allowedLedgers).Delete(&MeterRecord{})
-				if result.Error != nil {
-					return result.Error
+		res := newBatchResult(len(ids))
+		toDelete := make([]uint, 0, len(records))
+		for _, id := range ids {
+			rec, exists := byID[id]
+			if !exists {
+				res.addFailure(id, "", "抄表记录不存在或无权操作")
+				continue
+			}
+			name := strings.TrimSpace(roomNos[rec.RoomID] + " " + rec.Period)
+			if reason := permReason[id]; reason != "" {
+				res.addFailure(rec.ID, batchDisplayName(name, rec.ID), reason)
+				continue
+			}
+			toDelete = append(toDelete, id)
+		}
+
+		if len(toDelete) > 0 {
+			err := withImmediateTx(db, func(tx *gorm.DB) error {
+				for _, id := range toDelete {
+					rec := byID[id]
+					result := tx.Where("id = ? AND org_id = ?", rec.ID, rec.LedgerID).Delete(&MeterRecord{})
+					if result.Error != nil {
+						return result.Error
+					}
+					if result.RowsAffected == 0 {
+						name := strings.TrimSpace(roomNos[rec.RoomID] + " " + rec.Period)
+						res.addFailure(rec.ID, batchDisplayName(name, rec.ID), "记录不存在或已被删除")
+						continue
+					}
+					res.addSuccess(rec.ID)
 				}
-				deleted = result.RowsAffected
 				return nil
 			})
 			if err != nil {
+				logger.Error("批量删除抄表记录失败: %v", err)
 				response.ErrorInternal(c, "批量删除抄表记录失败")
 				return
 			}
 		}
 		audit.Log(db, c, "rental_meter_batch_delete", "meter_record", 0,
-			fmt.Sprintf("批量删除 %d 条抄表记录，请求 ID：%v", deleted, ids))
-		response.Success(c, gin.H{"deleted": deleted})
+			fmt.Sprintf("批量删除抄表记录：共 %d 条，成功 %d 条，未删除 %d 条；请求 ID：%v", res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, gin.H{
+			"deleted":     res.Success,
+			"total":       res.Total,
+			"success":     res.Success,
+			"success_ids": res.SuccessIDs,
+			"failed":      res.Failed,
+		})
 	}
 }
 

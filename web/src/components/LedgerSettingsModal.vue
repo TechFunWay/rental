@@ -219,7 +219,7 @@ const SETTING_GROUPS: SettingGroup[] = [
         // cycleLabel 同一张词表），新增周期时只改那一处，系统配置与台账配置不会走偏。
         options: payCycleOptions.map((o) => ({ value: o.value, label: `${o.label}（每 ${cycleMonths(o.value)} 个月一张账单）` })),
       },
-      { key: 'rental_pay_day', label: '缴费日（每月几号）', type: 'int', hint: '每期收租日期，0 = 不提醒，最大 28。' },
+      { key: 'rental_pay_day', label: '缴费日（每月几号）', type: 'int', hint: '每期收租日期，1-31 号，0 = 不提醒；当月没有这一天按月末算。' },
       { key: 'rental_remind_days', label: '缴费提前提醒天数', type: 'int', hint: '缴费日前 N 天开始提醒，0 = 当天提醒。' },
       {
         // 用 select 而不是新增一个 bool 类型：本弹窗的渲染分支只有

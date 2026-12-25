@@ -22,15 +22,32 @@ import (
 	"gorm.io/gorm"
 )
 
+// anchorDayMax 出账日锚点仍限制 1-28：锚点决定整个计费区间的起止日，
+// 29-31 在部分月份不存在会造成区间歧义（缴费日则允许到 31，见 payDayMax）。
+const anchorDayMax = 28
+
 // anchorDayClamp 把锚点日收进 1-28：29-31 在部分月份不存在，会造成区间歧义。
 func anchorDayClamp(day int) int {
 	if day < 1 {
 		return 1
 	}
-	if day > payDayMax {
-		return payDayMax
+	if day > anchorDayMax {
+		return anchorDayMax
 	}
 	return day
+}
+
+// dateInMonth 取指定年月的第 day 天；当月没有这一天时收回到该月最后一天。
+// 用于缴费日 29-31：例如缴费日 31 号，2 月按 28/29 号提醒，4 月按 30 号。
+func dateInMonth(year int, month time.Month, day int) time.Time {
+	if day < 1 {
+		day = 1
+	}
+	last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.Local).Day()
+	if day > last {
+		day = last
+	}
+	return time.Date(year, month, day, 0, 0, 0, 0, time.Local)
 }
 
 // coverageRange 按「账期 + 锚点日 + 周期月数」算出该期的实际计费区间。

@@ -14,7 +14,17 @@
 
       <p class="text-[11px] leading-relaxed text-muted-foreground bg-muted/60 rounded-lg px-2.5 py-1.5">
         上期读数自动回填，本次读数默认与上期相同；只保存勾选的房间。未修改抄表时间时保留每行原值，单次最多保存 {{ MAX_BATCH_SAVE_ROOMS }} 间。
+        填到一半会自动暂存到本机，下次打开同一账期继续填（换设备/清浏览器缓存不会带过去）。
       </p>
+
+      <div v-if="draftInfo" class="flex items-center justify-between gap-2 rounded-lg bg-brand-500/10 px-2.5 py-1.5 text-[11px] text-brand-700 dark:text-brand-300">
+        <span class="min-w-0 truncate">
+          <template v-if="draftInfo.restored > 0">已恢复上次暂存（{{ draftInfo.restored }} 间）</template>
+          <template v-else>已自动暂存</template>
+          <template v-if="draftInfo.savedAt"> · {{ draftTimeText() }}</template>
+        </span>
+        <button type="button" class="shrink-0 underline disabled:opacity-50" :disabled="loading || saving" @click="clearDraft">清除暂存</button>
+      </div>
 
       <div v-if="result" class="rounded-lg px-2.5 py-2 text-[11px] font-medium"
         :class="result.failureCount > 0 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'">
@@ -44,7 +54,7 @@
         <div v-for="row in rows" :key="row.room.id" class="rounded-xl border border-border bg-surface/80 p-2.5 sm:p-3 space-y-1.5 transition-opacity" :class="row.selected ? '' : 'opacity-55'">
           <div class="flex items-start gap-2 min-w-0">
             <label class="flex min-w-0 flex-1 items-start gap-2 cursor-pointer">
-              <input v-model="row.selected" type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 rounded border-input text-brand-600 focus:ring-brand-500" :disabled="saving" :aria-label="'选择' + roomLabel(row.room)" />
+              <input v-model="row.selected" type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 rounded border-input text-brand-600 focus:ring-brand-500" :disabled="saving" :aria-label="'选择' + roomLabel(row.room)" @change="markDirty" />
               <span class="min-w-0 flex-1">
                 <span class="block text-xs font-semibold text-foreground truncate" :title="roomLabel(row.room)">{{ roomLabel(row.room) }}</span>
                 <span class="block text-[10px] text-muted-foreground mt-0.5">
@@ -68,12 +78,12 @@
                 {{ meter.label }}({{ meter.unit }}) 上期 {{ formatMeterNumber(row.prev[meter.key], meter.key) }}
               </span>
               <input v-model.number="row[meter.key]" type="number" min="0" :step="meterInputStep(meter.key)" class="input-field !px-2 !py-1.5 text-right tabular-nums"
-                :aria-label="roomLabel(row.room) + meter.label + '本次读数'" :disabled="saving || !row.selected" />
+                :aria-label="roomLabel(row.room) + meter.label + '本次读数'" :disabled="saving || !row.selected" @input="markDirty" />
             </label>
           </div>
 
           <input v-model="row.note" class="input-field !px-2 !py-1.5" placeholder="备注（选填，如换表/上门抄表）" maxlength="200"
-            :aria-label="roomLabel(row.room) + '备注'" :disabled="saving || !row.selected" />
+            :aria-label="roomLabel(row.room) + '备注'" :disabled="saving || !row.selected" @input="markDirty" />
           <p v-if="row.selected && isBackwards(row)" class="text-[10px] text-amber-600 dark:text-amber-300">
             有读数小于上期，如为换表请忽略；用量将按 0 计。
           </p>
@@ -92,12 +102,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getMeterBatchContext, upsertMeterRecord, type MeterContextRecord, type RoomView } from '../api/rental'
 import DateField from './DateField.vue'
 import Modal from './Modal.vue'
 import { toast } from '../utils/toast'
 import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
+import { currentLedgerQuery } from '../stores/ledger'
 import { formatMeterNumber, meterInputStep } from '../utils/meterDisplay'
 
 const props = withDefaults(defineProps<{
@@ -134,6 +145,8 @@ interface BatchRow {
   note: string
   status: 'idle' | 'saving' | 'success' | 'error'
   error: string
+  /** 打开时的原始值：暂存只记录与默认值不同的行，避免把"什么都没改"也当草稿 */
+  base: { selected: boolean; water: MeterInput; elec: MeterInput; gas: MeterInput; note: string }
 }
 
 interface SaveResult {
@@ -153,6 +166,97 @@ const result = ref<SaveResult | null>(null)
 const currentByRoom = ref<Record<number, MeterContextRecord>>({})
 const previousByRoom = ref<Record<number, MeterContextRecord>>({})
 let loadToken = 0
+
+// 抄表暂存（2026-12-25 粉丝需求「更多抄表方式、暂存等等」）：楼顶水表没信号、
+// 抄到一半被打断或换页，填了一半的读数不能丢。按账期存 localStorage，
+// 只记与打开时默认值不同的行；下次打开同一账期自动恢复，保存成功后清掉已存项。
+interface DraftRow { selected: boolean; water: MeterInput; elec: MeterInput; gas: MeterInput; note: string }
+interface DraftPayload { savedAt: string; rows: Record<string, DraftRow> }
+
+const DRAFT_PREFIX = 'rental_batch_meter_draft_v1:'
+const draftInfo = ref<{ restored: number; savedAt: string } | null>(null)
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+let dirtyCount = 0
+
+// 暂存键带台账 ID：切换台账后不会把上一个台账的草稿带到当前台账，也不会互相清掉。
+function draftKey(p: string): string {
+  const ledger = currentLedgerQuery()
+  return DRAFT_PREFIX + (ledger == null ? '0' : String(ledger)) + ':' + p
+}
+
+function readDraft(p: string): DraftPayload | null {
+  try {
+    const raw = localStorage.getItem(draftKey(p))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as DraftPayload
+    if (!parsed || typeof parsed !== 'object' || !parsed.rows || typeof parsed.rows !== 'object') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function draftTimeText(): string {
+  const savedAt = draftInfo.value?.savedAt
+  if (!savedAt) return ''
+  const dt = new Date(savedAt)
+  if (Number.isNaN(dt.getTime())) return ''
+  return '今天 ' + String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0')
+}
+
+function markDirty() {
+  dirtyCount++
+  if (draftTimer) clearTimeout(draftTimer)
+  draftTimer = setTimeout(() => writeDraftNow(), 250)
+}
+
+function writeDraftNow() {
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  const p = period.value
+  if (!validPeriod(p) || rows.value.length === 0) return
+  const map: Record<string, DraftRow> = {}
+  for (const row of rows.value) {
+    if (row.status === 'success') continue
+    const changed = row.selected !== row.base.selected || row.water !== row.base.water || row.elec !== row.base.elec ||
+      row.gas !== row.base.gas || row.note !== row.base.note
+    if (!changed) continue
+    map[String(row.room.id)] = { selected: row.selected, water: row.water, elec: row.elec, gas: row.gas, note: row.note }
+  }
+  const keys = Object.keys(map)
+  if (keys.length === 0) {
+    try { localStorage.removeItem(draftKey(p)) } catch { /* 忽略隐私模式写入失败 */ }
+    draftInfo.value = null
+    return
+  }
+  const payload: DraftPayload = { savedAt: new Date().toISOString(), rows: map }
+  try {
+    localStorage.setItem(draftKey(p), JSON.stringify(payload))
+    draftInfo.value = { restored: draftInfo.value?.restored ?? 0, savedAt: payload.savedAt }
+  } catch { /* 忽略隐私模式写入失败 */ }
+}
+
+function restoreDraft(built: BatchRow[]): number {
+  draftInfo.value = null
+  const draft = readDraft(period.value)
+  if (!draft) return 0
+  let restored = 0
+  for (const row of built) {
+    const saved = draft.rows[String(row.room.id)]
+    if (!saved) continue
+    if (typeof saved.selected === 'boolean') row.selected = saved.selected
+    if (typeof saved.water === 'number' || saved.water === '') row.water = saved.water
+    if (typeof saved.elec === 'number' || saved.elec === '') row.elec = saved.elec
+    if (typeof saved.gas === 'number' || saved.gas === '') row.gas = saved.gas
+    if (typeof saved.note === 'string') row.note = saved.note
+    row.status = 'idle'
+    restored++
+  }
+  if (restored > 0) draftInfo.value = { restored, savedAt: draft.savedAt }
+  return restored
+}
 
 const selectedRows = computed(() => rows.value.filter((row) => row.selected))
 const selectedCount = computed(() => selectedRows.value.length)
@@ -174,6 +278,7 @@ const meterFields = computed(() => {
 
 watch(() => props.modelValue, (open) => {
   if (!open) {
+    if (dirtyCount > 0) writeDraftNow()
     loadToken++
     return
   }
@@ -236,10 +341,10 @@ function findPrevious(room: RoomView): Record<MeterKey, number> {
 }
 
 function buildRows() {
-  rows.value = props.rooms.map((room) => {
+  const built = props.rooms.map((room) => {
     const existing = currentByRoom.value[room.id] ?? null
     const prev = findPrevious(room)
-    return {
+    const row = {
       room,
       selected: true,
       existing,
@@ -250,8 +355,12 @@ function buildRows() {
       note: existing?.note ?? '',
       status: 'idle',
       error: '',
-    } satisfies BatchRow
+    } as BatchRow
+    row.base = { selected: row.selected, water: row.water, elec: row.elec, gas: row.gas, note: row.note }
+    return row
   })
+  restoreDraft(built)
+  rows.value = built
 }
 
 async function onPeriodChange(value: string) {
@@ -269,6 +378,7 @@ function onReadAtChange() {
 function toggleAll(event: Event) {
   const checked = (event.target as HTMLInputElement).checked
   for (const row of rows.value) row.selected = checked
+  markDirty()
 }
 
 function roomLabel(room: RoomView): string {
@@ -392,6 +502,9 @@ async function save() {
     result.value = { successCount, failureCount }
     if (successCount > 0) emit('saved')
     if (failureCount === 0) {
+      try { localStorage.removeItem(draftKey(period.value)) } catch { /* 忽略 */ }
+      draftInfo.value = null
+      dirtyCount = 0
       toast('集中抄表完成：成功 ' + successCount + ' 间，失败 0 间')
       rememberMeterPeriod(period.value)
       saving.value = false
@@ -402,6 +515,13 @@ async function save() {
     for (const row of selected) {
       if (row.status === 'success') row.selected = false
     }
+    // 已保存的房间写回新的默认值，暂存里只留失败/未保存的行。
+    for (const row of rows.value) {
+      if (row.status !== 'success') continue
+      row.base = { selected: row.selected, water: row.water, elec: row.elec, gas: row.gas, note: row.note }
+    }
+    dirtyCount++
+    writeDraftNow()
   } finally {
     saving.value = false
   }
@@ -411,4 +531,17 @@ function close() {
   if (saving.value) return
   emit('update:modelValue', false)
 }
+
+async function clearDraft() {
+  if (loading.value || saving.value) return
+  try { localStorage.removeItem(draftKey(period.value)) } catch { /* 忽略 */ }
+  draftInfo.value = null
+  dirtyCount = 0
+  toast('已清除暂存，恢复为已保存读数')
+  await loadRecords()
+}
+
+onBeforeUnmount(() => {
+  if (draftTimer) clearTimeout(draftTimer)
+})
 </script>

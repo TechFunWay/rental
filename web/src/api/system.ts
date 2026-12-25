@@ -81,6 +81,15 @@ export function deleteBackup(name: string) {
   return request.delete<{ code: number; message: string; data: { ok: boolean } }>(`/api/backups/${name}`)
 }
 
+/** 批量删除数据库备份（2026-12-25）：逐个删除并返回失败明细。 */
+export function batchDeleteBackups(names: string[]) {
+  return request.post<{
+    code: number
+    message: string
+    data: { total: number; success: number; failed: { id: number; name: string; reason: string }[] }
+  }>('/api/backups/batch-delete', { names })
+}
+
 // 下载备份需要 Authorization 头，所以像审计 CSV 导出一样取回 blob，
 // 由调用方用 object URL 触发浏览器保存。
 export function downloadBackup(name: string) {

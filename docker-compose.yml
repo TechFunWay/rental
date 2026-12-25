@@ -54,7 +54,7 @@ services:
   rental:
     # 使用的镜像，格式 仓库名:标签。固定版本：不手工改就不会自动升级。
     # 想升级：把下面版本号改成新版本（或换新版文件）后，docker compose pull && docker compose up -d。
-    image: techfunways/rental:v0.15.2
+    image: techfunways/rental:v0.16.0
 
     # 容器名字，在 Docker Desktop 和 docker ps 里看到的就是它。同机不能和别的容器重名。
     container_name: techfunway-rental

@@ -219,6 +219,7 @@ func setupFullBackupRoutes(admin *gin.RouterGroup, db *gorm.DB) {
 	backupAdmin.GET("/rental/backups/full/:name/download", handleDownloadFullBackup())
 	backupAdmin.GET("/rental/backups/full/:name/missing-files", handleMissingFullBackupFiles())
 	backupAdmin.DELETE("/rental/backups/full/:name", handleDeleteFullBackup(db))
+	backupAdmin.POST("/rental/backups/full/batch-delete", handleBatchDeleteFullBackup(db))
 	backupAdmin.POST("/rental/backups/full/upload", handleUploadFullBackup(db))
 	backupAdmin.POST("/rental/backups/full/:name/restore", handleRestoreFullBackup(db))
 	backupAdmin.GET("/rental/backups/full/settings", handleGetFullBackupSettings(db))
@@ -1387,6 +1388,37 @@ func handleDeleteFullBackup(db *gorm.DB) gin.HandlerFunc {
 		}
 		audit.Log(db, c, "full_backup_delete", "backup", 0, name)
 		response.Success(c, gin.H{"ok": true})
+	}
+}
+
+// handleBatchDeleteFullBackup 批量删除全盘备份（2026-12-25）：逐个删除并汇总，
+// 不存在的写进失败明细，不影响其余备份删除。
+func handleBatchDeleteFullBackup(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		names, ok := bindBatchNames(c, "请选择要删除的全盘备份")
+		if !ok {
+			return
+		}
+		res := newBatchResult(len(names))
+		dir := fullBackupsDir()
+		for _, name := range names {
+			if !fullBackupNamePattern.MatchString(name) {
+				res.addFailure(0, name, "文件名无效，已跳过")
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				if os.IsNotExist(err) {
+					res.addFailure(0, name, "全盘备份不存在或已被删除")
+				} else {
+					logger.Error("删除全盘备份失败 %s: %v", name, err)
+					res.addFailure(0, name, "删除失败，请稍后重试")
+				}
+				continue
+			}
+			res.Success++
+			audit.Log(db, c, "full_backup_delete", "backup", 0, name)
+		}
+		response.Success(c, res)
 	}
 }
 

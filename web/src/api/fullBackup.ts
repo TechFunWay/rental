@@ -90,6 +90,15 @@ export function deleteFullBackup(name: string) {
   )
 }
 
+/** 批量删除全盘备份（2026-12-25）：逐个删除并返回失败明细。 */
+export function batchDeleteFullBackups(names: string[]) {
+  return request.post<{
+    code: number
+    message: string
+    data: { total: number; success: number; failed: { id: number; name: string; reason: string }[] }
+  }>('/api/rental/backups/full/batch-delete', { names })
+}
+
 export function downloadFullBackup(name: string) {
   return request.get<Blob>(
     `/api/rental/backups/full/${encodeURIComponent(name)}/download`,

@@ -98,6 +98,8 @@ const router = createRouter({
         { path: '', name: 'Home', component: () => import('../views/DashboardView.vue'), meta: { requiresAccess: true, module: 'analytics' } },
         { path: 'rooms', name: 'RentalRooms', component: () => import('../views/RoomsView.vue'), meta: { requiresAccess: true, module: 'rooms' } },
         { path: 'tenants', name: 'RentalTenants', component: () => import('../views/TenantsView.vue'), meta: { requiresAccess: true, module: 'tenants' } },
+        // 租户详情统计（2026-12-25）：资料 + 入住天数 + 每月账单/水电/交租记录。
+        { path: 'tenants/:id', name: 'RentalTenantDetail', component: () => import('../views/TenantDetailView.vue'), meta: { requiresAccess: true, module: 'tenants' } },
         { path: 'bills', name: 'RentalBills', component: () => import('../views/BillsView.vue'), meta: { requiresAccess: true, module: 'bills' } },
         // 批量导入独立页面（2026-12-14 用户反馈弹窗显示不全）：三种导入共用一个视图，
         // kind 与权限模块走 meta，与对应列表页门禁同口径。

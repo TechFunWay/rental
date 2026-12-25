@@ -104,8 +104,17 @@
         </div>
       </div>
 
-      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
-        <span class="text-xs text-muted-foreground">共 {{ total }} 个账号</span>
+      <div class="hidden md:flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-muted-foreground">共 {{ total }} 个账号</span>
+          <template v-if="selectedCount > 0">
+            <span class="text-xs text-muted-foreground">· 已选 {{ selectedCount }} 人</span>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" :disabled="batchRunning" @click="batchSetStatus(1)">批量启用</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" :disabled="batchRunning" @click="batchSetStatus(0)">批量禁用</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteSelected">批量删除</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearSelection">清空</button>
+          </template>
+        </div>
         <TableColumnSettings
           class="hidden md:inline-flex"
           :columns="userColumns"
@@ -118,11 +127,23 @@
         />
       </div>
 
+      <!-- 手机端批量操作条：勾选后出现，与桌面端同一套逻辑 -->
+      <div v-if="selectedCount > 0" class="md:hidden flex flex-wrap items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5">
+        <span class="text-[11px] text-muted-foreground">已选 {{ selectedCount }} 人</span>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" :disabled="batchRunning" @click="batchSetStatus(1)">批量启用</button>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" :disabled="batchRunning" @click="batchSetStatus(0)">批量禁用</button>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteSelected">批量删除</button>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearSelection">清空</button>
+      </div>
+
       <!-- 手机端改卡片，桌面才渲染表格（避免 375 宽出现横向滚动条） -->
       <div class="hidden overflow-x-auto md:block">
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
+              <th class="w-10 py-3.5 px-3 text-center">
+                <SelectionCheckbox label="选择本页全部用户" :checked="allPageSelected" :indeterminate="somePageSelected" @change="toggleAllPage" />
+              </th>
               <th v-if="isVisible('user')" class="py-3.5 px-4 font-semibold">用户</th>
               <th v-if="isVisible('role')" class="py-3.5 px-4 font-semibold">角色</th>
               <th v-if="isVisible('status')" class="py-3.5 px-4 font-semibold">状态</th>
@@ -131,7 +152,10 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="user in users" :key="user.id" class="hover:bg-muted/50 transition-colors">
+            <tr v-for="user in users" :key="user.id" class="hover:bg-muted/50 transition-colors" :class="isSelected(user.id) ? 'bg-brand-500/[0.06]' : ''">
+              <td class="py-3.5 px-3 text-center">
+                <SelectionCheckbox :label="`选择用户 ${user.username}`" :checked="isSelected(user.id)" @change="toggle(user.id)" />
+              </td>
               <td v-if="isVisible('user')" class="py-3.5 px-6">
                 <div class="flex items-center gap-3">
                   <div class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-xs shrink-0" :class="avatarClass(user.display_name || user.username)">
@@ -194,7 +218,7 @@
               </td>
             </tr>
             <tr v-if="users.length === 0">
-              <td :colspan="visibleUserColumns.length" class="py-16 text-center text-sm text-muted-foreground">暂无用户数据</td>
+              <td :colspan="visibleUserColumns.length + 1" class="py-16 text-center text-sm text-muted-foreground">暂无用户数据</td>
             </tr>
           </tbody>
         </table>
@@ -203,8 +227,9 @@
       <div class="md:hidden">
         <div v-if="users.length === 0" class="py-12 text-center text-sm text-muted-foreground">暂无用户数据</div>
         <ul v-else class="divide-y divide-border">
-          <li v-for="user in users" :key="user.id" class="space-y-2 p-3">
+          <li v-for="user in users" :key="user.id" class="space-y-2 p-3" :class="isSelected(user.id) ? 'bg-brand-500/[0.06]' : ''">
             <div class="flex items-start gap-2.5">
+              <SelectionCheckbox class="mt-2" :label="`选择用户 ${user.username}`" :checked="isSelected(user.id)" @change="toggle(user.id)" />
               <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white" :class="avatarClass(user.display_name || user.username)">
                 {{ (user.display_name || user.username).charAt(0).toUpperCase() }}
               </div>
@@ -295,6 +320,23 @@
       confirm-type="danger"
       @update:model-value="deleteTarget = null"
       @confirm="doDeleteUser"
+    />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
     />
     <ConfirmDialog
       :model-value="!!rejectTarget"
@@ -400,7 +442,12 @@
 // 「成员与权限」里勾选（入口在顶栏的台账切换器里）。
 import { ref, computed, onMounted } from 'vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import {
+  batchDeleteUsers, batchSetUserStatus,
   getUsers, updateUser, toggleUserStatus, deleteUser, resetUserPassword,
   getMyAdminPerms, setUserSuper, setUserAdminPerms, type AdminPermDef, type MyAdminPerms,
 } from '../api/user'
@@ -419,6 +466,8 @@ import { useAuthStore } from '../stores/auth'
 import { useResizableColumns } from '../composables/useResizableColumns'
 
 const users = ref<any[]>([])
+// 列表勾选（2026-12-25 用户需求）：支持勾选后批量删除 / 批量启用 / 批量禁用。
+const { selectedIds, selectedCount, allPageSelected, somePageSelected, isSelected, toggle, toggleAllPage, clear: clearSelection } = useTableSelection(users)
 // 当前账号的管理权限（决定「权限管理」按钮是否显示）
 // 房东入驻申请（平台化）
 const landlordApps = ref<LandlordApplication[]>([])
@@ -702,6 +751,49 @@ async function doDeleteUser() {
   } catch (e: any) {
     toast(e?.response?.data?.message || '删除失败', 'error')
   }
+}
+
+// ---------- 批量操作用户（2026-12-25 用户需求） ----------
+// 删除 / 启用 / 禁用都逐条走后端单条操作的保护逻辑：自己、超管（非超管操作时）、
+// 最后一个管理员、已有业务数据的账号会被拦下并在结果弹窗里写明原因。
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
+
+async function reloadAfterUserBatch() {
+  clearSelection()
+  await Promise.all([loadUsers(), loadPending(), loadLandlordApps()])
+}
+
+function batchDeleteSelected() {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除用户结果',
+    action: '删除',
+    unit: '人',
+    confirmMessage: `确定删除选中的 ${ids.length} 个账号？不能删除自己、超级管理员（非超管操作时）、最后一个管理员以及已有业务数据的账号，这些会跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteUsers(ids)),
+    onDone: reloadAfterUserBatch,
+  })
+}
+
+function batchSetStatus(status: 0 | 1) {
+  const ids = [...new Set(selectedIds.value)]
+  if (!ids.length || batchRunning.value) return
+  const label = status === 1 ? '启用' : '禁用'
+  runBatch({
+    title: `批量${label}用户结果`,
+    action: label,
+    unit: '人',
+    confirmTitle: `批量${label}用户`,
+    confirmText: `确定${label}`,
+    confirmMessage: status === 1
+      ? `确定启用选中的 ${ids.length} 个账号？超级管理员（非超管操作时）与已不存在的账号会跳过并说明原因。`
+      : `确定禁用选中的 ${ids.length} 个账号？当前登录账号、超级管理员（非超管操作时）、最后一个管理员与已不存在的账号会跳过并说明原因。`,
+    danger: status === 0,
+    run: async () => batchResultOf(await batchSetUserStatus(ids, status)),
+    onDone: reloadAfterUserBatch,
+  })
 }
 
 // ---- 重置密码 ----

@@ -320,6 +320,7 @@ func tenantExportFieldValues(t *Tenant, room Room, cfg billingConfig, formatter 
 		"move_in_date":       t.MoveInDate,
 		"lease_end_date":     t.LeaseEndDate,
 		"deposit":            formatter.exportAmount(t.Deposit),
+		"rent":               tenantExportRentText(t, room, formatter),
 		"water_mode":         waterModeLabel(cfg.WaterMode),
 		"water_price":        waterPrice,
 		"water_monthly_fee":  waterMonthlyFee,
@@ -362,7 +363,7 @@ func tenantExportBillingText(t *Tenant, cfg billingConfig, formatter meterDispla
 	if t.CycleBilling && cycleMonths(cfg.PayCycle) > 1 {
 		parts = append(parts, "整单按周期")
 	}
-	if cfg.PayDay >= 1 && cfg.PayDay <= 28 {
+	if cfg.PayDay >= 1 && cfg.PayDay <= payDayMax {
 		parts = append(parts, fmt.Sprintf("每月%d号收", cfg.PayDay))
 	}
 	parts = append(parts, fmt.Sprintf("提前 %d 天提醒", cfg.RemindDays))
@@ -761,4 +762,13 @@ func tenantBillingConfigFloat(values map[uint]map[string]string, ledgerID uint, 
 		}
 	}
 	return def
+}
+
+// tenantExportRentText 导出该租户当前生效的租金：租户显式覆盖值优先，
+// 未设置时回退房源默认租金，便于导出后改价再导回。
+func tenantExportRentText(t *Tenant, room Room, formatter meterDisplayFormatter) string {
+	if t.RentOverride != nil {
+		return formatter.exportAmount(*t.RentOverride)
+	}
+	return formatter.exportAmount(room.DefaultRent)
 }

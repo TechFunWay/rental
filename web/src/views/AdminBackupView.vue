@@ -44,8 +44,15 @@
         </div>
       </div>
 
-      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
-        <span class="text-xs text-muted-foreground">共 {{ fullItems.length }} 份</span>
+      <div class="hidden md:flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-muted-foreground">共 {{ fullItems.length }} 份</span>
+          <template v-if="fullSelCount > 0">
+            <span class="text-xs text-muted-foreground">· 已选 {{ fullSelCount }} 份</span>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteFull">批量删除</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearFullSelection">清空</button>
+          </template>
+        </div>
         <TableColumnSettings
           class="hidden md:inline-flex"
           :columns="fullBackupColumns"
@@ -63,6 +70,9 @@
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
+              <th class="w-10 py-3.5 px-3 text-center">
+                <SelectionCheckbox label="选择本页全部全盘备份" :checked="allFullSelected" :indeterminate="someFullSelected" @change="toggleAllFull" />
+              </th>
               <th v-if="isFullBackupColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
               <th v-if="isFullBackupColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
               <th v-if="isFullBackupColumnVisible('file_count')" class="py-3.5 px-4 font-semibold">文件数</th>
@@ -71,7 +81,10 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="item in fullItems" :key="item.name" class="hover:bg-muted/50 transition-colors">
+            <tr v-for="item in fullItems" :key="item.name" class="hover:bg-muted/50 transition-colors" :class="isFullSelected(item.name) ? 'bg-brand-500/[0.06]' : ''">
+              <td class="py-3.5 px-3 text-center">
+                <SelectionCheckbox :label="`选择全盘备份 ${item.name}`" :checked="isFullSelected(item.name)" @change="toggleFull(item.name)" />
+              </td>
               <td v-if="isFullBackupColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
                 <div class="flex items-center gap-2.5 min-w-0">
                   <code class="text-xs truncate">{{ item.name }}</code>
@@ -95,7 +108,7 @@
               </td>
             </tr>
             <tr v-if="fullItems.length === 0">
-              <td :colspan="visibleFullBackupColumns.length" class="py-12 text-center text-sm text-muted-foreground">
+              <td :colspan="visibleFullBackupColumns.length + 1" class="py-12 text-center text-sm text-muted-foreground">
                 还没有全盘备份：点击「立即全盘备份」，或上传本机保存的 .zip 全盘备份。
               </td>
             </tr>
@@ -103,10 +116,18 @@
         </table>
       </div>
 
+      <!-- 手机端批量操作条 -->
+      <div v-if="fullSelCount > 0" class="md:hidden flex items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5">
+        <span class="text-[11px] text-muted-foreground">已选 {{ fullSelCount }} 份</span>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteFull">批量删除</button>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearFullSelection">清空</button>
+      </div>
+
       <!-- 手机：卡片化，避免横向溢出 -->
       <div class="md:hidden p-2 space-y-1.5">
-        <div v-for="item in fullItems" :key="item.name" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
+        <div v-for="item in fullItems" :key="item.name" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5" :class="isFullSelected(item.name) ? 'ring-1 ring-brand-500/40' : ''">
           <div class="flex items-center gap-2 min-w-0">
+            <SelectionCheckbox :label="`选择全盘备份 ${item.name}`" :checked="isFullSelected(item.name)" @change="toggleFull(item.name)" />
             <code class="text-xs text-foreground font-medium min-w-0 flex-1 truncate">{{ item.name }}</code>
             <span v-if="!item.manifest_valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0">清单损坏</span>
             <span v-else-if="!item.valid" class="badge bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 shrink-0" :title="item.validation_error || '归档校验失败'">不可恢复</span>
@@ -257,8 +278,15 @@
         </div>
       </div>
 
-      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
-        <span class="text-xs text-muted-foreground">共 {{ items.length }} 份</span>
+      <div class="flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-muted-foreground">共 {{ items.length }} 份</span>
+          <template v-if="backupSelCount > 0">
+            <span class="text-xs text-muted-foreground">· 已选 {{ backupSelCount }} 份</span>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteBackupsSelected">批量删除</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearBackupSelection">清空</button>
+          </template>
+        </div>
         <TableColumnSettings
           class="hidden md:inline-flex"
           :columns="backupColumns"
@@ -275,6 +303,9 @@
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
+              <th class="w-10 py-3.5 px-3 text-center">
+                <SelectionCheckbox label="选择本页全部数据库备份" :checked="allBackupSelected" :indeterminate="someBackupSelected" @change="toggleAllBackup" />
+              </th>
               <th v-if="isBackupColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
               <th v-if="isBackupColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
               <th v-if="isBackupColumnVisible('created_at')" class="py-3.5 px-4 font-semibold">创建时间</th>
@@ -282,7 +313,10 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="item in items" :key="item.name" class="hover:bg-muted/50 transition-colors">
+            <tr v-for="item in items" :key="item.name" class="hover:bg-muted/50 transition-colors" :class="isBackupSelected(item.name) ? 'bg-brand-500/[0.06]' : ''">
+              <td class="py-3.5 px-3 text-center">
+                <SelectionCheckbox :label="`选择备份 ${item.name}`" :checked="isBackupSelected(item.name)" @change="toggleBackup(item.name)" />
+              </td>
               <td v-if="isBackupColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
                 <div class="flex items-center gap-2.5">
                   <svg class="w-4 h-4 text-brand-500 dark:text-brand-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a4 4 0 008 0V7m-12 0h16M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
@@ -303,7 +337,7 @@
               </td>
             </tr>
             <tr v-if="items.length === 0">
-              <td :colspan="visibleBackupColumns.length" class="py-16 text-center">
+              <td :colspan="visibleBackupColumns.length + 1" class="py-16 text-center">
                 <div class="flex flex-col items-center gap-3 text-muted-foreground">
                   <svg class="w-12 h-12 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4"/></svg>
                   <span class="text-sm">还没有备份：点击右上角「立即备份」创建一份，或用「上传备份」把本机已有的备份传上来</span>
@@ -444,8 +478,15 @@
         </div>
       </div>
 
-      <div class="hidden md:flex h-9 items-center justify-between gap-2 border-b border-border bg-surface px-3">
-        <span class="text-xs text-muted-foreground">共 {{ exportItems.length }} 份</span>
+      <div class="hidden md:flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs text-muted-foreground">共 {{ exportItems.length }} 份</span>
+          <template v-if="exportSelCount > 0">
+            <span class="text-xs text-muted-foreground">· 已选 {{ exportSelCount }} 份</span>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteExportsSelected">批量删除</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearExportSelection">清空</button>
+          </template>
+        </div>
         <TableColumnSettings
           class="hidden md:inline-flex"
           :columns="exportArchiveColumns"
@@ -463,6 +504,9 @@
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-muted-foreground bg-muted/60">
+              <th class="w-10 py-3.5 px-3 text-center">
+                <SelectionCheckbox label="选择本页全部导出存档" :checked="allExportSelected" :indeterminate="someExportSelected" @change="toggleAllExport" />
+              </th>
               <th v-if="isExportArchiveColumnVisible('name')" class="py-3.5 px-6 font-semibold">文件名</th>
               <th v-if="isExportArchiveColumnVisible('size')" class="py-3.5 px-4 font-semibold">大小</th>
               <th v-if="isExportArchiveColumnVisible('created_at')" class="py-3.5 px-4 font-semibold">导出时间</th>
@@ -470,7 +514,10 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="item in exportItems" :key="item.name" class="hover:bg-muted/50 transition-colors">
+            <tr v-for="item in exportItems" :key="item.name" class="hover:bg-muted/50 transition-colors" :class="isExportSelected(item.name) ? 'bg-brand-500/[0.06]' : ''">
+              <td class="py-3.5 px-3 text-center">
+                <SelectionCheckbox :label="`选择导出存档 ${item.name}`" :checked="isExportSelected(item.name)" @change="toggleExport(item.name)" />
+              </td>
               <td v-if="isExportArchiveColumnVisible('name')" class="py-3.5 px-6 font-medium text-foreground">
                 <div class="flex items-center gap-2.5">
                   <svg class="w-4 h-4 text-brand-500 dark:text-brand-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a4 4 0 008 0V7m-12 0h16M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
@@ -485,7 +532,7 @@
               </td>
             </tr>
             <tr v-if="exportItems.length === 0">
-              <td :colspan="visibleExportArchiveColumns.length" class="py-12 text-center">
+              <td :colspan="visibleExportArchiveColumns.length + 1" class="py-12 text-center">
                 <div class="flex flex-col items-center gap-3 text-muted-foreground">
                   <svg class="w-12 h-12 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                   <span class="text-sm">还没有导出存档，点右上角「立即导出」生成第一份</span>
@@ -496,14 +543,23 @@
         </table>
       </div>
 
+      <!-- 手机端批量操作条 -->
+      <div v-if="exportSelCount > 0" class="md:hidden flex items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5">
+        <span class="text-[11px] text-muted-foreground">已选 {{ exportSelCount }} 份</span>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-destructive" :disabled="batchRunning" @click="batchDeleteExportsSelected">批量删除</button>
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" @click="clearExportSelection">清空</button>
+      </div>
+
       <!-- 手机端：卡片化（条目独立成卡，容器 p-2 + space-y-1.5，操作内联可见） -->
       <div class="md:hidden p-2 space-y-1.5">
         <div
           v-for="item in exportItems"
           :key="item.name"
           class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5"
+          :class="isExportSelected(item.name) ? 'ring-1 ring-brand-500/40' : ''"
         >
           <div class="flex items-center gap-2">
+            <SelectionCheckbox :label="`选择导出存档 ${item.name}`" :checked="isExportSelected(item.name)" @change="toggleExport(item.name)" />
             <svg class="w-4 h-4 text-brand-500 dark:text-brand-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a4 4 0 008 0V7m-12 0h16M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/></svg>
             <code class="text-xs text-foreground font-medium min-w-0 flex-1 truncate">{{ item.name }}</code>
           </div>
@@ -575,6 +631,24 @@
       confirm-text="确认恢复"
       @confirm="doRestore"
     />
+
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
@@ -582,11 +656,16 @@
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
+import SelectionCheckbox from '../components/SelectionCheckbox.vue'
+import { useNameSelection } from '../composables/useNameSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Toast from '../components/Toast.vue'
 import TableColumnSettings from '../components/TableColumnSettings.vue'
 import request from '../api/request'
-import { listBackups, createBackup, deleteBackup, downloadBackup, restoreBackup, type BackupItem } from '../api/system'
+import { batchDeleteBackups, listBackups, createBackup, deleteBackup, downloadBackup, restoreBackup, type BackupItem } from '../api/system'
 import {
+  batchDeleteFullBackups,
   listFullBackups,
   createFullBackup,
   deleteFullBackup,
@@ -1225,6 +1304,104 @@ async function doDelete() {
   } catch (e: any) {
     await toast(e?.response?.data?.message || '删除失败', 'error')
   }
+}
+
+// ---------- 批量删除三个备份列表（2026-12-25 用户需求） ----------
+// 三个列表的每条记录以文件名唯一标识，勾选状态各自独立；删除走各自的批量接口，
+// 逐条返回成功/失败原因（文件不存在、文件名非法、无权限等），弹窗汇总。
+const {
+  count: fullSelCount,
+  allSelected: allFullSelected,
+  someSelected: someFullSelected,
+  isSelected: isFullSelected,
+  toggle: toggleFull,
+  toggleAll: toggleAllFull,
+  clear: clearFullSelection,
+  selectedNames: fullSelectedNames,
+} = useNameSelection(computed(() => fullItems.value.map((item) => item.name)))
+
+const {
+  count: backupSelCount,
+  allSelected: allBackupSelected,
+  someSelected: someBackupSelected,
+  isSelected: isBackupSelected,
+  toggle: toggleBackup,
+  toggleAll: toggleAllBackup,
+  clear: clearBackupSelection,
+  selectedNames: backupSelectedNames,
+} = useNameSelection(computed(() => items.value.map((item) => item.name)))
+
+const {
+  count: exportSelCount,
+  allSelected: allExportSelected,
+  someSelected: someExportSelected,
+  isSelected: isExportSelected,
+  toggle: toggleExport,
+  toggleAll: toggleAllExport,
+  clear: clearExportSelection,
+  selectedNames: exportSelectedNames,
+} = useNameSelection(computed(() => exportItems.value.map((item) => item.name)))
+
+const {
+  confirm: batchConfirm,
+  result: batchResult,
+  running: batchRunning,
+  execute: runBatch,
+  confirmRun: confirmBatch,
+} = useBatchAction()
+
+function batchDeleteFull() {
+  const names = [...fullSelectedNames.value]
+  if (!names.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除全盘备份结果',
+    action: '删除',
+    unit: '份',
+    confirmTitle: '批量删除全盘备份',
+    confirmMessage: `确定删除选中的 ${names.length} 份全盘备份？此操作不可恢复；已不存在或文件名无效的会跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteFullBackups(names)),
+    onDone: async () => {
+      clearFullSelection()
+      await loadFull()
+    },
+  })
+}
+
+function batchDeleteBackupsSelected() {
+  const names = [...backupSelectedNames.value]
+  if (!names.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除数据库备份结果',
+    action: '删除',
+    unit: '份',
+    confirmTitle: '批量删除数据库备份',
+    confirmMessage: `确定删除选中的 ${names.length} 份数据库备份？此操作不可恢复；已不存在或文件名无效的会跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteBackups(names)),
+    onDone: async () => {
+      clearBackupSelection()
+      await load()
+    },
+  })
+}
+
+function batchDeleteExportsSelected() {
+  const names = [...exportSelectedNames.value]
+  if (!names.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除导出存档结果',
+    action: '删除',
+    unit: '份',
+    confirmTitle: '批量删除导出存档',
+    confirmMessage: `确定删除选中的 ${names.length} 份导出存档？此操作不可恢复；已不存在或文件名无效的会跳过并在结果里说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await request.post('/api/rental/exports/batch-delete', { names })),
+    onDone: async () => {
+      clearExportSelection()
+      await loadExports()
+    },
+  })
 }
 
 function formatSize(bytes: number): string {

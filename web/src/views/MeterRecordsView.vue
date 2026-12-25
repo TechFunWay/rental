@@ -57,6 +57,12 @@
           class="btn-brand"
           @click="showBatchBill = true"
         >批量开票（已选 {{ selectedCount }}）</button>
+        <button
+          v-if="canDeleteMeters && selectedCount > 0"
+          class="btn-ghost text-destructive"
+          :disabled="batchRunning"
+          @click="removeSelected"
+        >批量删除（已选 {{ selectedCount }}）</button>
         <button v-if="ledgerStore.canEdit('meters') && ledgerStore.canEdit('bills')" class="btn-ghost" @click="openMeterImport">下月抄表导入</button>
         <button v-if="ledgerStore.canEdit('meters') && ledgerStore.canEdit('bills')" class="btn-brand" @click="showMetering = true">⚡ 抄表开票</button>
         <template #extra>
@@ -182,8 +188,8 @@
         <!-- 手机端：卡片列表 -->
         <div v-if="canDeleteMeters" class="md:hidden flex items-center justify-between gap-2 px-2 py-1.5 border-b border-border">
           <span class="text-[11px] text-muted-foreground">已选 {{ selectedIds.length }} 条</span>
-          <button v-if="selectedIds.length" type="button" class="btn-ghost !py-1 !px-2 text-[11px] text-destructive" :disabled="batchDeleting" @click="removeSelected">
-            {{ batchDeleting ? '删除中…' : '批量删除' }}
+          <button v-if="selectedIds.length" type="button" class="btn-ghost !py-1 !px-2 text-[11px] text-destructive" :disabled="batchRunning" @click="removeSelected">
+            {{ batchRunning ? '删除中…' : '批量删除' }}
           </button>
         </div>
         <div class="md:hidden p-2 space-y-1.5">
@@ -363,6 +369,23 @@
       confirm-type="danger"
       @confirm="confirmState.action?.()"
     />
+    <ConfirmDialog
+      v-model="batchConfirm.show"
+      :title="batchConfirm.title"
+      :message="batchConfirm.message"
+      :confirm-text="batchConfirm.confirmText"
+      :confirm-type="batchConfirm.danger ? 'danger' : 'primary'"
+      @confirm="confirmBatch"
+    />
+    <BatchResultModal
+      v-model="batchResult.show"
+      :title="batchResult.title"
+      :action="batchResult.action"
+      :unit="batchResult.unit"
+      :total="batchResult.total"
+      :success-count="batchResult.success"
+      :failed="batchResult.failed"
+    />
   </div>
 </template>
 
@@ -371,6 +394,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import BatchMeterModal from '../components/BatchMeterModal.vue'
 import BatchBillModal from '../components/BatchBillModal.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BatchResultModal from '../components/BatchResultModal.vue'
 import CustomMetersCard from '../components/CustomMetersCard.vue'
 import DateField from '../components/DateField.vue'
 import RoomSelect from '../components/RoomSelect.vue'
@@ -384,6 +408,7 @@ import ListActionBar from '../components/ListActionBar.vue'
 import SelectionCheckbox from '../components/SelectionCheckbox.vue'
 import TableActionColumn from '../components/TableActionColumn.vue'
 import { useTableSelection } from '../composables/useTableSelection'
+import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import Pagination from '../components/Pagination.vue'
 import RoomCascadeFilters from '../components/RoomCascadeFilters.vue'
 import { emptyRoomCascade, roomCascadeFilterCount, roomCascadeParams, type RoomCascadeValue } from '../utils/roomCascade'
@@ -475,7 +500,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
-const batchDeleting = ref(false)
+
 const sortKey = ref('')
 const sortOrder = ref<SortOrder>('asc')
 // 勾选统一走 useTableSelection（2026-12-10）；抄表页原有 allSelected/someSelected 命名保留为别名。
@@ -854,39 +879,26 @@ function remove(r: MeterRecord) {
   }
 }
 
-function removeSelected() {
-  if (!selectedIds.value.length || batchDeleting.value) return
-  const count = selectedIds.value.length
-  confirmState.value = {
-    show: true,
-    message: `确定删除选中的 ${count} 条抄表记录？此操作不可撤销。`,
-    action: batchDelete,
-  }
-}
+// ---------- 批量删除抄表记录（2026-12-25 改为统一结果弹窗） ----------
+// 已不存在、无权删除等逐条由后端写进 failed 明细，弹窗汇总「共选几个、删了几个、
+// 哪几个没删及原因」，不再只弹一句「有 N 条未删除」。
+const { confirm: batchConfirm, result: batchResult, running: batchRunning, execute: runBatch, confirmRun: confirmBatch } = useBatchAction()
 
-async function batchDelete() {
-  if (batchDeleting.value || !selectedIds.value.length) return
+function removeSelected() {
   const ids = [...new Set(selectedIds.value)]
-  batchDeleting.value = true
-  try {
-    const res = await batchDeleteMeterRecords(ids)
-    if (res.data?.code !== 0) {
-      toast(res.data?.message || '批量删除失败', 'error')
-      return
-    }
-    const deleted = Number(res.data?.data?.deleted ?? 0)
-    selectedIds.value = []
-    if (deleted < ids.length) {
-      toast(`已删除 ${deleted} 条，${ids.length - deleted} 条未删除（可能已不存在或无权限）`, 'error')
-    } else {
-      toast(`已删除 ${deleted} 条抄表记录`)
-    }
-    await load(page.value)
-  } catch {
-    toast('批量删除失败，请重试', 'error')
-  } finally {
-    batchDeleting.value = false
-  }
+  if (!ids.length || batchRunning.value) return
+  runBatch({
+    title: '批量删除抄表记录结果',
+    action: '删除',
+    unit: '条',
+    confirmMessage: `确定删除选中的 ${ids.length} 条抄表记录？只删除抄表记录本身，不删除已生成的账单和表盘照片；已不存在或无权删除的记录会跳过并说明原因。`,
+    danger: true,
+    run: async () => batchResultOf(await batchDeleteMeterRecords(ids)),
+    onDone: async () => {
+      clearSelection()
+      await load(page.value)
+    },
+  })
 }
 
 onMounted(async () => {

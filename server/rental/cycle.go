@@ -30,9 +30,10 @@ const (
 	payCycleSemiannual = "semiannual"
 	payCycleAnnual     = "annual"
 
-	// 缴费日允许的取值范围:1-28 号,0 表示不启用缴费提醒。
-	// 不放行 29-31 号,避免大小月带来的"缴费日不存在"歧义。
-	payDayMax = 28
+	// 缴费日允许的取值范围:1-31 号,0 表示不启用缴费提醒（2026-12-24 粉丝反馈：
+	// 原来卡在 28 号，29/30/31 号交租的租户没法设置）。当月没有这一天时
+	// （如 2 月 30 号、4 月 31 号）按该月最后一天算。
+	payDayMax = 31
 
 	// 房间级提前提醒天数的取值范围;-1 表示跟随全局默认。
 	remindDaysMin = -1
@@ -312,7 +313,7 @@ func nextPaymentDue(db *gorm.DB, room *Room, cfg billingConfig, today time.Time)
 		}
 	}
 	if dueDate.IsZero() {
-		dueDate = time.Date(due.Year(), due.Month(), dueDay, 0, 0, 0, 0, time.Local)
+		dueDate = dateInMonth(due.Year(), due.Month(), dueDay)
 	}
 
 	item := &PaymentDueItem{

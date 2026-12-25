@@ -44,7 +44,13 @@
          手机端把「标签 + 数字」压到同一行（原来三行：标签/数字/说明），
          每张卡从 89px 降到约 62px，两行共省 54px；桌面保持原来的三行大卡。 -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 lg:gap-4">
-      <div v-for="card in statCards" :key="card.label" class="surface rounded-2xl px-2.5 py-2 lg:p-5 hover:-translate-y-0.5 transition-transform min-w-0">
+      <RouterLink
+        v-for="card in statCards"
+        :key="card.label"
+        :to="card.to"
+        class="surface rounded-2xl px-2.5 py-2 lg:p-5 hover:-translate-y-0.5 transition-transform min-w-0 block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50"
+        :title="card.title"
+      >
         <div class="lg:hidden flex items-baseline justify-between gap-1.5">
           <span class="text-xs text-muted-foreground shrink-0">{{ card.label }}</span>
           <span class="text-base font-extrabold text-foreground tabular-nums truncate">{{ card.value }}</span>
@@ -57,18 +63,24 @@
         </div>
         <div class="hidden lg:block mt-3 text-2xl font-extrabold text-foreground tabular-nums truncate">{{ card.value }}</div>
         <div class="mt-0.5 text-[11px] lg:text-xs text-muted-foreground truncate">{{ card.sub }}</div>
-      </div>
+      </RouterLink>
     </div>
 
     <div class="grid grid-cols-1 xl:grid-cols-5 gap-2.5 sm:gap-4">
       <!-- 本月收缴进度 -->
       <div class="surface rounded-2xl p-3 sm:p-6 xl:col-span-3">
         <div class="flex items-center justify-between mb-2.5 sm:mb-5">
-          <h3 class="text-sm sm:text-base font-bold text-foreground">{{ stats?.month.period ?? currentPeriod() }} 收缴情况</h3>
-          <span class="badge bg-brand-500/10 text-brand-600 dark:text-brand-300">应收 {{ fmtMoney(stats?.month.total) }} 元</span>
+          <h3 class="text-sm sm:text-base font-bold text-foreground">
+            <RouterLink :to="billsPeriodLink()" class="hover:text-brand-600 dark:hover:text-brand-300" title="查看本月全部账单">
+              {{ periodLabel }} 收缴情况
+            </RouterLink>
+          </h3>
+          <RouterLink :to="billsPeriodLink()" class="badge bg-brand-500/10 text-brand-600 dark:text-brand-300 hover:underline" title="查看本月全部账单">
+            应收 {{ fmtMoney(stats?.month.total) }} 元
+          </RouterLink>
         </div>
         <div class="space-y-2.5 sm:space-y-4">
-          <div>
+          <RouterLink :to="billsPeriodLink({ status: 'paid' })" class="block rounded-lg -mx-2 px-2 py-1 hover:bg-muted/60 transition-colors" title="查看本月已缴账单">
             <div class="flex justify-between text-sm mb-1">
               <span class="text-muted-foreground">已收</span>
               <span class="font-semibold text-emerald-500 tabular-nums">{{ fmtMoney(stats?.month.paid) }} 元</span>
@@ -76,8 +88,8 @@
             <div class="h-2 sm:h-2.5 rounded-full bg-muted overflow-hidden">
               <div class="h-full rounded-full bg-emerald-500 transition-all duration-500" :style="{ width: paidPct + '%' }"></div>
             </div>
-          </div>
-          <div>
+          </RouterLink>
+          <RouterLink :to="billsPeriodLink({ status: 'arrears' })" class="block rounded-lg -mx-2 px-2 py-1 hover:bg-muted/60 transition-colors" title="查看本月欠缴账单">
             <div class="flex justify-between text-sm mb-1">
               <span class="text-muted-foreground">欠缴（{{ stats?.month.arrears_count ?? 0 }} 户）</span>
               <span class="font-semibold text-rose-500 tabular-nums">{{ fmtMoney(stats?.month.outstanding) }} 元</span>
@@ -85,41 +97,45 @@
             <div class="h-2 sm:h-2.5 rounded-full bg-muted overflow-hidden">
               <div class="h-full rounded-full bg-rose-500 transition-all duration-500" :style="{ width: arrearsPct + '%' }"></div>
             </div>
-          </div>
+          </RouterLink>
         </div>
-        <div class="mt-2.5 sm:mt-5 pt-2.5 sm:pt-4 border-t border-border flex items-center justify-between text-sm">
+        <RouterLink
+          :to="{ path: '/admin/bills', query: { status: 'arrears' } }"
+          class="mt-2.5 sm:mt-5 pt-2.5 sm:pt-4 border-t border-border flex items-center justify-between text-sm rounded-lg hover:text-brand-600 dark:hover:text-brand-300 transition-colors"
+          title="查看全部欠缴账单"
+        >
           <span class="text-muted-foreground">历史累计欠缴</span>
           <span class="font-bold text-rose-500 tabular-nums">
             {{ fmtMoney(stats?.overall.outstanding) }} 元（{{ stats?.overall.arrears_count ?? 0 }} 张账单）
           </span>
-        </div>
+        </RouterLink>
       </div>
 
       <!-- 房源概况：手机端行高收紧（p-3.5 → px-3 py-2.5，数字 text-lg → text-base） -->
       <div class="surface rounded-2xl p-3 sm:p-6 xl:col-span-2">
         <h3 class="text-sm sm:text-base font-bold text-foreground mb-2.5 sm:mb-5">房源概况</h3>
         <div class="space-y-1.5 sm:space-y-4">
-          <div class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted">
+          <RouterLink to="/admin/rooms" class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted hover:ring-1 hover:ring-brand-400/60 transition" title="查看全部房源">
             <span class="text-sm text-muted-foreground">房源总数</span>
             <span class="text-base sm:text-lg font-bold text-foreground tabular-nums">{{ stats?.rooms_total ?? 0 }}</span>
-          </div>
-          <div class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-emerald-500/10">
+          </RouterLink>
+          <RouterLink :to="{ path: '/admin/rooms', query: { status: 'occupied' } }" class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-emerald-500/10 hover:ring-1 hover:ring-emerald-400/60 transition" title="查看在租房源">
             <span class="text-sm text-muted-foreground">在租</span>
             <span class="text-base sm:text-lg font-bold text-emerald-500 tabular-nums">{{ stats?.rooms_occupied ?? 0 }}</span>
-          </div>
-          <div class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted">
+          </RouterLink>
+          <RouterLink :to="{ path: '/admin/rooms', query: { status: 'vacant' } }" class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted hover:ring-1 hover:ring-brand-400/60 transition" title="查看空闲房源">
             <span class="text-sm text-muted-foreground">空闲</span>
             <span class="text-base sm:text-lg font-bold text-foreground tabular-nums">{{ stats?.rooms_vacant ?? 0 }}</span>
-          </div>
-          <div class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted">
+          </RouterLink>
+          <RouterLink :to="{ path: '/admin/tenants', query: { active: '1' } }" class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted hover:ring-1 hover:ring-brand-400/60 transition" title="查看在租租户">
             <span class="text-sm text-muted-foreground">在租租户</span>
             <span class="text-base sm:text-lg font-bold text-foreground tabular-nums">{{ stats?.tenants_active ?? 0 }}</span>
-          </div>
+          </RouterLink>
           <!-- 住户成员：只登记身份、不参与计费（docs/08）。单独一行，避免和「租户」混成一个数 -->
-          <div class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted">
+          <RouterLink :to="{ path: '/admin/tenants', query: { active: '1' } }" class="flex items-center justify-between px-3 py-2 sm:p-3.5 rounded-xl bg-muted hover:ring-1 hover:ring-brand-400/60 transition" title="查看在租租户及其住户成员">
             <span class="text-sm text-muted-foreground">住户成员</span>
             <span class="text-base sm:text-lg font-bold text-foreground tabular-nums">{{ stats?.members_active ?? 0 }}</span>
-          </div>
+          </RouterLink>
         </div>
       </div>
     </div>
@@ -131,21 +147,25 @@
            每条数据是独立卡片（圆角+边框+底色），条目间距 6px。 -->
       <div class="surface rounded-2xl p-3 sm:p-6">
         <div class="flex items-center justify-between mb-2.5 sm:mb-4">
-          <h3 class="text-sm sm:text-base font-bold text-foreground">缴费提醒</h3>
-          <span class="badge shrink-0" :class="paymentDue.length ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300' : 'bg-muted text-muted-foreground'">
+          <h3 class="text-sm sm:text-base font-bold text-foreground">
+            <RouterLink :to="{ path: '/admin/bills', query: { status: 'arrears' } }" class="hover:text-brand-600 dark:hover:text-brand-300" title="查看欠缴账单">缴费提醒</RouterLink>
+          </h3>
+          <RouterLink to="/admin/bills?status=arrears" class="badge shrink-0 hover:underline" :class="paymentDue.length ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300' : 'bg-muted text-muted-foreground'" title="查看欠缴账单">
             {{ paymentDue.length ? `${paymentDue.length} 笔` : '暂无' }}
-          </span>
+          </RouterLink>
         </div>
         <div v-if="!paymentDue.length" class="text-sm text-muted-foreground py-4 text-center">
-          暂无临期或逾期的缴费。到「租户管理」给租户设置缴费日即可开启提醒。
+          暂无临期或逾期的缴费。到
+          <RouterLink :to="{ path: '/admin/tenants', query: { active: '1' } }" class="text-brand-600 dark:text-brand-300 hover:underline">租户管理</RouterLink>
+          给租户设置缴费日即可开启提醒。
         </div>
         <div v-else class="-mx-2 space-y-1.5">
           <RouterLink
             v-for="p in paymentDue"
             :key="p.room_id"
-            to="/admin/bills"
-            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group"
-            :title="p.due_date"
+            :to="{ path: '/admin/bills', query: { keyword: p.room_no } }"
+            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group hover:border-brand-400/60 hover:bg-brand-500/[0.04] transition-colors"
+            :title="`${p.due_date} · 查看 ${p.room_no} 的账单`"
           >
             <div class="min-w-0">
               <div class="flex items-baseline gap-2">
@@ -166,18 +186,23 @@
       <!-- 租约到期（60 天内含已过期） -->
       <div class="surface rounded-2xl p-3 sm:p-6">
         <div class="flex items-center justify-between mb-2.5 sm:mb-4">
-          <h3 class="text-sm sm:text-base font-bold text-foreground">租约到期提醒</h3>
-          <span class="badge shrink-0" :class="leaseDue.length ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300' : 'bg-muted text-muted-foreground'">
+          <h3 class="text-sm sm:text-base font-bold text-foreground">
+            <RouterLink :to="{ path: '/admin/tenants', query: { active: '1' } }" class="hover:text-brand-600 dark:hover:text-brand-300" title="查看在租租户">租约到期提醒</RouterLink>
+          </h3>
+          <RouterLink :to="{ path: '/admin/tenants', query: { active: '1' } }" class="badge shrink-0 hover:underline" :class="leaseDue.length ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300' : 'bg-muted text-muted-foreground'" title="查看在租租户">
             {{ leaseDue.length ? `${leaseDue.length} 户` : '暂无' }}
-          </span>
+          </RouterLink>
         </div>
-        <div v-if="!leaseDue.length" class="text-sm text-muted-foreground py-4 text-center">60 天内没有到期的租约。</div>
+        <RouterLink v-if="!leaseDue.length" :to="{ path: '/admin/tenants', query: { active: '1' } }" class="block text-sm text-muted-foreground py-4 text-center hover:text-brand-600 dark:hover:text-brand-300 transition-colors" title="查看在租租户">
+          60 天内没有到期的租约。
+        </RouterLink>
         <div v-else class="-mx-2 space-y-1.5">
           <RouterLink
             v-for="t in leaseDue"
             :key="t.id"
-            to="/admin/tenants"
-            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group"
+            :to="{ path: '/admin/tenants', query: { active: '1', keyword: t.name } }"
+            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group hover:border-brand-400/60 hover:bg-brand-500/[0.04] transition-colors"
+            :title="`查看租户 ${t.name}`"
           >
             <div class="min-w-0">
               <span class="text-sm font-semibold text-foreground">{{ t.name }}</span>
@@ -193,18 +218,23 @@
       <!-- 本月欠缴户 -->
       <div class="surface rounded-2xl p-3 sm:p-6">
         <div class="flex items-center justify-between mb-2.5 sm:mb-4">
-          <h3 class="text-sm sm:text-base font-bold text-foreground">本月欠缴（{{ stats?.month.period ?? currentPeriod() }}）</h3>
-          <span class="badge shrink-0" :class="arrearsList.length ? 'bg-rose-500/10 text-rose-500' : 'bg-muted text-muted-foreground'">
+          <h3 class="text-sm sm:text-base font-bold text-foreground">
+            <RouterLink :to="billsPeriodLink({ status: 'arrears' })" class="hover:text-brand-600 dark:hover:text-brand-300" title="查看本月欠缴账单">本月欠缴（{{ periodLabel }}）</RouterLink>
+          </h3>
+          <RouterLink :to="billsPeriodLink({ status: 'arrears' })" class="badge shrink-0 hover:underline" :class="arrearsList.length ? 'bg-rose-500/10 text-rose-500' : 'bg-muted text-muted-foreground'" title="查看本月欠缴账单">
             {{ arrearsList.length ? `${arrearsList.length} 户` : '已收齐' }}
-          </span>
+          </RouterLink>
         </div>
-        <div v-if="!arrearsList.length" class="text-sm text-muted-foreground py-4 text-center">本月账单已全部收齐。</div>
+        <RouterLink v-if="!arrearsList.length" :to="billsPeriodLink({ status: 'paid' })" class="block text-sm text-muted-foreground py-4 text-center hover:text-brand-600 dark:hover:text-brand-300 transition-colors" title="查看本月已缴账单">
+          本月账单已全部收齐，查看已缴账单。
+        </RouterLink>
         <div v-else class="-mx-2 space-y-1.5">
           <RouterLink
             v-for="a in arrearsList"
             :key="a.id"
-            to="/admin/bills"
-            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group"
+            :to="billsPeriodLink({ status: 'arrears', keyword: a.room_no })"
+            class="flex items-center justify-between rounded-xl border border-border bg-surface/80 px-3 py-2 group hover:border-brand-400/60 hover:bg-brand-500/[0.04] transition-colors"
+            :title="`查看 ${a.room_no} 本月欠缴账单`"
           >
             <div class="min-w-0">
               <span class="text-sm font-semibold text-foreground">{{ a.room_no }}</span>
@@ -222,9 +252,9 @@
         <h3 class="text-sm sm:text-base font-bold text-foreground">最近账单</h3>
         <RouterLink to="/admin/bills" class="text-sm text-brand-600 dark:text-brand-300 hover:underline">查看全部</RouterLink>
       </div>
-      <div v-if="!stats?.recent_bills.length" class="text-sm text-muted-foreground py-8 text-center">
+      <RouterLink v-if="!stats?.recent_bills.length" to="/admin/bills" class="block text-sm text-muted-foreground py-8 text-center hover:text-brand-600 dark:hover:text-brand-300 transition-colors" title="去抄表账单">
         还没有账单，去「抄表账单」抄表建账吧。
-      </div>
+      </RouterLink>
       <template v-else>
       <!-- 桌面端：表格 -->
       <div class="hidden sm:block overflow-x-auto">
@@ -240,7 +270,15 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-border">
-            <tr v-for="b in stats!.recent_bills" :key="b.id">
+            <tr
+              v-for="b in stats!.recent_bills"
+              :key="b.id"
+              tabindex="0"
+              class="cursor-pointer hover:bg-muted/50 transition-colors focus-visible:outline-none focus-visible:bg-muted/60"
+              :title="`查看 ${b.room_no} ${b.period} 账单`"
+              @click="goRecentBill(b)"
+              @keydown.enter="goRecentBill(b)"
+            >
               <td class="py-2.5 pr-4 text-muted-foreground tabular-nums">{{ b.period }}</td>
               <td class="py-2.5 pr-4 font-semibold text-foreground">{{ b.room_no }}</td>
               <td class="py-2.5 pr-4 text-foreground">{{ b.tenant_name || '—' }}</td>
@@ -255,13 +293,19 @@
       </div>
       <!-- 手机端：紧凑卡片列表 -->
       <div class="sm:hidden -mx-2 space-y-1.5">
-        <div v-for="b in stats!.recent_bills" :key="b.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2 flex items-center justify-between gap-3">
+        <RouterLink
+          v-for="b in stats!.recent_bills"
+          :key="b.id"
+          :to="recentBillLink(b)"
+          class="rounded-xl border border-border bg-surface/80 px-3 py-2 flex items-center justify-between gap-3 hover:border-brand-400/60 hover:bg-brand-500/[0.04] transition-colors"
+          :title="`查看 ${b.room_no} ${b.period} 账单`"
+        >
           <div class="min-w-0">
             <div class="text-sm font-semibold text-foreground truncate">{{ b.room_no }} <span class="text-xs text-muted-foreground font-normal">{{ b.tenant_name || '—' }}</span></div>
             <div class="text-[11px] text-muted-foreground tabular-nums mt-0.5">{{ b.period }} · 应付 {{ fmtMoney(b.total_amount) }} 元 · 已收 {{ fmtMoney(b.paid_amount) }} 元</div>
           </div>
           <span class="badge shrink-0 !px-1.5 !py-0.5 text-[11px]" :class="statusClass(b)">{{ statusText(b) }}</span>
-        </div>
+        </RouterLink>
       </div>
       </template>
     </div>
@@ -270,7 +314,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useLedgerStore } from '../stores/ledger'
 import { shareLedger } from '../api/ledger'
@@ -278,6 +322,7 @@ import { toast } from '../utils/toast'
 import { currentPeriod, fmtMoney, getStats, isArrears, type PaymentDueItem, type RentalStats } from '../api/rental'
 import { billingIntervalText, coveredPeriodText, cycleLabel } from '../utils/cycle'
 
+const router = useRouter()
 const authStore = useAuthStore()
 const ledgerStore = useLedgerStore()
 
@@ -318,6 +363,26 @@ async function enableShare() {
   }
 }
 const stats = ref<RentalStats | null>(null)
+// 总览展示的统计账期（默认本月；与 stats 接口请求的 period 一致）
+const periodLabel = computed(() => stats.value?.month.period ?? currentPeriod())
+
+function billsPeriodLink(extra: Record<string, string> = {}) {
+  return {
+    path: '/admin/bills',
+    query: { period_from: periodLabel.value, period_to: periodLabel.value, ...extra },
+  }
+}
+
+function recentBillLink(b: { period: string; room_no: string }) {
+  return {
+    path: '/admin/bills',
+    query: { period_from: b.period, period_to: b.period, keyword: b.room_no },
+  }
+}
+
+function goRecentBill(b: { period: string; room_no: string }) {
+  void router.push(recentBillLink(b))
+}
 
 const greeting = computed(() => {
   const h = new Date().getHours()
@@ -336,6 +401,8 @@ const statCards = computed(() => [
     sub: `在租 ${stats.value?.rooms_occupied ?? 0} · 空闲 ${stats.value?.rooms_vacant ?? 0}`,
     bg: 'bg-brand-500/10 text-brand-600 dark:text-brand-300',
     icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>',
+    to: { path: '/admin/rooms' },
+    title: '查看全部房源',
   },
   {
     // 在住人数 = 在租租户 + 在住住户成员：一间房可能住好几个人，只数租户会少算；
@@ -345,6 +412,8 @@ const statCards = computed(() => [
     sub: `租户 ${stats.value?.tenants_active ?? 0} · 住户成员 ${stats.value?.members_active ?? 0}`,
     bg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
     icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 7a4 4 0 104 0zm7 14v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>',
+    to: { path: '/admin/tenants', query: { active: '1' } },
+    title: '查看在租租户与住户成员',
   },
   {
     label: '本月实收',
@@ -352,6 +421,8 @@ const statCards = computed(() => [
     sub: `${stats.value?.month.bill_count ?? 0} 张账单`,
     bg: 'bg-sky-500/10 text-sky-600 dark:text-sky-300',
     icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>',
+    to: billsPeriodLink({ status: 'paid' }),
+    title: '查看本月已缴账单',
   },
   {
     label: '本月欠缴',
@@ -359,6 +430,8 @@ const statCards = computed(() => [
     sub: `${stats.value?.month.arrears_count ?? 0} 户未缴清`,
     bg: 'bg-rose-500/10 text-rose-600 dark:text-rose-300',
     icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>',
+    to: billsPeriodLink({ status: 'arrears' }),
+    title: '查看本月欠缴账单',
   },
 ])
 

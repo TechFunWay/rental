@@ -2,10 +2,13 @@
 package rental
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"smallgo/server/audit"
+	"smallgo/server/logger"
 	"smallgo/server/response"
 	"smallgo/server/utils"
 
@@ -131,6 +134,10 @@ func setupRoomRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/rooms", edit, handleRoomCreate(db))
 	api.PUT("/rental/rooms/:id", edit, handleRoomUpdate(db))
 	api.DELETE("/rental/rooms/:id", full, handleRoomDelete(db))
+	// 批量删除/归档/恢复（2026-12-25）：勾选多间一次处理，逐条走与单条相同的条件。
+	api.POST("/rental/rooms/batch-delete", full, handleRoomBatchDelete(db))
+	api.POST("/rental/rooms/batch-archive", full, handleRoomBatchSetArchived(db, true))
+	api.POST("/rental/rooms/batch-restore", full, handleRoomBatchSetArchived(db, false))
 	// 归档/恢复：权限与删除同档（full）。有历史账单的房源走归档，不再硬删。
 	api.POST("/rental/rooms/:id/archive", full, handleRoomArchive(db))
 	api.POST("/rental/rooms/:id/restore", full, handleRoomRestore(db))
@@ -391,66 +398,7 @@ func handleRoomDelete(db *gorm.DB) gin.HandlerFunc {
 			return
 		}
 		err := withImmediateTx(db, func(tx *gorm.DB) error {
-			var current Room
-			if err := tx.First(&current, room.ID).Error; err != nil {
-				return err
-			}
-			if current.LedgerID != room.LedgerID {
-				return errDeleteTargetChanged
-			}
-			var bills int64
-			// 账单按 room_id 统计：room_id 全局唯一，跨台账孤儿行不可能挂到
-			// 本房源的 id 上，因此不需要再按台账收窄。
-			if err := tx.Model(&Bill{}).Where("room_id = ?", current.ID).Count(&bills).Error; err != nil {
-				return err
-			}
-			if bills > 0 {
-				return &tenantDeleteProtectionError{message: "该房源存在账单记录，不能删除；如需清理请先删除相关账单"}
-			}
-			var activeTenants int64
-			tq := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true)
-			if ledgerColumnReady(tx, "tenants") {
-				tq = tq.Where("org_id = ?", current.LedgerID)
-			}
-			if err := tq.Count(&activeTenants).Error; err != nil {
-				return err
-			}
-			if activeTenants > 0 {
-				return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租"}
-			}
-
-			// 历史租户的合同、资料附件与申请照片随档案一起清理；押金凭证或结算单
-			// 存在时整笔删除被保护，避免把财务证据一起级联删掉。
-			hq := tx.Model(&Tenant{}).Where("room_id = ?", current.ID)
-			if ledgerColumnReady(tx, "tenants") {
-				hq = hq.Where("org_id = ?", current.LedgerID)
-			}
-			var histTenants []Tenant
-			if err := hq.Find(&histTenants).Error; err != nil {
-				return err
-			}
-			for i := range histTenants {
-				if err := deleteTenantDependenciesTx(tx, &histTenants[i]); err != nil {
-					return err
-				}
-			}
-			if err := tx.Where("room_id = ? AND org_id = ?", current.ID, current.LedgerID).Delete(&Tenant{}).Error; err != nil {
-				return err
-			}
-			if err := deleteRoomMeterPhotos(tx, current.ID, current.LedgerID); err != nil {
-				return err
-			}
-			if err := deleteRoomPhotos(tx, current.ID, current.LedgerID); err != nil {
-				return err
-			}
-			result := tx.Delete(&current)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return errDeleteTargetChanged
-			}
-			return nil
+			return deleteRoomInTx(tx, room)
 		})
 		if err != nil {
 			handleDeleteTransactionError(c, "房源不存在", "删除房源失败", err)
@@ -458,6 +406,199 @@ func handleRoomDelete(db *gorm.DB) gin.HandlerFunc {
 		}
 		flushFileCleanupOutbox(db)
 		response.Success(c, nil)
+	}
+}
+
+// deleteRoomInTx 在事务内执行单间房源的删除与全部保护判断。
+// 单条删除与批量删除共用，保证两条路径的「能不能删」永远一致。
+func deleteRoomInTx(tx *gorm.DB, room *Room) error {
+	var current Room
+	if err := tx.First(&current, room.ID).Error; err != nil {
+		return err
+	}
+	if current.LedgerID != room.LedgerID {
+		return errDeleteTargetChanged
+	}
+	var bills int64
+	// 账单按 room_id 统计：room_id 全局唯一，跨台账孤儿行不可能挂到
+	// 本房源的 id 上，因此不需要再按台账收窄。
+	if err := tx.Model(&Bill{}).Where("room_id = ?", current.ID).Count(&bills).Error; err != nil {
+		return err
+	}
+	if bills > 0 {
+		return &tenantDeleteProtectionError{message: "该房源存在账单记录，不能删除；如需清理请先删除相关账单，或改为归档"}
+	}
+	var activeTenants int64
+	tq := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true)
+	if ledgerColumnReady(tx, "tenants") {
+		tq = tq.Where("org_id = ?", current.LedgerID)
+	}
+	if err := tq.Count(&activeTenants).Error; err != nil {
+		return err
+	}
+	if activeTenants > 0 {
+		return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租"}
+	}
+
+	// 历史租户的合同、资料附件与申请照片随档案一起清理；押金凭证或结算单
+	// 存在时整笔删除被保护，避免把财务证据一起级联删掉。
+	hq := tx.Model(&Tenant{}).Where("room_id = ?", current.ID)
+	if ledgerColumnReady(tx, "tenants") {
+		hq = hq.Where("org_id = ?", current.LedgerID)
+	}
+	var histTenants []Tenant
+	if err := hq.Find(&histTenants).Error; err != nil {
+		return err
+	}
+	for i := range histTenants {
+		if err := deleteTenantDependenciesTx(tx, &histTenants[i]); err != nil {
+			return err
+		}
+	}
+	if err := tx.Where("room_id = ? AND org_id = ?", current.ID, current.LedgerID).Delete(&Tenant{}).Error; err != nil {
+		return err
+	}
+	if err := deleteRoomMeterPhotos(tx, current.ID, current.LedgerID); err != nil {
+		return err
+	}
+	if err := deleteRoomPhotos(tx, current.ID, current.LedgerID); err != nil {
+		return err
+	}
+	result := tx.Delete(&current)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errDeleteTargetChanged
+	}
+	return nil
+}
+
+// handleRoomBatchDelete 批量删除房源：逐间走 deleteRoomInTx 的保护判断，
+// 有账单/有在租租户/历史租户受保护的房源记录原因并跳过，其余在同一事务内删除。
+func handleRoomBatchDelete(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ids, ok := bindBatchIDs(c, "请选择要删除的房源")
+		if !ok {
+			return
+		}
+		var rooms []Room
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&rooms).Error; err != nil {
+				response.ErrorInternal(c, "查询房源失败")
+				return
+			}
+		}
+		byID := make(map[uint]Room, len(rooms))
+		for _, r := range rooms {
+			byID[r.ID] = r
+		}
+		// 权限按对象所属台账在事务外先复核一遍（与 requireLedgerWrite 同口径）。
+		permReason := make(map[uint]string, len(rooms))
+		for _, r := range rooms {
+			permReason[r.ID] = batchLedgerPermReason(db, c, r.LedgerID, ModuleRooms, PermFull)
+		}
+		res := newBatchResult(len(ids))
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			for _, id := range ids {
+				room, exists := byID[id]
+				if !exists {
+					res.addFailure(id, "", "房源不存在或无权操作")
+					continue
+				}
+				name := roomLocationLabel(room)
+				if reason := permReason[id]; reason != "" {
+					res.addFailure(id, name, reason)
+					continue
+				}
+				if err := deleteRoomInTx(tx, &room); err != nil {
+					if reason, handled := batchBusinessReason(err); handled {
+						res.addFailure(id, name, reason)
+						continue
+					}
+					return err
+				}
+				res.addSuccess(id)
+			}
+			return nil
+		})
+		if err != nil {
+			logger.Error("批量删除房源失败: %v", err)
+			response.ErrorInternal(c, "批量删除房源失败")
+			return
+		}
+		flushFileCleanupOutbox(db)
+		audit.Log(db, c, "rental_room_batch_delete", "room", 0,
+			fmt.Sprintf("批量删除房源：共 %d 间，成功 %d 间，未删除 %d 间；请求 ID：%v", res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, res)
+	}
+}
+
+// handleRoomBatchSetArchived 批量归档 / 批量恢复：与单条同一套条件
+// （归档要无在租租户，恢复要没有同位置同房号的新房源），逐间处理并汇总。
+func handleRoomBatchSetArchived(db *gorm.DB, archived bool) gin.HandlerFunc {
+	action := "归档"
+	if !archived {
+		action = "恢复"
+	}
+	return func(c *gin.Context) {
+		ids, ok := bindBatchIDs(c, fmt.Sprintf("请选择要%s的房源", action))
+		if !ok {
+			return
+		}
+		var rooms []Room
+		query, empty := scopeLedger(db.Where("id IN ?", ids), c)
+		if !empty {
+			if err := query.Find(&rooms).Error; err != nil {
+				response.ErrorInternal(c, "查询房源失败")
+				return
+			}
+		}
+		byID := make(map[uint]Room, len(rooms))
+		for _, r := range rooms {
+			byID[r.ID] = r
+		}
+		permReason := make(map[uint]string, len(rooms))
+		for _, r := range rooms {
+			permReason[r.ID] = batchLedgerPermReason(db, c, r.LedgerID, ModuleRooms, PermFull)
+		}
+		res := newBatchResult(len(ids))
+		err := withImmediateTx(db, func(tx *gorm.DB) error {
+			for _, id := range ids {
+				room, exists := byID[id]
+				if !exists {
+					res.addFailure(id, "", "房源不存在或无权操作")
+					continue
+				}
+				name := roomLocationLabel(room)
+				if reason := permReason[id]; reason != "" {
+					res.addFailure(id, name, reason)
+					continue
+				}
+				if err := setRoomArchivedInTx(tx, &room, archived); err != nil {
+					if reason, handled := batchBusinessReason(err); handled {
+						res.addFailure(id, name, reason)
+						continue
+					}
+					return err
+				}
+				res.addSuccess(id)
+			}
+			return nil
+		})
+		if err != nil {
+			logger.Error("批量%s房源失败: %v", action, err)
+			response.ErrorInternal(c, "批量"+action+"房源失败")
+			return
+		}
+		auditAction := "rental_room_batch_archive"
+		if !archived {
+			auditAction = "rental_room_batch_restore"
+		}
+		audit.Log(db, c, auditAction, "room", 0,
+			fmt.Sprintf("批量%s房源：共 %d 间，成功 %d 间，未处理 %d 间；请求 ID：%v", action, res.Total, res.Success, len(res.Failed), ids))
+		response.Success(c, res)
 	}
 }
 
@@ -478,50 +619,7 @@ func handleRoomSetArchived(db *gorm.DB, archived bool) gin.HandlerFunc {
 			return
 		}
 		err := withImmediateTx(db, func(tx *gorm.DB) error {
-			var current Room
-			if err := tx.First(&current, room.ID).Error; err != nil {
-				return err
-			}
-			if current.LedgerID != room.LedgerID {
-				return errDeleteTargetChanged
-			}
-			if archived {
-				var activeTenants int64
-				if err := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true).Count(&activeTenants).Error; err != nil {
-					return err
-				}
-				if activeTenants > 0 {
-					return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租后再归档"}
-				}
-			} else {
-				// 同台账同位置房号唯一：恢复前先查有没有被后来新建的房源占了位。
-				var dup int64
-				if err := tx.Model(&Room{}).Where(
-					"id <> ? AND org_id = ? AND community = ? AND building = ? AND unit = ? AND room_no = ?",
-					current.ID, current.LedgerID, current.Community, current.Building, current.Unit, current.RoomNo,
-				).Count(&dup).Error; err != nil {
-					return err
-				}
-				if dup > 0 {
-					return &tenantDeleteProtectionError{message: "已有同小区、同楼栋、同单元同房号的其他房源，无法恢复"}
-				}
-			}
-			if current.Archived == archived {
-				return nil // 幂等：已归档再点归档、已恢复再点恢复都按成功
-			}
-			updates := map[string]interface{}{"archived": archived, "archived_at": nil}
-			if archived {
-				now := time.Now()
-				updates["archived_at"] = &now
-			}
-			res := tx.Model(&Room{}).Where("id = ?", current.ID).Updates(updates)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected == 0 {
-				return errDeleteTargetChanged
-			}
-			return nil
+			return setRoomArchivedInTx(tx, room, archived)
 		})
 		if err != nil {
 			handleDeleteTransactionError(c, "房源不存在", "更新房源归档状态失败", err)
@@ -529,6 +627,54 @@ func handleRoomSetArchived(db *gorm.DB, archived bool) gin.HandlerFunc {
 		}
 		response.Success(c, gin.H{"archived": archived})
 	}
+}
+
+// setRoomArchivedInTx 在事务内归档或恢复房源，单条与批量共用。
+func setRoomArchivedInTx(tx *gorm.DB, room *Room, archived bool) error {
+	var current Room
+	if err := tx.First(&current, room.ID).Error; err != nil {
+		return err
+	}
+	if current.LedgerID != room.LedgerID {
+		return errDeleteTargetChanged
+	}
+	if archived {
+		var activeTenants int64
+		if err := tx.Model(&Tenant{}).Where("room_id = ? AND active = ?", current.ID, true).Count(&activeTenants).Error; err != nil {
+			return err
+		}
+		if activeTenants > 0 {
+			return &tenantDeleteProtectionError{message: "该房源仍有在租租户，请先办理退租后再归档"}
+		}
+	} else {
+		// 同台账同位置房号唯一：恢复前先查有没有被后来新建的房源占了位。
+		var dup int64
+		if err := tx.Model(&Room{}).Where(
+			"id <> ? AND org_id = ? AND community = ? AND building = ? AND unit = ? AND room_no = ?",
+			current.ID, current.LedgerID, current.Community, current.Building, current.Unit, current.RoomNo,
+		).Count(&dup).Error; err != nil {
+			return err
+		}
+		if dup > 0 {
+			return &tenantDeleteProtectionError{message: "已有同小区、同楼栋、同单元同房号的其他房源，无法恢复"}
+		}
+	}
+	if current.Archived == archived {
+		return nil // 幂等：已归档再点归档、已恢复再点恢复都按成功
+	}
+	updates := map[string]interface{}{"archived": archived, "archived_at": nil}
+	if archived {
+		now := time.Now()
+		updates["archived_at"] = &now
+	}
+	res := tx.Model(&Room{}).Where("id = ?", current.ID).Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errDeleteTargetChanged
+	}
+	return nil
 }
 
 // validateRoomRequest 校验房源入参，返回空串表示通过。

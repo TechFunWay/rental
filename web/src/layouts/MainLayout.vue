@@ -546,7 +546,7 @@ const titleMap: Record<string, string> = {
   '/admin/audit': '操作日志',
 }
 
-const currentTitle = computed(() => titleMap[route.path] || authStore.siteTitle)
+const currentTitle = computed(() => (/^\/admin\/tenants\/\d+$/.test(route.path) ? '租户详情' : titleMap[route.path] || authStore.siteTitle))
 const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUpperCase())
 const userInitial = computed(() => (authStore.user?.username || 'U').charAt(0).toUpperCase())
 

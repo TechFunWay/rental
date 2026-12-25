@@ -1037,6 +1037,9 @@ var roomColumns = [...]string{
 	"水表底数", "电表底数", "燃气表底数", "备注",
 	"定位地址", "面积(㎡)",
 	roomTypeColumnName,
+	// 2026-12-24 粉丝反馈：房源导入模板没有水费单价。追加在末尾，写入房源级
+	// 水费单价覆盖（按吨口径），不影响旧 14/16/17 列表头按名识别。
+	"水费单价",
 }
 
 // handleRoomTemplate 下载房源导入模板：表头 + 2 行示例。
@@ -1044,8 +1047,8 @@ func handleRoomTemplate(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rows := [][]string{roomColumns[:]}
 		rows = append(rows,
-			[]string{"101", "阳光小区", "1栋", "1单元", "3", "1500", "10", "30", "1.2", "3.5", "100", "800", "50", "示例行，可删除", "XX路XX号门口便利店旁", "68", roomHouseTypeEstate},
-			[]string{"102", "", "", "", "", "1200", "", "", "", "", "", "", "", "", "", "", roomHouseTypeRural},
+			[]string{"101", "阳光小区", "1栋", "1单元", "3", "1500", "10", "30", "1.2", "3.5", "100", "800", "50", "示例行，可删除", "XX路XX号门口便利店旁", "68", roomHouseTypeEstate, "5"},
+			[]string{"102", "", "", "", "", "1200", "", "", "", "", "", "", "", "", "", "", roomHouseTypeRural, ""},
 		)
 		writeCSV(c, utils.ExportFilename("租房管理-房源导入模板", "csv"), rows)
 	}
@@ -1311,6 +1314,12 @@ func importRoomRow(db *gorm.DB, c *gin.Context, rec []string, slots roomSlots, s
 	room.InitialWater = mergeRoomNumber(room.InitialWater, nums[5], setNums[5], isNew)
 	room.InitialElec = mergeRoomNumber(room.InitialElec, nums[6], setNums[6], isNew)
 	room.InitialGas = mergeRoomNumber(room.InitialGas, nums[7], setNums[7], isNew)
+	if waterPrice, waterSet, waterMsg := parseRoomNumber("水费单价", get(17)); waterMsg != "" {
+		return false, waterMsg
+	} else if waterSet {
+		v := round2(waterPrice)
+		room.WaterPriceOverride = &v
+	}
 	if v := get(13); v != "" {
 		room.Notes = v
 	}
@@ -1407,6 +1416,10 @@ var tenantColumnSpecs = []tenantColumnSpec{
 	{"init_water", "入住水表"}, {"init_elec", "入住电表"}, {"init_gas", "入住燃气表"},
 	{"billing_anchor_day", "出账日锚点"}, {"cycle_billing", "整单按周期出账"},
 	{"excluded_fees", "不参与计费项目"},
+	// 2026-12-24 粉丝反馈：批量导入只有押金、没有房租，新租户按房源默认租金
+	// 自动算成「系统价」，和实际谈好的房租不一致。追加「租金」列写入租户的
+	// 租金覆盖值；留空仍跟随房源默认租金。
+	{"rent", "租金"},
 }
 
 // tenantColumns 是租客导入模板 / 导出表的统一表头（由 tenantColumnSpecs 生成，
@@ -1463,7 +1476,7 @@ func handleTenantTemplate(db *gorm.DB) gin.HandlerFunc {
 		rows = append(rows, tenantTemplateRow(map[string]string{
 			"小区": "阳光小区", "房号": "101", "姓名": "张三", "电话": "13800000001",
 			"身份证号": "110101199001011234", "入住日期": "2026-01-01", "租约到期日": "2026-12-31",
-			"押金": "3000", "水费模式": "按吨", "水费单价": "5", "缴费周期": "月付",
+			"押金": "3000", "租金": "1200", "水费模式": "按吨", "水费单价": "5", "缴费周期": "月付",
 			"缴费日": "5", "提前提醒天数": "3", "备注": "示例行，可删除",
 			"楼栋": "1栋", "单元": "1单元", "楼层": "3", "身份证住址": "示例：XX省XX市XX区XX路1号",
 			"紧急联系人": "李四", "紧急联系电话": "13800000002", "标签": "长租",
@@ -1828,7 +1841,7 @@ func importTenantRow(db *gorm.DB, c *gin.Context, rec []string, seen map[string]
 // parseTenantImportRow 把一行租客模板数据解析成可校验的结构，返回全部字段错误。
 //
 // 校验口径与登记租户表单一致：日期必须 YYYY-MM-DD；金额非负；水费模式/缴费周期
-// 留空跟随全局，填了就必须能识别；缴费日 0-28、提前提醒天数 0-30。
+// 留空跟随全局，填了就必须能识别；缴费日 0-31、提前提醒天数 0-30。
 // 预览、逐条导入与整批导入共用它，保证「预览看到什么就导入什么」。
 func parseTenantImportRow(rec []string) (tenantImportRow, []string) {
 	// 按中文表头取列：模板列顺序调整、用户自定义列顺序都不影响识别。
@@ -1868,6 +1881,11 @@ func parseTenantImportRow(rec []string) (tenantImportRow, []string) {
 		errs = append(errs, msg)
 	}
 	row.Deposit, row.DepositSet = deposit, depositSet
+	rent, rentSet, msg := parseRoomNumber("租金", get("租金"))
+	if msg != "" {
+		errs = append(errs, msg)
+	}
+	row.Rent, row.RentSet = rent, rentSet
 	waterPrice, waterPriceSet, msg := parseRoomNumber("水费单价", get("水费单价"))
 	if msg != "" {
 		errs = append(errs, msg)
@@ -1924,7 +1942,7 @@ func parseTenantImportRow(rec []string) (tenantImportRow, []string) {
 
 	if v := get("出账日锚点"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > payDayMax {
+		if err != nil || n < 1 || n > anchorDayMax {
 			errs = append(errs, "出账日锚点应为 1-28 的整数："+v)
 		} else {
 			row.BillingAnchorDay, row.BillingAnchorSet = n, true
@@ -2042,6 +2060,10 @@ func applyTenantImportRow(tenant *Tenant, row tenantImportRow, isNew bool, db *g
 		tenant.MoveOutDate = row.MoveOutDate
 	}
 	tenant.Deposit = mergeRoomNumber(tenant.Deposit, row.Deposit, row.DepositSet, isNew)
+	if row.RentSet {
+		v := round2(row.Rent)
+		tenant.RentOverride = &v
+	}
 	if row.DepositItemsSet {
 		tenant.DepositItems = append([]DepositItem(nil), row.DepositItems...)
 		if total := depositItemsTotal(tenant.DepositItems); total > 0 {
