@@ -289,6 +289,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../components/PageHeader.vue'
 import DateField from '../components/DateField.vue'
@@ -383,8 +384,7 @@ function statusClass(s: string): string {
     : 'bg-rose-500/10 text-rose-600 dark:text-rose-300'
 }
 function fmtDate(s: string | null | undefined): string {
-  if (!s) return '—'
-  return s.replace('T', ' ').slice(0, 16)
+  return formatDateTime(s, '—')
 }
 function paymentTitle(row: AnalyticsReportRow): string {
   if (!row.payments.length) return '暂无有效收款'

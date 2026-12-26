@@ -222,6 +222,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../../utils/datetime'
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Pagination from '../../components/Pagination.vue'
@@ -392,13 +393,6 @@ function statusClass(s: string): string {
 }
 
 function fmtTime(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 16).replace('T', ' ')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, '0')
+  return formatDateTime(raw, '—')
 }
 </script>

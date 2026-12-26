@@ -167,6 +167,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed } from 'vue'
 import MeterPhotoGallery from './MeterPhotoGallery.vue'
 import { arrearsOf, carryInOf, fmtMoney, isArrears, payMethodLabel, payableOf, type Bill, type BillItemDetail, type FeeItem } from '../api/rental'
@@ -261,6 +262,6 @@ const excludedNames = computed(() =>
 )
 
 function fmtDate(s: string): string {
-  return (s || '').replace('T', ' ').slice(0, 16)
+  return formatDateTime(s, '')
 }
 </script>

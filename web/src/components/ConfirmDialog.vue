@@ -9,7 +9,7 @@
             <h3 class="text-lg font-bold text-foreground">{{ title }}</h3>
             <button
               @click="handleCancel"
-              class="w-9 h-9 -mr-3 -mt-1 shrink-0 rounded-full flex items-center justify-center text-muted-foreground bg-muted/60 hover:bg-muted hover:text-foreground transition-colors"
+              class="w-10 h-10 -mr-3 -mt-1 shrink-0 rounded-full flex items-center justify-center text-muted-foreground bg-muted/60 hover:bg-muted hover:text-foreground transition-colors"
               aria-label="关闭"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -21,7 +21,7 @@
               @click="handleCancel"
               class="flex-1 px-4 py-2.5 rounded-lg border border-border text-foreground hover:bg-muted transition-colors text-sm font-medium"
             >
-              取消
+              {{ cancelText }}
             </button>
             <button
               @click="handleConfirm"
@@ -48,11 +48,13 @@ const props = withDefaults(defineProps<{
   title?: string
   message?: string
   confirmText?: string
+  cancelText?: string
   confirmType?: 'primary' | 'danger'
 }>(), {
   title: '确认',
   message: '确定要执行此操作吗？',
   confirmText: '确认',
+  cancelText: '取消',
   confirmType: 'primary',
 })
 

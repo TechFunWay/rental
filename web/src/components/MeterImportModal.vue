@@ -1,7 +1,7 @@
 <template>
   <Modal
     :model-value="modelValue"
-    title="下月抄表导入"
+    title="导入抄表并生成账单"
     wide
     :closable="!busy"
     @update:model-value="onModalUpdate"
@@ -31,7 +31,7 @@
       <!-- 第一步：账期与模板 -->
       <section v-if="step === 1" class="space-y-3">
         <div class="rounded-xl border border-border bg-muted/40 p-2.5 text-[11px] leading-relaxed text-muted-foreground sm:p-3 sm:text-xs">
-          先选择要生成的账期，再下载模板。模板会按当前台账带出房源与上期读数，请保留表头与房源标识，只填写本次读数或实际金额。
+          本入口用于「下载模板 → 导入并直接生成本账期账单」；如果只想录入抄表记录、不开票，请用「导入读数」。先选择要生成的账期，再下载模板，模板会按当前台账带出房源与上期读数，请保留表头与房源标识，只填写本次读数或实际金额。
         </div>
         <div>
           <label class="mb-1 block text-[11px] font-semibold text-muted-foreground sm:text-xs">导入账期</label>

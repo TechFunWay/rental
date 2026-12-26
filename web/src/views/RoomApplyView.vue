@@ -169,6 +169,7 @@ import { useRoute } from 'vue-router'
 
 import { getPublicConfigs } from '../api/config'
 import { getPublicRoomApplyInfo, submitPublicRoomApply } from '../api/rental'
+import { compressImageFile, DEFAULT_IMAGE_COMPRESS_CONFIG } from '../utils/imageCompress'
 import { parseReferralSettings, type ReferralSettings } from '../utils/referral'
 
 // 免登录的房源登记页（村委/中介场景）：村民扫码填房源（可选带上现有租户），
@@ -215,11 +216,14 @@ getPublicRoomApplyInfo(token)
     loadError.value = err.response?.data?.message || '登记链接无效或已被重置，请联系分享链接的人'
   })
 
-function onPick(e: Event) {
+async function onPick(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  for (const f of files) {
+  error.value = ''
+  for (const raw of files) {
+    if (photos.value.length >= MAX_PHOTOS) break
+    const f = await compressImageFile(raw, DEFAULT_IMAGE_COMPRESS_CONFIG)
     if (photos.value.length >= MAX_PHOTOS) break
     if (f.size > 10 * 1024 * 1024) {
       error.value = '单张照片需在 10MB 以内'

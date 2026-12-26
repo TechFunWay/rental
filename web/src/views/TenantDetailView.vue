@@ -270,6 +270,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -345,11 +346,7 @@ function fmtNum(v: number | undefined | null) {
 }
 
 function fmtDateTime(v?: string | null) {
-  if (!v) return '—'
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime()) || d.getFullYear() < 1900) return '—'
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return formatDateTime(v, '—')
 }
 
 function statusLabel(status: string) {

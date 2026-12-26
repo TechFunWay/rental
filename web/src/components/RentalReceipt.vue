@@ -193,6 +193,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate, todayDate } from '../utils/datetime'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { actualGapOf, actualReceivedOf, arrearsOf, carryInOf, isArrears, payableOf, type Bill, type PropertyMeta } from '../api/rental'
 import { coveredDateRange, coveredMonths, coveredPeriodText, cycleLabel } from '../utils/cycle'
@@ -203,7 +204,7 @@ import { formatMeterNumber, formatMoney, meterUnitSuffix, type MeterKind } from 
 
 type ReceiptBill = Bill & ReceiptBillSnapshot
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   bill: ReceiptBill
   property: PropertyMeta
   /** 不传时保持旧版默认；房东侧由 SettingsView 保存的用户偏好传入。 */
@@ -218,7 +219,11 @@ const props = defineProps<{
     /** 单据不单列该项目（台账级「单据显示」设置） */
     receipt_hidden?: boolean
   }[]
-}>()
+}>(), {
+  // 关键：Boolean prop 未显式传入时 Vue 会归一化为 false；必须显式默认 true，
+  // 否则 modal 里的单据永远不挂 #print-root，Ctrl+P/打印按钮会打出整张网页。
+  printStage: true,
+})
 
 // 显式设置优先；调用方未传时直接使用账单快照，避免历史重打被当前用户
 // 偏好覆盖。旧账单没有快照才回退旧版默认。
@@ -262,7 +267,7 @@ const cycleText = computed(() => {
 // 计租区间：锚点日出账的账单精确到日，老账期仍按自然月首尾展示。
 const periodRange = computed(() => coveredDateRange(props.bill.period, props.bill.pay_cycle, props.bill.coverage_end, props.bill.coverage_start) || '—')
 
-const today = computed(() => new Date().toISOString().slice(0, 10))
+const today = computed(() => todayDate())
 
 // 单据行：桌面表格与手机卡片共用同一份数据，保证两端一致、且明细加起来等于合计。
 // 内置读数项（水/电/燃气）带读数与单价列；押金与自定义项只是一笔金额。
@@ -432,7 +437,7 @@ function usage(last: number, now: number): number {
   return now > last ? Math.round((now - last) * 100) / 100 : 0
 }
 function fmtDate(s: string): string {
-  return (s || '').slice(0, 10)
+  return formatDate(s, '')
 }
 </script>
 

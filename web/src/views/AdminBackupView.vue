@@ -653,6 +653,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -1411,7 +1412,6 @@ function formatSize(bytes: number): string {
 }
 
 function formatTime(value: string): string {
-  const d = new Date(value)
-  return isNaN(d.getTime()) ? value : d.toLocaleString('zh-CN', { hour12: false })
+  return formatDateTime(value, value)
 }
 </script>

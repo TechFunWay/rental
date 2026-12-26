@@ -226,7 +226,7 @@
           <button type="button" class="text-muted-foreground" @click="photoDeleteTarget = null">取消</button>
         </div>
         <p class="text-[11px] text-muted-foreground">
-          单张 ≤20MB、一次最多 {{ ROOM_ITEM_PHOTO_BATCH }} 张、每件物品最多 {{ ROOM_ITEM_PHOTO_MAX }} 张；点缩略图看大图。
+          图片上传前自动压缩，单张 ≤20MB、一次最多 {{ ROOM_ITEM_PHOTO_BATCH }} 张、每件物品最多 {{ ROOM_ITEM_PHOTO_MAX }} 张；点缩略图看大图。
         </p>
         <p v-if="photoError" class="text-xs text-destructive">{{ photoError }}</p>
       </div>

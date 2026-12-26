@@ -20,7 +20,6 @@ import (
 	"smallgo/server/audit"
 	"smallgo/server/logger"
 	"smallgo/server/response"
-	"smallgo/server/utils"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -414,7 +413,12 @@ func validateMeterImportCSV(db *gorm.DB, ledgerID uint, period string, raw []byt
 		if rawReadAt == "" {
 			input.ReadAt = time.Now().Format("2006-01-02")
 		} else if normalized, ok := normalizeImportMeterReadAt(rawReadAt); ok {
-			input.ReadAt = normalized
+			if isFutureReadAtDate(normalized) {
+				input.ReadAt = normalized
+				rowErrors = append(rowErrors, "抄表时间不能晚于今天")
+			} else {
+				input.ReadAt = normalized
+			}
 		} else {
 			input.ReadAt = rawReadAt
 			rowErrors = append(rowErrors, "抄表时间格式应为 YYYY-MM-DD（可留空，默认今天）")
@@ -569,19 +573,7 @@ func parseMeterImportHasError(errs []string) bool { return len(errs) > 0 }
 // normalizeImportMeterReadAt 把表格里常见的日期写法归一成 YYYY-MM-DD。
 // 用户用 Excel/WPS 填模板后，日期可能变成 2026/12/1 或日期序列号。
 func normalizeImportMeterReadAt(raw string) (string, bool) {
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		return "", false
-	}
-	for _, layout := range []string{"2006-01-02", "2006-1-2", "2006/01/02", "2006/1/2", "2006-01-02 15:04:05", "2006-01-02T15:04:05", time.RFC3339} {
-		if t, err := time.ParseInLocation(layout, v, time.Local); err == nil {
-			return t.Format("2006-01-02"), true
-		}
-	}
-	if t, ok := parseExcelDateSerial(v); ok && t.Year() >= 1970 && t.Year() <= 2100 {
-		return t.Format("2006-01-02"), true
-	}
-	return "", false
+	return normalizeImportDate(raw)
 }
 
 func upsertMeterImportRecordTx(tx *gorm.DB, bill *Bill, readAt string) error {
@@ -652,7 +644,7 @@ func handleMeterImportTemplate(db *gorm.DB) gin.HandlerFunc {
 		}
 		audit.Log(db, c, "rental_meter_import_template", "meter_import", 0,
 			fmt.Sprintf("台账 %d，账期 %s，导出 %d 间", ledgerID, period, len(rows)-1))
-		writeCSV(c, utils.ExportFilename("租房管理-抄表导入模板", "csv"), rows)
+		writeCSV(c, rentalExportFilename("租房管理-抄表导入模板", "csv"), rows)
 	}
 }
 

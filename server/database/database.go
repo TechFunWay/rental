@@ -161,7 +161,10 @@ func InitDB(dbPath string) (*gorm.DB, error) {
 		"&_pragma=synchronous(NORMAL)" +
 		"&_pragma=foreign_keys(ON)"
 
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: gormLog})
+	db, err := gorm.Open(sqlite.New(sqlite.Config{
+		DriverName: sqliteWallClockDriverName,
+		DSN:        dsn,
+	}), &gorm.Config{Logger: gormLog})
 	if err != nil {
 		return nil, err
 	}

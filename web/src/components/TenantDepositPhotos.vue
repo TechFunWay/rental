@@ -51,7 +51,7 @@
           accept="image/*"
           multiple
           :label="pendingFiles.length ? '继续添加押金单照片' : '拍押金单 / 从相册选'"
-          hint="保存租户后自动上传；单张 ≤20MB，最多 6 张"
+          hint="保存租户后自动上传，图片上传前自动压缩；单张 ≤20MB，最多 6 张"
           @change="onPickPending"
         />
       </template>

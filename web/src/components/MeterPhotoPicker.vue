@@ -9,6 +9,7 @@
     :loading="loading"
     :uploading="uploading"
     :error="error"
+    size="large"
     @pick="pick"
     @remove="remove"
   />

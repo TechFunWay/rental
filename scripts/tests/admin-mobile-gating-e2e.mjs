@@ -85,7 +85,7 @@ try {
   await page.waitForTimeout(600)
   let body = await page.locator('body').innerText()
   check('超管偏好设置可见帮助与反馈', body.includes('帮助与反馈') && body.includes('GitHub 项目主页'))
-  check('超管偏好设置可见支持开发者', body.includes('支持开发者'))
+  check('超管偏好设置可见支持作者', body.includes('支持作者'))
   await page.goto(BASE + '/admin/configs', { waitUntil: 'domcontentloaded' })
   await waitText(page, '系统配置')
   await page.waitForTimeout(500)
@@ -116,7 +116,7 @@ try {
   await waitText(page, '偏好设置')
   await page.waitForTimeout(500)
   body = await page.locator('body').innerText()
-  check('非超管管理员偏好设置无帮助与反馈/支持开发者', !body.includes('帮助与反馈') && !body.includes('GitHub 项目主页') && !body.includes('支持开发者'))
+  check('非超管管理员偏好设置无帮助与反馈/支持开发者', !body.includes('帮助与反馈') && !body.includes('GitHub 项目主页') && !body.includes('支持作者'))
   await page.goto(BASE + '/admin/configs', { waitUntil: 'domcontentloaded' })
   await waitText(page, '系统配置')
   await page.waitForTimeout(400)
@@ -136,7 +136,7 @@ try {
   await waitText(page, '偏好设置')
   await page.waitForTimeout(500)
   body = await page.locator('body').innerText()
-  check('普通用户偏好设置无帮助与反馈/支持开发者', !body.includes('帮助与反馈') && !body.includes('支持开发者') && !body.includes('GitHub 项目主页'))
+  check('普通用户偏好设置无帮助与反馈/支持开发者', !body.includes('帮助与反馈') && !body.includes('支持作者') && !body.includes('GitHub 项目主页'))
   await c.ctx.close()
 
   // ---------- D. 手机 375：用户管理卡片、操作日志卡片；无横向滚动 ----------

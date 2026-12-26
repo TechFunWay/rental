@@ -68,6 +68,15 @@ const (
 	defaultMeterDueFirstConfigDescription = "关闭时保持现状（账期从新到旧）。开启后抄表记录先按租约到期日从近到远排，未填到期日的排在最后，便于先抄要到期/要出账的房间。"
 	defaultBillDueFirstConfigName         = "账单列表：按租约到期优先（催缴视图）"
 	defaultBillDueFirstConfigDescription  = "关闭时保持现状（账期从新到旧）。开启后账单先按租约到期日从近到远排，并显示「到期时间」列，便于按到期顺序催缴；未填到期日的排在最后。"
+
+	// 图片上传压缩（2026-12-26 粉丝反馈）：合同、押金单、租户附件、房源/抄表/物品照片、
+	// 收款凭证等图片上传前在前端统一压缩；开关与压缩程度由管理员在系统配置里调节。
+	// 关闭后按原图上传；默认开启、标准档（长边 1600px、JPEG 质量 82%），兼顾清晰度与体积。
+	imageUploadBusinessConfigKey        = "image_upload"
+	defaultImageUploadConfigName        = "图片上传：自动压缩与清晰度"
+	defaultImageUploadConfigDescription = "合同、押金单、租户附件、房源/抄表/物品照片、收款凭证等图片上传前自动压缩；关闭后按原图上传。压缩档位为长边像素 / JPEG 质量：清晰优先 1920px/88%、标准（推荐）1600px/82%、省空间 1280px/72%。"
+	defaultImageUploadConfigOptions     = `{"mode":"fixed","fields":[{"key":"enabled","label":"自动压缩图片","type":"switch","default":true},{"key":"level","label":"压缩程度（默认标准）","type":"radio","options":[{"label":"清晰优先 1920/88%","value":"high"},{"label":"标准 1600/82%","value":"standard"},{"label":"省空间 1280/72%","value":"compact"}],"default":"standard"}]}`
+	defaultImageUploadConfigValue       = `{"enabled":true,"level":"standard"}`
 )
 
 var (
@@ -184,11 +193,33 @@ func seedBusinessConfigs(db *gorm.DB) error {
 	if err := seedBillDueFirstConfig(db); err != nil {
 		return err
 	}
+	if err := seedImageUploadConfig(db); err != nil {
+		return err
+	}
 	// 租客导入的同人识别与自动建档口径（2026-12-13 用户要求）。
 	if err := seedTenantImportConfigs(db); err != nil {
 		return err
 	}
 	return seedPaymentStatConfig(db)
+}
+
+// seedImageUploadConfig 幂等补种「图片上传自动压缩」配置（开关 + 压缩档位）。
+func seedImageUploadConfig(db *gorm.DB) error {
+	var current BusinessConfig
+	err := db.Where("`key` = ?", imageUploadBusinessConfigKey).First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return db.Create(&BusinessConfig{
+			Name:        defaultImageUploadConfigName,
+			Key:         imageUploadBusinessConfigKey,
+			Type:        businessConfigTypeJSON,
+			Value:       defaultImageUploadConfigValue,
+			Options:     defaultImageUploadConfigOptions,
+			Description: defaultImageUploadConfigDescription,
+			Enabled:     true,
+			Sort:        25,
+		}).Error
+	}
+	return err
 }
 
 // seedBillDueFirstConfig 幂等补种「账单按租约到期优先」开关。

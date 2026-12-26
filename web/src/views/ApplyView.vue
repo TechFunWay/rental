@@ -109,12 +109,13 @@
 
 <script setup lang="ts">
 // 租客自助登记页（公开）：凭房源 token 收集身份证照片与联系方式。
-// 拍照后本地压成 JPEG（iPhone 直出 HEIC 大多数识别接口不认，且原图动辄 5MB+），
+// 拍照后走统一图片压缩（iPhone 直出 HEIC 大多数识别接口不认，且原图动辄 5MB+），
 // AI 识别是加分项：未配置/失败都退化为手填，不挡提交。
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { getApplyInfo, ocrIdCard, submitApply } from '../api/rental'
 import { serverErrorCode, serverErrorMessage } from '../utils/apiError'
+import { compressImageFile, DEFAULT_IMAGE_COMPRESS_CONFIG } from '../utils/imageCompress'
 
 const route = useRoute()
 const token = String(route.params.token || '')
@@ -164,14 +165,14 @@ getApplyInfo(token).then((res) => {
   roomTitle.value = '登记链接无效'
 })
 
-// 选照片：本地解码 → 长边压到 1600px → JPEG（兼容 iPhone HEIC，也减小上传体积）
+// 选照片：按系统配置压缩（默认长边 1600px / JPEG 82%，兼容 iPhone HEIC 也减小体积）
 async function onPickPhoto(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
   try {
-    photoFile.value = await compressToJpeg(file)
+    photoFile.value = await compressImageFile(file, DEFAULT_IMAGE_COMPRESS_CONFIG)
     // 重选照片：先释放上一张的 blob URL，否则反复选图会一直占内存。
     if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
     photoUrl.value = URL.createObjectURL(photoFile.value)
@@ -186,22 +187,6 @@ function clearPhoto() {
   if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
   photoUrl.value = ''
   ocrHint.value = ''
-}
-
-async function compressToJpeg(file: File): Promise<File> {
-  try {
-    const bitmap = await createImageBitmap(file)
-    const maxSide = 1600
-    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.round(bitmap.width * scale)
-    canvas.height = Math.round(bitmap.height * scale)
-    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
-    bitmap.close()
-    if (blob) return new File([blob], 'id-card.jpg', { type: 'image/jpeg' })
-  } catch { /* 解码失败（如不支持的格式）就按原文件传，由服务端校验 */ }
-  return file
 }
 
 async function runOCR() {

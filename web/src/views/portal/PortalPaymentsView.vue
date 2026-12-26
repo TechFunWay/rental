@@ -2,11 +2,13 @@
   <div class="page-container">
     <PageHeader title="缴费记录" description="你的每一次缴款流水，金额与对应转账记录一致" />
 
-    <div class="grid grid-cols-4 gap-2 lg:gap-4">
-      <div v-for="s in stats" :key="s.label" class="surface rounded-2xl p-3 lg:p-5 min-w-0">
+    <div class="grid grid-cols-4 gap-1 sm:gap-2 lg:gap-4">
+      <div v-for="s in stats" :key="s.label" class="surface rounded-2xl p-1.5 sm:p-3 lg:p-5 min-w-0">
         <div class="text-[11px] lg:text-xs text-muted-foreground truncate">{{ s.label }}</div>
-        <!-- 金额按业务配置的小数位完整显示，不截断；窄屏允许换行避免横向溢出。 -->
-        <div class="mt-1 text-[13px] lg:text-2xl font-bold tabular-nums leading-tight break-words" :class="s.cls">{{ s.value }}</div>
+        <!-- 金额按业务配置的小数位完整显示，不截断；窄屏允许换行避免横向溢出。
+             日期统计保持 YYYY-MM-DD 单行：手机端用 11px 并收紧卡片内边距与间距，
+             不把 2026-12-20 折成两行，也不改用缺年份/斜杠等其它格式。 -->
+        <div class="mt-1 font-bold tabular-nums leading-tight" :class="[s.cls, s.valueClass]">{{ s.value }}</div>
       </div>
     </div>
 
@@ -82,6 +84,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate, formatDateTime } from '../../utils/datetime'
 import { computed, onMounted, ref } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Pagination from '../../components/Pagination.vue'
@@ -111,15 +114,16 @@ const { isVisible, toggleColumn, resetColumns } = useResizableColumns('portal-pa
 // 而不是逐条去请求账单详情——那会是典型的 N+1。
 const periodByBill = ref<Record<number, string>>({})
 
-const stats = computed(() => {
+const stats = computed<Array<{ label: string; value: string; cls: string; valueClass: string }>>(() => {
   const sum = payments.value.reduce((acc, p) => acc + Number(p.amount || 0), 0)
   const latest = payments.value[0]
+  const numberClass = 'text-[13px] lg:text-2xl break-words'
   return [
-    { label: '流水笔数', value: String(total.value), cls: 'text-foreground' },
-    { label: '本页合计', value: formatMoney(sum), cls: 'text-emerald-600 dark:text-emerald-400' },
-    // 日期在 375px 的四列卡里只放得下「月-日」，年份在缴费记录明细里可见。
-    { label: '最近缴款', value: latest ? fmtDate(latest.paid_at).slice(5) : '—', cls: 'text-foreground' },
-    { label: '涉及账单', value: String(Object.keys(periodByBill.value).length), cls: 'text-foreground' },
+    { label: '流水笔数', value: String(total.value), cls: 'text-foreground', valueClass: numberClass },
+    { label: '本页合计', value: formatMoney(sum), cls: 'text-emerald-600 dark:text-emerald-400', valueClass: numberClass },
+    // 手机端四列卡内宽约 67px：日期用 11px 单行完整显示 YYYY-MM-DD（仍按统一格式，不截年份）。
+    { label: '最近缴款', value: latest ? formatDate(latest.paid_at) : '—', cls: 'text-foreground', valueClass: 'text-[11px] sm:text-[13px] lg:text-2xl whitespace-nowrap' },
+    { label: '涉及账单', value: String(Object.keys(periodByBill.value).length), cls: 'text-foreground', valueClass: numberClass },
   ]
 })
 
@@ -170,21 +174,7 @@ function billPeriodOf(billId: number): string {
   return periodByBill.value[billId] || `#${billId}`
 }
 
-function fmtDate(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 10)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
 function fmtTime(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 16).replace('T', ' ')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, '0')
+  return formatDateTime(raw, '—')
 }
 </script>

@@ -121,6 +121,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import {
@@ -305,10 +306,6 @@ async function doReject() {
 }
 
 function fmtTime(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 16).replace('T', ' ')
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return formatDateTime(raw, raw || '—')
 }
 </script>

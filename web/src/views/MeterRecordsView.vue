@@ -48,6 +48,8 @@
         <template v-if="ledgerStore.canEdit('meters')">
           <button class="btn-ghost" @click="openForm()">录入读数</button>
           <button class="btn-ghost" @click="openBatchMeter()">集中抄表</button>
+          <button class="btn-ghost" title="水表/电表挨在一起时，选房号逐间连续录读数，一次保存" @click="openQuickMeter()">连续抄表</button>
+          <button class="btn-ghost" title="从 Excel/CSV 按表头导入多个房间的抄表读数，不生成账单" @click="openMeterRecordImport">导入读数</button>
         </template>
         <button class="btn-ghost" @click="doExport()">{{ selectedCount ? `导出（已选 ${selectedCount}）` : '导出' }}</button>
         <ExportFieldsButton kind="meters" @export="(fields) => doExport(fields)" />
@@ -63,7 +65,7 @@
           :disabled="batchRunning"
           @click="removeSelected"
         >批量删除（已选 {{ selectedCount }}）</button>
-        <button v-if="ledgerStore.canEdit('meters') && ledgerStore.canEdit('bills')" class="btn-ghost" @click="openMeterImport">下月抄表导入</button>
+        <button v-if="ledgerStore.canEdit('meters') && ledgerStore.canEdit('bills')" class="btn-ghost" title="下载 CSV 模板导入读数，并直接生成本账期账单（与「导入读数」不同）" @click="openMeterImport">导入并开票</button>
         <button v-if="ledgerStore.canEdit('meters') && ledgerStore.canEdit('bills')" class="btn-brand" @click="showMetering = true">⚡ 抄表开票</button>
         <template #extra>
           <TableColumnSettings
@@ -79,7 +81,7 @@
           />
         </template>
       </ListActionBar>
-      <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
+      <div v-if="loading && records.length === 0" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="records.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         还没有抄表记录。点击右上角「录入读数」开始，抄表开票时也会自动记入这里。
       </div>
@@ -129,6 +131,8 @@
                 </th>
                 <th v-if="isVisible('photos')" class="relative py-2.5 px-3 font-medium">表盘照片<span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整表盘照片列宽" @pointerdown="startResize($event, 'photos')" @keydown="resizeKeydown($event, 'photos')" @dblclick.stop="resetColumn('photos')" @click.stop></span></th>
                 <th v-if="isVisible('note')" class="relative py-2.5 px-3 font-medium">备注<span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'note')" @keydown="resizeKeydown($event, 'note')" @dblclick.stop="resetColumn('note')" @click.stop></span></th>
+                <th v-if="isVisible('created_at')" class="relative py-2.5 px-3 font-medium whitespace-nowrap" :aria-sort="sortAria('created_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('created_at')">创建时间<span class="text-[10px]">{{ sortMark('created_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整创建时间列宽" @pointerdown="startResize($event, 'created_at')" @keydown="resizeKeydown($event, 'created_at')" @dblclick.stop="resetColumn('created_at')" @click.stop></span></th>
+                <th v-if="isVisible('updated_at')" class="relative py-2.5 px-3 font-medium whitespace-nowrap" :aria-sort="sortAria('updated_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('updated_at')">更新时间<span class="text-[10px]">{{ sortMark('updated_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整更新时间列宽" @pointerdown="startResize($event, 'updated_at')" @keydown="resizeKeydown($event, 'updated_at')" @dblclick.stop="resetColumn('updated_at')" @click.stop></span></th>
                 <TableActionColumn tag="th" label="操作" padding="py-2.5 px-3" :sticky="stickyAction" resizable @resize="startResize($event, 'operation')" @resize-keydown="resizeKeydown($event, 'operation')" @reset-width="resetColumn('operation')" />
               </tr>
             </thead>
@@ -138,19 +142,19 @@
                   <SelectionCheckbox :label="`选择 ${r.room_no} ${r.period}`" :checked="isSelected(r.id)" @change="toggleRecord(r.id)" />
                 </td>
                 <td v-if="isVisible('period')" class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">{{ r.period }}</td>
-                <td v-if="isVisible('room_no')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ r.room_no }}</td>
+                <td v-if="isVisible('room_no')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap" :title="r.room_no">{{ r.room_no }}</td>
                 <td v-if="meterDueFirst && isVisible('lease_end_date')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ r.lease_end_date || '—' }}</td>
                 <td v-if="isVisible('read_at')" class="py-2.5 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
                   <span v-if="r.read_at">{{ r.read_at }}</span>
                   <span v-else class="text-xs">未记</span>
                 </td>
-                <td v-if="waterEnabled && isVisible('water')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                <td v-if="waterEnabled && isVisible('water')" class="py-2.5 px-3 tabular-nums whitespace-nowrap" :title="`${fmtReading(r.water, 'water')}${meterUnitSuffix('吨')} · 用 ${fmtReading(r.usage_water, 'water')}${meterUnitSuffix('吨')}`">
                   {{ fmtReading(r.water, 'water') }}{{ meterUnitSuffix('吨') }} <span class="text-xs" :class="usageClass(r, r.water, r.prev_water)">· 用 {{ fmtReading(r.usage_water, 'water') }}{{ meterUnitSuffix('吨') }}</span>
                 </td>
-                <td v-if="elecEnabled && isVisible('elec')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                <td v-if="elecEnabled && isVisible('elec')" class="py-2.5 px-3 tabular-nums whitespace-nowrap" :title="`${fmtReading(r.elec, 'elec')}${meterUnitSuffix('度')} · 用 ${fmtReading(r.usage_elec, 'elec')}${meterUnitSuffix('度')}`">
                   {{ fmtReading(r.elec, 'elec') }}{{ meterUnitSuffix('度') }} <span class="text-xs" :class="usageClass(r, r.elec, r.prev_elec)">· 用 {{ fmtReading(r.usage_elec, 'elec') }}{{ meterUnitSuffix('度') }}</span>
                 </td>
-                <td v-if="gasEnabled && isVisible('gas')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                <td v-if="gasEnabled && isVisible('gas')" class="py-2.5 px-3 tabular-nums whitespace-nowrap" :title="`${fmtReading(r.gas, 'gas')}${meterUnitSuffix('方')} · 用 ${fmtReading(r.usage_gas, 'gas')}${meterUnitSuffix('方')}`">
                   {{ fmtReading(r.gas, 'gas') }}{{ meterUnitSuffix('方') }} <span class="text-xs" :class="usageClass(r, r.gas, r.prev_gas)">· 用 {{ fmtReading(r.usage_gas, 'gas') }}{{ meterUnitSuffix('方') }}</span>
                 </td>
                 <!-- 本期账单：开票后带出应收金额，自定义收费项目单列小字，
@@ -176,7 +180,10 @@
                   <span v-else class="text-muted-foreground">—</span>
                 </td>
                 <td v-if="isVisible('note')" class="py-2.5 px-3 text-muted-foreground truncate" :title="r.note">{{ r.note || '—' }}</td>
+                <td v-if="isVisible('created_at')" class="py-2.5 px-3 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(r.created_at) }}</td>
+                <td v-if="isVisible('updated_at')" class="py-2.5 px-3 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(r.updated_at) }}</td>
                 <TableActionColumn tag="td" padding="py-2.5 px-3" :sticky="stickyAction">
+                  <button class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openDetail(r)">详情</button>
                   <button v-if="ledgerStore.canEdit('meters')" class="text-brand-600 dark:text-brand-300 hover:underline mr-3" @click="openForm(r)">修改</button>
                   <button v-if="ledgerStore.canFull('meters')" class="text-destructive hover:underline" @click="remove(r)">删除</button>
                 </TableActionColumn>
@@ -197,21 +204,23 @@
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0 flex items-center gap-2">
                 <SelectionCheckbox v-if="canDeleteMeters" :label="`选择 ${r.room_no} ${r.period}`" :checked="isSelected(r.id)" @change="toggleRecord(r.id)" />
-                <span class="text-sm font-semibold text-foreground">{{ r.room_no }}</span>
-                <span class="text-[11px] text-muted-foreground ml-1.5 tabular-nums">{{ r.period }}</span>
-                <!-- 抄表时间：与账期并列，回答「几号抄的」 -->
-                <span v-if="r.read_at" class="text-[11px] text-muted-foreground ml-1.5 tabular-nums">{{ r.read_at }}</span>
+                <span class="text-sm font-semibold text-foreground break-all leading-5" :title="r.room_no">{{ r.room_no }}</span>
               </div>
               <div class="flex items-center gap-3 text-xs shrink-0">
+                <button class="text-brand-600 dark:text-brand-300" @click="openDetail(r)">详情</button>
                 <button v-if="ledgerStore.canEdit('meters')" class="text-brand-600 dark:text-brand-300" @click="openForm(r)">修改</button>
                 <button v-if="ledgerStore.canFull('meters')" class="text-destructive" @click="remove(r)">删除</button>
               </div>
+            </div>
+            <!-- 账期与抄表时间单独一行，避免 375 宽下 2026-12 / 2026-12-26 被折断换行 -->
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+              <span class="whitespace-nowrap">账期 {{ r.period }}</span>
+              <span v-if="r.read_at" class="whitespace-nowrap">抄表时间 {{ r.read_at }}</span>
             </div>
             <div class="text-[11px] leading-5 text-muted-foreground rounded-md bg-muted/50 px-2 py-1.5 tabular-nums">
               <div v-if="waterEnabled">水 {{ fmtReading(r.water, 'water') }}{{ meterUnitSuffix('吨') }} <span :class="usageClass(r, r.water, r.prev_water)">· 用 {{ fmtReading(r.usage_water, 'water') }}{{ meterUnitSuffix('吨') }}</span></div>
               <div v-if="elecEnabled">电 {{ fmtReading(r.elec, 'elec') }}{{ meterUnitSuffix('度') }} <span :class="usageClass(r, r.elec, r.prev_elec)">· 用 {{ fmtReading(r.usage_elec, 'elec') }}{{ meterUnitSuffix('度') }}</span></div>
               <div v-if="gasEnabled">燃气 {{ fmtReading(r.gas, 'gas') }}{{ meterUnitSuffix('方') }} <span :class="usageClass(r, r.gas, r.prev_gas)">· 用 {{ fmtReading(r.usage_gas, 'gas') }}{{ meterUnitSuffix('方') }}</span></div>
-              <div v-if="r.read_at" class="text-muted-foreground">抄表时间 {{ r.read_at }}</div>
               <div v-if="r.bill_id" class="text-brand-600 dark:text-brand-300">
                 账单 ￥{{ formatMoney(r.bill_total) }}<span v-if="Math.abs(r.bill_extra) > 0.005"> · 含其他 {{ r.bill_extra < 0 ? '-' : '' }}￥{{ formatMoney(Math.abs(r.bill_extra)) }}</span>
               </div>
@@ -235,28 +244,51 @@
     </div>
 
     <!-- 录入/修改弹窗 -->
-    <Modal v-model="showForm" :title="form.id ? '修改读数' : '录入读数'">
-      <form class="space-y-4" @submit.prevent="save">
+    <Modal v-model="showForm" :title="formMode === 'edit' ? '修改读数' : '添加读数'">
+      <form class="space-y-4" @submit.prevent="save" @input="formDirty = true">
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">账期 *</label>
-            <DateField v-model="form.period" type="month" @change="onFormRoomOrPeriodChange" />
+            <DateField v-model="form.period" type="month" :disabled="form.id > 0" @change="onFormRoomOrPeriodChange" />
           </div>
           <div>
             <div class="flex items-center justify-between gap-2 mb-1.5">
               <label class="text-xs font-semibold text-muted-foreground">房间 *</label>
               <button type="button" class="rounded-md border px-2 py-0.5 text-[11px] shrink-0" :class="formOnlyRented ? 'border-brand-500 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-border text-muted-foreground hover:text-foreground'" :aria-pressed="formOnlyRented" title="只显示当前有在租租户的房间" @click="toggleFormOnlyRented">只看租出房间</button>
             </div>
-            <RoomSelect v-model.number="form.room_id" :rooms="formRoomOptions" placeholder="请选择房间" required @update:model-value="onFormRoomOrPeriodChange" />
+            <RoomSelect v-model.number="form.room_id" :rooms="formRoomOptions" placeholder="请选择房间" required :disabled="form.id > 0" @update:model-value="onFormRoomOrPeriodChange" />
             <p v-if="formOnlyRented && formRoomOptions.length === 0" class="text-[11px] text-amber-600 dark:text-amber-300 mt-1">暂无租出房间，请取消「只看租出房间」查看全部。</p>
           </div>
+        </div>
+        <div
+          v-if="formCheckingExisting && !form.id"
+          class="rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          role="status"
+        >正在检查该房间账期是否已有抄表记录…</div>
+        <div
+          v-else
+          class="rounded-lg border px-3 py-2 text-xs leading-relaxed"
+          :class="formMode === 'edit'
+            ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'"
+          role="status"
+        >
+          <div class="font-semibold">{{ formMode === 'edit' ? '当前：修改已有抄表记录' : '当前：添加新抄表记录' }}</div>
+          <div v-if="form.id" class="mt-0.5">正在修改已保存的抄表记录，点「保存修改」会更新原记录，不会新增第二条。</div>
+          <div v-else-if="formExisting" class="mt-0.5">
+            该房间该账期已有记录{{ formPrefilled ? '，已带出原记录内容' : '' }}；点「保存修改」会更新这条记录，不会新增第二条。
+            <div class="mt-0.5 tabular-nums">
+              原记录：水 {{ formExisting.water }} · 电 {{ formExisting.elec }} · 气 {{ formExisting.gas }}（创建于 {{ formatAuditTime(formExisting.created_at) }}）
+            </div>
+          </div>
+          <div v-else class="mt-0.5">当前房间账期没有记录，点「确认添加」会新增一条抄表记录。</div>
         </div>
         <!-- 抄表时间（2026-10-30 粉丝反馈「水表能不能添加上抄时间」）：
              账期只说明哪个月，这里记几号上门抄的，对账与处理读数争议时用得上。
              选填：老数据没有时间，不想记的人留空即可。 -->
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间（选填）</label>
-          <DateField v-model="form.read_at" type="date" placeholder="没记就留空" />
+          <DateField v-model="form.read_at" type="date" placeholder="没记就留空" :max="today()" />
           <p class="text-[11px] text-muted-foreground mt-1">记下几号上门抄的表，和租客核对读数时用得上；不参与计费。</p>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-3" @input="formTouched = true">
@@ -269,6 +301,22 @@
         <p v-if="readingBackwards" class="text-xs text-amber-600 dark:text-amber-300">
           有读数小于上期，如为换表请忽略；用量将按 0 计。
         </p>
+        <!-- 表盘照片（选填）：现场拍照留档，日后和读数互相印证 -->
+        <div class="space-y-2 rounded-xl border border-border p-2.5 sm:p-3">
+          <div>
+            <span class="text-xs font-semibold text-muted-foreground">表盘照片（选填）</span>
+            <p class="text-[11px] text-muted-foreground mt-0.5">拍下表盘读数留档，核对时有据可依；图片上传前自动压缩，单张 ≤20MB，每张表最多 6 张。</p>
+          </div>
+          <MeterPhotoPicker
+            v-for="m in photoMeters"
+            :key="`${form.room_id}-${form.period}-${m.meter}`"
+            :room-id="form.room_id"
+            :period="form.period"
+            :meter="m.meter"
+            :label="m.label"
+            :can-edit="canEditMeters"
+          />
+        </div>
         <!-- 按账单金额计费（issue #8）：水电气由官方出账时，直接照抄金额，
              读数只作备注不参与计算。填 0 或留空 = 仍按读数 × 单价算。 -->
         <div class="space-y-2 rounded-xl border border-border p-2.5 sm:p-3">
@@ -286,31 +334,15 @@
             </div>
           </div>
         </div>
-        <!-- 表盘照片（选填）：现场拍照留档，日后和读数互相印证 -->
-        <div class="space-y-2 rounded-xl border border-border p-2.5 sm:p-3">
-          <div>
-            <span class="text-xs font-semibold text-muted-foreground">表盘照片（选填）</span>
-            <p class="text-[11px] text-muted-foreground mt-0.5">拍下表盘读数留档，核对时有据可依；单张 ≤20MB，每张表最多 6 张。</p>
-          </div>
-          <MeterPhotoPicker
-            v-for="m in photoMeters"
-            :key="`${form.room_id}-${form.period}-${m.meter}`"
-            :room-id="form.room_id"
-            :period="form.period"
-            :meter="m.meter"
-            :label="m.label"
-            :can-edit="canEditMeters"
-          />
-        </div>
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
           <input v-model="form.note" class="input-field" placeholder="选填，如换表/上门抄表" />
         </div>
-        <p class="text-[11px] text-muted-foreground">同一房间同一月份重复保存即覆盖原记录。</p>
+        <p class="text-[11px] text-muted-foreground">同一房间同一月份只保留一条记录；已有记录时再次保存会覆盖原记录。</p>
         <p v-if="formError" class="text-sm text-destructive">{{ formError }}</p>
         <div class="flex gap-3 pt-1">
           <button type="button" class="btn-ghost flex-1" @click="showForm = false">取消</button>
-          <button type="submit" class="btn-brand flex-1" :disabled="saving">{{ saving ? '保存中…' : '保存' }}</button>
+          <button type="submit" class="btn-brand flex-1" :disabled="saving || (formCheckingExisting && !form.id)">{{ saving ? '保存中…' : formMode === 'edit' ? '保存修改' : '确认添加' }}</button>
         </div>
       </form>
     </Modal>
@@ -331,11 +363,29 @@
       @saved="load(page)"
     />
 
+    <!-- 连续抄表：现场按表种逐间连录（只选房号 + 读数），复用同一保存接口 -->
+    <QuickMeterModal
+      v-model="showQuickMeter"
+      :rooms="allRooms"
+      :water-enabled="waterEnabled"
+      :elec-enabled="elecEnabled"
+      :gas-enabled="gasEnabled"
+      :initial-period="quickMeterPeriod"
+      @saved="load(page)"
+    />
+
     <!-- 批量开票（核对）：把选中的抄表读数核对一遍后一次建账 -->
     <BatchBillModal v-model="showBatchBill" :records="selectedRecords" @done="onBatchBillDone" />
 
     <!-- 下月抄表 CSV 导入：先预览，再整批生成账单 -->
     <MeterImportModal v-model="showMeterImport" :initial-period="meterImportPeriod" @done="onMeterImportDone" />
+
+    <!-- 抄表记录批量导入：现场多房间读数表按表头识别导入，只写台账不建账 -->
+    <MeterRecordImportModal
+      v-model="showMeterRecordImport"
+      :initial-period="meterRecordImportPeriod"
+      @done="onMeterRecordImportDone"
+    />
 
     <!-- 表盘照片：按房 + 账期查看/补拍，列表里的「照片 n」入口打开它 -->
     <Modal v-model="showPhotos" :title="photoTitle">
@@ -358,6 +408,17 @@
         </div>
       </div>
     </Modal>
+
+    <!-- 抄表记录详情：一次查看读数、上期/本期用量、账单与表盘照片大图 -->
+    <MeterRecordDetailModal
+      v-model="showDetail"
+      :record="detailRecord"
+      :water-enabled="waterEnabled"
+      :elec-enabled="elecEnabled"
+      :gas-enabled="gasEnabled"
+      :can-edit="ledgerStore.canEdit('meters')"
+      @edit="openEditFromDetail"
+    />
 
     <!-- 自定义表（issue #10）：额外的表（如热水器电表）与跨房共用表 -->
     <CustomMetersCard :rooms="allRooms" :can-edit="canEditMeters" class="mt-3" @changed="load(page)" />
@@ -400,6 +461,9 @@ import DateField from '../components/DateField.vue'
 import RoomSelect from '../components/RoomSelect.vue'
 import FilterPanel from '../components/FilterPanel.vue'
 import MeterImportModal from '../components/MeterImportModal.vue'
+import MeterRecordImportModal from '../components/MeterRecordImportModal.vue'
+import MeterRecordDetailModal from '../components/MeterRecordDetailModal.vue'
+import QuickMeterModal from '../components/QuickMeterModal.vue'
 import MeterPhotoPicker from '../components/MeterPhotoPicker.vue'
 import MeterReadingModal from '../components/MeterReadingModal.vue'
 import Modal from '../components/Modal.vue'
@@ -419,18 +483,23 @@ import { useResizableColumns } from '../composables/useResizableColumns'
 import { useLedgerStore } from '../stores/ledger'
 import { useBusinessConfigStore } from '../stores/businessConfig'
 import { toast } from '../utils/toast'
+import { formatDateTime } from '../utils/datetime'
 import { amountInputStep, formatMeterNumber, formatMoney, meterInputStep, meterUnitSuffix } from '../utils/meterDisplay'
 import { defaultBilling, fetchBillingDefaults, type BillingDefaults } from '../utils/billing'
 import { lastMeterPeriod, rememberMeterPeriod } from '../utils/meter-period'
 import {
   deleteMeterRecord, getAllRooms, getMeterRecords, upsertMeterRecord,
   type MeterImportCommitResult,
+  type MeterRecordImportCommitResult,
   type MeterPendingRoom, type MeterRecord, type RoomView, type SortOrder,
   getPendingMeterRooms,
 } from '../api/rental'
 import { batchDeleteMeterRecords, exportMeterRecords } from '../api/rentalP1'
 
 const ledgerStore = useLedgerStore()
+function formatAuditTime(s?: string): string {
+  return s ? formatDateTime(s, '—') : '—'
+}
 const businessConfigStore = useBusinessConfigStore()
 const meterDueFirst = computed(() => businessConfigStore.value<boolean>('meter_due_first', false) === true)
 // 待抄房间（issue #16）：开启到期优先后，若筛选到单一账期，把该账期还没录读数的在租房间置顶。
@@ -509,7 +578,7 @@ const { selectedIds, selectedCount, allPageSelected: allSelected, somePageSelect
 const meterColumns = [
   { key: 'select', label: '选择', defaultWidth: 44, minWidth: 44, maxWidth: 44, hideable: false },
   { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
-  { key: 'room_no', label: '房号', defaultWidth: 90, minWidth: 70 },
+  { key: 'room_no', label: '房号', defaultWidth: 130, minWidth: 120 },
   { key: 'lease_end_date', label: '租约到期', defaultWidth: 110, minWidth: 90 },
   { key: 'read_at', label: '抄表时间', defaultWidth: 120, minWidth: 100 },
   { key: 'water', label: '水表', defaultWidth: 190, minWidth: 160 },
@@ -518,6 +587,8 @@ const meterColumns = [
   { key: 'bill_total', label: '本期账单', defaultWidth: 120, minWidth: 100 },
   { key: 'photos', label: '表盘照片', defaultWidth: 90, minWidth: 70 },
   { key: 'note', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
+  { key: 'updated_at', label: '更新时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
   { key: 'operation', label: '操作', defaultWidth: 150, minWidth: 120, hideable: false },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('meter-records', meterColumns, { actionColumnKey: 'operation' })
@@ -578,7 +649,8 @@ function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   else {
     sortKey.value = key
-    sortOrder.value = 'asc'
+    // 创建/更新时间首次点击默认最新在前，避免刚录入的记录排在最后一页。
+    sortOrder.value = key === 'created_at' || key === 'updated_at' ? 'desc' : 'asc'
   }
   void load(1)
 }
@@ -593,6 +665,19 @@ function sortMark(key: string) {
   return sortOrder.value === 'asc' ? '↑' : '↓'
 }
 
+const showDetail = ref(false)
+const detailRecord = ref<MeterRecord | null>(null)
+
+function openDetail(r: MeterRecord) {
+  detailRecord.value = r
+  showDetail.value = true
+}
+
+function openEditFromDetail(r: MeterRecord) {
+  showDetail.value = false
+  openForm(r)
+}
+
 const showForm = ref(false)
 const formOnlyRented = ref(false)
 const formRoomOptions = computed(() => formOnlyRented.value
@@ -602,7 +687,9 @@ function toggleFormOnlyRented() {
   formOnlyRented.value = !formOnlyRented.value
   if (formOnlyRented.value && !formRoomOptions.value.some((room) => room.id === form.room_id)) {
     form.room_id = formRoomOptions.value[0]?.id ?? 0
+    resetFormForNewTarget()
     if (form.room_id) guessPrev(form.room_id, form.period)
+    void checkExistingFormRecord()
   }
 }
 const showMetering = ref(false)
@@ -618,6 +705,10 @@ function onBatchBillDone() {
 const batchMeterPeriod = ref('')
 const showMeterImport = ref(false)
 const meterImportPeriod = ref('')
+const showMeterRecordImport = ref(false)
+const meterRecordImportPeriod = ref('')
+const showQuickMeter = ref(false)
+const quickMeterPeriod = ref('')
 const saving = ref(false)
 const formError = ref('')
 const form = reactive({
@@ -629,6 +720,66 @@ const form = reactive({
 const formTouched = ref(false)
 // 表单参照：同房间最近一期已加载的记录（仅作提示，保存口径以服务端为准）
 const formPrev = ref<{ water: number; elec: number; gas: number } | null>(null)
+// 新建录入时若所选房间+账期已有记录，提示用户保存会覆盖原记录而不是新增。
+const formExisting = ref<MeterRecord | null>(null)
+const formPrefilled = ref(false)
+const formCheckingExisting = ref(false)
+const formDirty = ref(false)
+let formExistingSeq = 0
+// 表单当前是“添加新记录”还是“修改已有记录”：直接点修改，或录入时命中已有记录，都算修改。
+const formMode = computed<'add' | 'edit'>(() => (form.id > 0 || !!formExisting.value ? 'edit' : 'add'))
+
+function fillFormFromExisting(existing: MeterRecord) {
+  form.read_at = existing.read_at || ''
+  form.water = existing.water ?? 0
+  form.elec = existing.elec ?? 0
+  form.gas = existing.gas ?? 0
+  form.note = existing.note || ''
+  form.bill_water_amount = existing.bill_water_amount ?? 0
+  form.bill_elec_amount = existing.bill_elec_amount ?? 0
+  form.bill_gas_amount = existing.bill_gas_amount ?? 0
+}
+
+// 切到新的房间/账期时先清空成“待添加”的干净表单，避免把上一条记录的读数带过去。
+function resetFormForNewTarget() {
+  form.read_at = today()
+  form.water = 0
+  form.elec = 0
+  form.gas = 0
+  form.note = ''
+  form.bill_water_amount = 0
+  form.bill_elec_amount = 0
+  form.bill_gas_amount = 0
+  formExisting.value = null
+  formPrefilled.value = false
+  formTouched.value = false
+  formDirty.value = false
+}
+
+async function checkExistingFormRecord() {
+  const seq = ++formExistingSeq
+  formExisting.value = null
+  if (form.id || !form.room_id || !form.period) {
+    formCheckingExisting.value = false
+    return
+  }
+  formCheckingExisting.value = true
+  try {
+    const res = await getMeterRecords({ room_id: form.room_id, period: form.period, page: 1, pageSize: 1 })
+    if (seq !== formExistingSeq) return
+    const existing = res.data?.code === 0 ? (res.data.data.items?.[0] ?? null) : null
+    formExisting.value = existing
+    // 用户还没动过输入时，把已有记录带出来，明确是修改而不是让用户从 0 重填后误覆盖。
+    if (existing && !formDirty.value) {
+      fillFormFromExisting(existing)
+      formPrefilled.value = true
+    }
+  } catch {
+    if (seq === formExistingSeq) formExisting.value = null
+  } finally {
+    if (seq === formExistingSeq) formCheckingExisting.value = false
+  }
+}
 
 // 录入表单里的表种字段：关掉的表不渲染输入框（也就不会被误填）。
 const meterFields = computed(() =>
@@ -679,6 +830,10 @@ function openForm(r?: MeterRecord) {
   formOnlyRented.value = false
   formPrev.value = null
   formTouched.value = false
+  formDirty.value = false
+  formPrefilled.value = false
+  formCheckingExisting.value = false
+  formExistingSeq += 1
   if (r) {
     form.id = r.id
     form.room_id = r.room_id
@@ -692,6 +847,8 @@ function openForm(r?: MeterRecord) {
     form.bill_elec_amount = r.bill_elec_amount ?? 0
     form.bill_gas_amount = r.bill_gas_amount ?? 0
     guessPrev(r.room_id, r.period)
+    formExisting.value = null
+    formCheckingExisting.value = false
   } else {
     form.id = 0
     form.room_id = allRooms.value[0]?.id ?? 0
@@ -708,6 +865,7 @@ function openForm(r?: MeterRecord) {
     form.bill_elec_amount = 0
     form.bill_gas_amount = 0
     if (form.room_id) guessPrev(form.room_id, form.period)
+    void checkExistingFormRecord()
   }
   showForm.value = true
 }
@@ -717,11 +875,18 @@ function openPendingForm(roomId: number) {
   form.room_id = roomId
   if (pendingPeriod.value) form.period = pendingPeriod.value
   guessPrev(form.room_id, form.period)
+  void checkExistingFormRecord()
 }
 
 function openBatchMeter() {
   batchMeterPeriod.value = periodFrom.value || periodTo.value || lastMeterPeriod()
   showBatchMeter.value = true
+}
+
+function openQuickMeter() {
+  // 与「录入读数」新记录同口径：页面选了账期就用筛选账期，否则默认上个月。
+  quickMeterPeriod.value = periodFrom.value || periodTo.value || previousMonth()
+  showQuickMeter.value = true
 }
 
 function openMeterImport() {
@@ -736,6 +901,17 @@ async function onMeterImportDone(result: MeterImportCommitResult, period: string
   await Promise.all([load(page.value), loadRooms()])
 }
 
+function openMeterRecordImport() {
+  meterRecordImportPeriod.value = periodFrom.value || periodTo.value || meterRecordImportPeriod.value
+  showMeterRecordImport.value = true
+}
+
+async function onMeterRecordImportDone(_result: MeterRecordImportCommitResult, period: string) {
+  // 导入弹窗自身已有结果页展示新增/更新/未导入数量，不再叠一条顶部提示（手机端会遮住弹窗标题）。
+  meterRecordImportPeriod.value = period
+  await load(page.value)
+}
+
 function today(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -746,8 +922,9 @@ function today(): string {
 // 切换账期或房间后重新取「上期读数」并回填表单（Gitee issue #14 第 1 条：
 // 以前只在打开弹窗时算一次，改账期/房间后读数不跟着变，容易抄错）。
 function onFormRoomOrPeriodChange() {
-  formTouched.value = true
+  resetFormForNewTarget()
   guessPrev(form.room_id, form.period)
+  void checkExistingFormRecord()
 }
 
 // 上一个自然月（YYYY-MM）
@@ -818,6 +995,10 @@ async function save() {
     formError.value = '请选择房间与账期'
     return
   }
+  if (form.read_at && form.read_at > today()) {
+    formError.value = '抄表时间不能晚于今天'
+    return
+  }
   saving.value = true
   formError.value = ''
   try {
@@ -844,10 +1025,11 @@ async function save() {
         return
       }
     }
+    const wasEdit = formMode.value === 'edit'
     const res = await upsertMeterRecord(payload)
     if (res.data?.code === 0) {
       showForm.value = false
-      toast('已保存抄表记录')
+      toast(wasEdit ? '已修改抄表记录' : '已添加抄表记录')
       // 记住这次抄的账期：下次打开「录入读数」直接停在这个月份
       rememberMeterPeriod(form.period)
       await load(page.value)

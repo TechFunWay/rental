@@ -31,7 +31,7 @@
         </div>
         <div v-if="meterReadAtLoaded">
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间</label>
-          <DateField v-model="readingReadAt" type="date" />
+          <DateField v-model="readingReadAt" type="date" :max="todayDate()" />
           <p class="mt-1 text-[11px] text-muted-foreground">默认今天，可改回实际抄表日期。</p>
         </div>
       </div>
@@ -815,7 +815,9 @@ function selectReadingCandidate(c: ReadingCandidate | null) {
     previewLoaded.value = false
     return
   }
-  readingReadAt.value = meterReadAtByRoom.value[c.room.id] || todayDate()
+  const prevReadAt = meterReadAtByRoom.value[c.room.id]
+  // 历史数据可能带未来日期（如旧演示数据）；今天之后的日期不回填，按今天处理
+  readingReadAt.value = prevReadAt && prevReadAt <= todayDate() ? prevReadAt : todayDate()
   if (c.bill) {
     readingBillId.value = c.bill.id
     readingRoomId.value = 0
@@ -1027,6 +1029,10 @@ async function saveReading() {
   }
   if (gasEnabled.value && (f.bill_gas_amount || 0) <= 0 && (f.gas_now ?? 0) < (f.gas_last ?? 0)) {
     readingError.value = '本月读数不能小于上月读数，请核对后再保存'
+    return
+  }
+  if (readingReadAt.value && readingReadAt.value > todayDate()) {
+    readingError.value = '抄表时间不能晚于今天'
     return
   }
   saving.value = true

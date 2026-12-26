@@ -1,5 +1,7 @@
 import { ref } from 'vue'
-import request from './request'
+import { fileStamp } from '../utils/datetime'
+import { compressImageFiles } from '../utils/imageCompress'
+import request, { type ApiEnvelope } from './request'
 import { toast } from '../utils/toast'
 import { downloadWithSavePicker } from '../utils/download'
 import { currentLedgerQuery } from '../stores/ledger'
@@ -105,7 +107,10 @@ export interface Room {
   archived?: boolean
   archived_at?: string | null
   /** 房源级收据字段覆盖；null/缺省 = 继承用户全局 */
-  receipt_settings?: ReceiptSettings | null
+  receipt_settings?: ReceiptSettings | null  /** 后端返回的记录创建时间（列表可选列，默认隐藏） */
+  created_at?: string
+  /** 后端返回的最后更新时间（列表可选列，默认隐藏） */
+  updated_at?: string
 }
 
 /** 房间当前生效的计费与缴费设置（后端按在租租户 → 全局默认解析，v0.2.3 起）。 */
@@ -242,7 +247,10 @@ export interface Tenant {
   /** 该租户名下**在住**的住户成员数（列表接口补充，非表字段；已搬离的不计） */
   members_count?: number
   /** 该租户名下「押金单」照片张数（列表接口补充，非表字段） */
-  deposit_photos_count?: number
+  deposit_photos_count?: number  /** 后端返回的记录创建时间（列表可选列，默认隐藏） */
+  created_at?: string
+  /** 后端返回的最后更新时间（列表可选列，默认隐藏） */
+  updated_at?: string
 }
 
 /** 首期账单状态：generated 已存在；missing 未生成；conflict 同房同月已有其他租户账单。 */
@@ -528,7 +536,10 @@ export interface Bill {
   /** 是否为由多张历史未结单合并而成的自定义订单 */
   is_custom_order?: boolean
   /** 该房在租租户的租约到期日（账单列表「到期优先」催缴视图显示用） */
-  lease_end_date?: string
+  lease_end_date?: string  /** 后端返回的记录创建时间（列表可选列，默认隐藏） */
+  created_at?: string
+  /** 后端返回的最后更新时间（列表可选列，默认隐藏） */
+  updated_at?: string
 }
 
 /** 自定义订单/合并欠账：复制多张历史未结单后生成一张新账单。 */
@@ -823,10 +834,7 @@ export function currentPeriod(): string {
 }
 
 export function exportFilename(name: string, ext = 'csv') {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-  return `${name}_${stamp}.${ext}`
+  return `${name}_${fileStamp()}.${ext}`
 }
 
 export function download(url: string, suggestedName = exportFilename('download'), usePicker = false) {
@@ -932,9 +940,9 @@ export function getRoomPhotos(roomId: number) {
   return request.get('/api/rental/room-photos', { params: withLedger({ room_id: roomId, pageSize: 100 }) })
 }
 
-export function uploadRoomPhotos(roomId: number, files: File[]) {
+export async function uploadRoomPhotos(roomId: number, files: File[]) {
   const form = new FormData()
-  for (const f of files) form.append('files', f)
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   return request.post(withLedgerUrl(`/api/rental/rooms/${roomId}/photos`), form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
@@ -1233,9 +1241,9 @@ export function getContracts(tenantId: number) {
   return request.get(`/api/rental/tenants/${tenantId}/contracts`, { params: withLedger({}) })
 }
 
-export function uploadContracts(tenantId: number, files: File[]) {
+export async function uploadContracts(tenantId: number, files: File[]) {
   const form = new FormData()
-  for (const f of files) form.append('files', f)
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   return request.post(withLedgerUrl(`/api/rental/tenants/${tenantId}/contracts`), form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
@@ -1326,9 +1334,9 @@ export function getAttachments(tenantId: number, label = '') {
 }
 
 // label 是整批共用的用途备注（如「身份证」），选填。
-export function uploadAttachments(tenantId: number, files: File[], label = '') {
+export async function uploadAttachments(tenantId: number, files: File[], label = '') {
   const form = new FormData()
-  for (const f of files) form.append('files', f)
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   if (label) form.append('label', label)
   return request.post(withLedgerUrl(`/api/rental/tenants/${tenantId}/attachments`), form, {
     headers: { 'Content-Type': 'multipart/form-data' },
@@ -1358,7 +1366,7 @@ export async function downloadAttachment(id: number, fileName: string) {
 
 // ---------- 抄表台账 ----------
 
-export function getMeterRecords(params: { page?: number; pageSize?: number; period?: string; period_from?: string; period_to?: string; sort?: string; order?: SortOrder; bill_status?: '' | 'billed' | 'unbilled' } & RoomLocationFilters) {
+export function getMeterRecords(params: { page?: number; pageSize?: number; room_id?: number; period?: string; period_from?: string; period_to?: string; sort?: string; order?: SortOrder; bill_status?: '' | 'billed' | 'unbilled' } & RoomLocationFilters) {
   return request.get('/api/rental/meter-records', { params: withLedger(params) })
 }
 
@@ -1380,6 +1388,10 @@ export function upsertMeterRecord(data: {
   elec?: number
   gas?: number
   note?: string
+  /** 连续抄表专用：校验本次读数不得小于该房有效上期读数（无上期时回退底数） */
+  check_previous?: boolean
+  /** 连续抄表专用：用户已在弹窗确认「换表继续」，允许本次读数低于上期（check_previous 为 true 时生效） */
+  meter_replaced?: boolean
   /** 按账单金额计费（issue #8）：>0 时该表种直接按金额收，读数只作备注 */
   bill_water_amount?: number
   bill_elec_amount?: number
@@ -1404,7 +1416,8 @@ export interface MeterPhoto {
   ledger_id: number
   room_id: number
   period: string
-  meter: MeterKind
+  /** water / elec / gas / custom_<自定义表ID> */
+  meter: string
   file_name: string
   file_size: number
   mime_type: string
@@ -1416,9 +1429,9 @@ export function getMeterPhotos(params: { room_id?: number; period?: string; mete
   return request.get('/api/rental/meter-photos', { params: withLedger({ pageSize: 100, ...params }) })
 }
 
-export function uploadMeterPhotos(roomId: number, files: File[], period: string, meter: MeterKind) {
+export async function uploadMeterPhotos(roomId: number, files: File[], period: string, meter: MeterKind) {
   const form = new FormData()
-  for (const f of files) form.append('files', f)
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   form.append('period', period)
   form.append('meter', meter)
   return request.post(withLedgerUrl(`/api/rental/rooms/${roomId}/meter-photos`), form, {
@@ -1716,6 +1729,78 @@ export function commitMeterImport(file: File, period: string) {
   )
 }
 
+// ---------- 抄表记录批量导入（2026-12-26：现场多房间读数 Excel/CSV） ----------
+
+export interface MeterRecordImportDetectedColumn {
+  /** 系统识别出的字段，如「房号」「电表读数」 */
+  field: string
+  /** 文件里实际使用的表头，如「电表」 */
+  header: string
+}
+
+export interface MeterRecordImportPreviewRow {
+  line: number
+  room_id: number
+  room_label: string
+  period: string
+  /** 抄表时间；新建留空默认导入当天，已有记录留空保留原值 */
+  read_at: string
+  existing: boolean
+  water: number | null
+  elec: number | null
+  gas: number | null
+  note: string
+  errors: string[]
+}
+
+export interface MeterRecordImportPreview {
+  summary: { total: number; valid: number; invalid: number; new: number; update: number }
+  detected: MeterRecordImportDetectedColumn[]
+  rows: MeterRecordImportPreviewRow[]
+}
+
+export interface MeterRecordImportFailure {
+  line: number
+  room_label: string
+  reason: string
+}
+
+export interface MeterRecordImportCommitResult {
+  created: number
+  updated: number
+  total: number
+  failed: MeterRecordImportFailure[]
+}
+
+export function downloadMeterRecordImportTemplate(period: string) {
+  const qs = new URLSearchParams({ period })
+  download(
+    withLedgerUrl(`/api/rental/meter-records/import/template?${qs.toString()}`),
+    exportFilename('租房管理-抄表记录导入模板', 'xlsx'),
+    true,
+  )
+}
+
+export function previewMeterRecordImport(file: File, period: string) {
+  const form = new FormData()
+  form.append('file', file)
+  const qs = new URLSearchParams({ period })
+  return request.post<{ code: number; message: string; data: MeterRecordImportPreview }>(
+    withLedgerUrl(`/api/rental/meter-records/import/preview?${qs.toString()}`), form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+}
+
+export function commitMeterRecordImport(file: File, period: string) {
+  const form = new FormData()
+  form.append('file', file)
+  const qs = new URLSearchParams({ period })
+  return request.post<{ code: number; message: string; data: MeterRecordImportCommitResult }>(
+    withLedgerUrl(`/api/rental/meter-records/import/commit?${qs.toString()}`), form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+}
+
 // ---------- 导入导出 ----------
 
 export function downloadTemplate() {
@@ -1778,8 +1863,26 @@ export function exportRooms(params: { keyword?: string; status?: string; house_t
   if (params.floor) qs.set('floor', params.floor)
   if (params.room_id) qs.set('room_id', String(params.room_id))
   if (params.fields?.length) qs.set('fields', params.fields.join(','))
+  qs.set('format', 'xlsx')
   const q = qs.toString()
-  download(withLedgerUrl(`/api/rental/rooms/export${q ? `?${q}` : ''}`))
+  download(withLedgerUrl(`/api/rental/rooms/export?${q}`), exportFilename('租房管理-房源', 'xlsx'), true)
+}
+
+/** 自定义表读数导出：前端按当前筛选拼好行列，服务端统一下发全文本 xlsx，
+ * 避免 WPS/Excel 把账期 2026-12、抄表时间 2026-12-26 自动转日期。 */
+export async function exportCustomMeterReadings(payload: { meter_name: string; columns: string[]; rows: string[][] }) {
+  const res = await request.post(withLedgerUrl('/api/rental/custom-meter-readings/export'), payload, { responseType: 'blob' })
+  const cd = String(res.headers['content-disposition'] || '')
+  const m = /filename\*=UTF-8''([^;]+)/.exec(cd)
+  let name = `${payload.meter_name || '自定义表'}-读数.xlsx`
+  if (m) name = decodeURIComponent(m[1])
+  else if (/filename="([^"]+)"/.test(cd)) name = /filename="([^"]+)"/.exec(cd)![1]
+  const url = URL.createObjectURL(res.data as Blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 export function downloadRoomTemplate() {
@@ -1989,12 +2092,70 @@ export interface ReceiptBundle {
   bills: ReceiptEntry[]
 }
 
+export interface BillReceiptsPayload {
+  property: PropertyMeta
+  bills: ReceiptEntry[]
+}
+
 export function getBillReceipts(from = '', to = '', ids: number[] = []) {
   const params = new URLSearchParams()
   if (from) params.set('from', from)
   if (to) params.set('to', to)
   if (ids.length) params.set('ids', ids.join(','))
-  return request.get(withLedgerUrl(`/api/rental/bills/receipts?${params.toString()}`))
+  return request.get<ApiEnvelope<BillReceiptsPayload>>(withLedgerUrl(`/api/rental/bills/receipts?${params.toString()}`))
+}
+
+// ---------- 账单模板（台账级，自定义单据排版） ----------
+export interface BillTemplateSummary {
+  id: number
+  ledger_id: number
+  name: string
+  description: string
+  is_default: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface BillTemplateDetail extends BillTemplateSummary {
+  content: string
+}
+
+export interface BillTemplateInput {
+  name: string
+  description: string
+  content: string
+  is_default: boolean
+}
+
+export function getBillTemplates() {
+  return request.get<ApiEnvelope<{ items: BillTemplateSummary[] }>>('/api/rental/bill-templates', { params: withLedger({}) })
+}
+
+export function getBillTemplate(id: number) {
+  return request.get<ApiEnvelope<BillTemplateDetail>>(withLedgerUrl(`/api/rental/bill-templates/${id}`))
+}
+
+export function createBillTemplate(data: BillTemplateInput) {
+  return request.post<ApiEnvelope<BillTemplateDetail>>(withLedgerUrl('/api/rental/bill-templates'), data)
+}
+
+export function updateBillTemplate(id: number, data: BillTemplateInput) {
+  return request.put<ApiEnvelope<BillTemplateDetail>>(withLedgerUrl(`/api/rental/bill-templates/${id}`), data)
+}
+
+export function deleteBillTemplate(id: number) {
+  return request.delete<ApiEnvelope<null>>(withLedgerUrl(`/api/rental/bill-templates/${id}`))
+}
+
+export function duplicateBillTemplate(id: number) {
+  return request.post<ApiEnvelope<BillTemplateDetail>>(withLedgerUrl(`/api/rental/bill-templates/${id}/duplicate`))
+}
+
+/** 只切换默认模板标记；不要求回传正文，避免整单覆盖其他成员刚保存的内容。 */
+export function setBillTemplateDefault(id: number, isDefault: boolean) {
+  return request.put<ApiEnvelope<BillTemplateSummary>>(withLedgerUrl(`/api/rental/bill-templates/${id}/default`), {
+    is_default: isDefault,
+  })
 }
 
 export function importBills(file: File) {
@@ -2167,6 +2328,8 @@ export interface PaymentRecord {
   room_no: string
   tenant_name: string
   period: string
+  /** 收款流水登记时间 */
+  created_at?: string
 }
 
 /** 收款统计口径：按入账（默认，与历史报表一致）或按实收。 */
@@ -2199,9 +2362,9 @@ export interface PaymentVoucher {
 }
 
 /** 上传收款凭证（登记收款前先传，返回的 id 随 pay 请求绑定） */
-export function uploadPaymentVouchers(billId: number, files: File[]) {
+export async function uploadPaymentVouchers(billId: number, files: File[]) {
   const form = new FormData()
-  files.forEach((f) => form.append('files', f))
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   return request.post<{ code: number; message: string; data?: { uploaded: number; items: PaymentVoucher[] } }>(
     withLedgerUrl(`/api/rental/bills/${billId}/payment-vouchers`),
     form,
@@ -2589,9 +2752,9 @@ export function deleteRoomItem(id: number) {
 }
 
 /** 给某件物品传照片（multipart，字段名 files；20MB/张、单批 6 张、每物品 10 张）。 */
-export function uploadRoomItemPhotos(itemId: number, files: File[]) {
+export async function uploadRoomItemPhotos(itemId: number, files: File[]) {
   const form = new FormData()
-  for (const f of files) form.append('files', f)
+  for (const f of await compressImageFiles(files)) form.append('files', f)
   return request.post<{ code: number; message?: string; data: { uploaded: number; items: RoomItemPhoto[] } }>(
     withLedgerUrl(`/api/rental/room-items/${itemId}/photos`), form,
     { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 },
@@ -2636,6 +2799,8 @@ export interface CustomMeterReading {
   amount: number
   read_at: string
   note: string
+  created_at?: string
+  updated_at?: string
 }
 
 export interface CustomMeterAllocationShare {

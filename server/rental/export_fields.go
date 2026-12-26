@@ -3,9 +3,9 @@ package rental
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"smallgo/server/response"
-	"smallgo/server/utils"
 
 	"github.com/gin-gonic/gin"
 )
@@ -28,7 +28,9 @@ func exportKindFields(kind string) ([]string, []string, bool) {
 	case "tenants":
 		return tenantColumns[:], []string{"房号", "姓名"}, true
 	case "meters":
-		return meterExportColumns[:], nil, true
+		// 账期/抄表时间/房号是抄表记录原样回导的最小定位与时间信息；
+		// 只勾部分列做统计时仍允许导出，前端会提示缺少回导必需列。
+		return meterExportColumns[:], []string{"账期", "抄表时间", "房号"}, true
 	case "payments":
 		return paymentExportHeader, nil, true
 	case "custom-meters":
@@ -41,7 +43,7 @@ func exportKindFields(kind string) ([]string, []string, bool) {
 // CSV（CustomMetersView doExport），这里只提供与它逐字一致的可选字段清单。
 var customMeterExportFieldLabels = []string{
 	"账期", "本期读数", "上期读数", "用量", "单价", "本期金额", "抄表时间", "备注",
-	"分摊方式", "分摊人数", "分摊明细", "照片数",
+	"分摊方式", "分摊人数", "分摊明细", "照片数", "创建时间", "更新时间",
 }
 
 func exportFieldOptions(kind string) ([]exportFieldOption, bool) {
@@ -141,6 +143,13 @@ func selectExportColumns(c *gin.Context, rows [][]string) ([][]string, error) {
 	return out, nil
 }
 
+// rentalExportFilename 统一导出文件名：日期时间按 YYYY-MM-DD_HH-mm-ss 拼接。
+// 说明：文件名不能含冒号（Windows 不允许），所以时间部分用连字符代替冒号，
+// 日期主体与界面统一为 YYYY-MM-DD；备份/导出存档名的历史格式不动。
+func rentalExportFilename(label, ext string) string {
+	return label + "_" + time.Now().Format("2006-01-02_15-04-05") + "." + ext
+}
+
 // writeExportRows 统一处理「字段选择 + 输出 CSV/XLSX」。
 // label 是导出文件名前缀（如「租房管理-账单」），format=xlsx 时写 xlsx，否则 CSV。
 func writeExportRows(c *gin.Context, rows [][]string, label, format string) {
@@ -150,8 +159,8 @@ func writeExportRows(c *gin.Context, rows [][]string, label, format string) {
 		return
 	}
 	if strings.EqualFold(format, "xlsx") {
-		writeXLSX(c, utils.ExportFilename(label, "xlsx"), selected)
+		writeXLSX(c, rentalExportFilename(label, "xlsx"), selected)
 		return
 	}
-	writeCSV(c, utils.ExportFilename(label, "csv"), selected)
+	writeCSV(c, rentalExportFilename(label, "csv"), selected)
 }

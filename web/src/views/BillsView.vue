@@ -45,6 +45,7 @@
         <ExportFieldsButton kind="bills" @export="(fields) => doExport(fields)" />
         <button class="btn-ghost" @click="openBillPdf">生成 PDF{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
         <button class="btn-ghost" @click="openBatchPrint">打印单据</button>
+        <button class="btn-ghost" @click="router.push({ name: 'BillTemplates' })">账单模板</button>
         <button v-if="ledgerStore.canFull('bills')" class="btn-ghost" @click="router.push({ name: 'ImportBills' })">导入</button>
         <button
           v-if="ledgerStore.canFull('bills') && selectedIds.length"
@@ -70,7 +71,7 @@
           />
         </template>
       </ListActionBar>
-      <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
+      <div v-if="loading && bills.length === 0" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="bills.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         暂无账单。到「抄表」模块抄表开票（读数保存后账单自动生成），或点右上角「导入」批量建账。
         <div class="mt-3"><RouterLink to="/admin/meters" class="btn-ghost !py-1.5 inline-flex items-center">⚡ 去抄表开票</RouterLink></div>
@@ -136,6 +137,8 @@
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('status')">状态<span class="text-[10px]">{{ sortMark('status') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整状态列宽" @pointerdown="startResize($event, 'status')" @keydown="resizeKeydown($event, 'status')" @dblclick.stop="resetColumn('status')" @click.stop></span>
               </th>
+              <th v-if="isVisible('created_at')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom whitespace-nowrap" :aria-sort="sortAria('created_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('created_at')">创建时间<span class="text-[10px]">{{ sortMark('created_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整创建时间列宽" @pointerdown="startResize($event, 'created_at')" @keydown="resizeKeydown($event, 'created_at')" @dblclick.stop="resetColumn('created_at')" @click.stop></span></th>
+              <th v-if="isVisible('updated_at')" rowspan="2" class="relative py-2.5 px-3 font-medium align-bottom whitespace-nowrap" :aria-sort="sortAria('updated_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('updated_at')">更新时间<span class="text-[10px]">{{ sortMark('updated_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整更新时间列宽" @pointerdown="startResize($event, 'updated_at')" @keydown="resizeKeydown($event, 'updated_at')" @dblclick.stop="resetColumn('updated_at')" @click.stop></span></th>
               <TableActionColumn tag="th" label="操作" padding="py-2.5 px-3" rowspan="2" class="align-bottom" :sticky="stickyAction" resizable @resize="startResize($event, 'operation')" @resize-keydown="resizeKeydown($event, 'operation')" @reset-width="resetColumn('operation')" />
             </tr>
             <tr class="text-left text-muted-foreground/80 text-xs border-b border-border">
@@ -174,15 +177,15 @@
                 <span :title="coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start)">{{ b.period }}</span>
                 <!-- GitHub issue #18（粉丝建议）：账期只有「年-月」，看不出实际起止日；
                      补一行年-月-日计租区间，与单据/手机卡片的「计租区间」同一算法。 -->
-                <div class="text-[10px] leading-4 text-muted-foreground/80">{{ coveredDateRange(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</div>
+                <div class="text-[10px] leading-4 text-muted-foreground/80" :title="coveredDateRange(b.period, b.pay_cycle, b.coverage_end, b.coverage_start)">{{ coveredDateRange(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</div>
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 ml-1 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
               </td>
-              <td v-if="isVisible('room')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">{{ b.room_no }}</td>
+              <td v-if="isVisible('room')" class="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap" :title="b.room_no">{{ b.room_no }}</td>
               <td v-if="billDueFirst && isVisible('lease_end_date')" class="py-2.5 px-3 tabular-nums whitespace-nowrap">{{ b.lease_end_date || '—' }}</td>
               <td v-if="isVisible('tenant')" class="py-2.5 px-3 text-foreground whitespace-nowrap max-w-[120px] truncate" :title="b.tenant_name">{{ b.tenant_name || '—' }}</td>
-              <td v-if="waterEnabled && isVisible('water_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ waterReadingText(b) }}</td>
-              <td v-if="elecEnabled && isVisible('elec_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ meterReadingText(b, 'elec') }}</td>
-              <td v-if="gasEnabled && isVisible('gas_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden">{{ meterReadingText(b, 'gas') }}</td>
+              <td v-if="waterEnabled && isVisible('water_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden" :title="waterReadingText(b)">{{ waterReadingText(b) }}</td>
+              <td v-if="elecEnabled && isVisible('elec_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden" :title="meterReadingText(b, 'elec')">{{ meterReadingText(b, 'elec') }}</td>
+              <td v-if="gasEnabled && isVisible('gas_reading')" class="py-2.5 px-4 text-right align-middle tabular-nums text-muted-foreground whitespace-nowrap overflow-hidden" :title="meterReadingText(b, 'gas')">{{ meterReadingText(b, 'gas') }}</td>
               <td v-if="waterEnabled && isVisible('water_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.water_fee) }}</td>
               <td v-if="elecEnabled && isVisible('elec_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.elec_fee) }}</td>
               <td v-if="gasEnabled && isVisible('gas_fee')" class="py-2.5 px-3 text-right tabular-nums">{{ fmtMoney(b.gas_fee) }}</td>
@@ -211,6 +214,8 @@
                   <span v-if="isTransferredSource(b)" class="badge !px-1.5 !py-0.5 text-[11px] bg-amber-500/10 text-amber-600 dark:text-amber-300" :title="transferredSourceMessage(b)">已转移·止收</span>
                 </div>
               </td>
+              <td v-if="isVisible('created_at')" class="py-2.5 px-3 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(b.created_at) }}</td>
+              <td v-if="isVisible('updated_at')" class="py-2.5 px-3 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(b.updated_at) }}</td>
               <TableActionColumn tag="td" padding="py-2.5 px-3" :sticky="stickyAction">
                 <button class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openDetail(b)">详情</button>
                 <button v-if="ledgerStore.canEdit('bills') && !isTransferredSource(b) && !isCustomOrder(b)" class="text-brand-600 dark:text-brand-300 hover:underline mr-2.5" @click="openReading(b)">抄表</button>
@@ -229,12 +234,12 @@
         <div v-for="b in bills" :key="b.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5" :class="isArrears(b) ? 'bg-rose-500/[0.04]' : ''">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
                   <SelectionCheckbox :label="`选择 ${b.room_no} ${b.period} 账单`" :checked="isSelected(b.id)" @change="toggleSelected(b.id)" />
-                  <span class="text-sm font-semibold text-foreground">{{ b.room_no }}</span>
-                <span class="text-[11px] text-muted-foreground tabular-nums">{{ coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</span>
+                  <span class="text-sm font-semibold text-foreground break-all" :title="b.room_no">{{ b.room_no }}</span>
+                <span class="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">{{ coveredPeriodText(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) }}</span>
                 <span v-if="coveredMonths(b.period, b.pay_cycle, b.coverage_end, b.coverage_start) > 1" class="badge shrink-0 !px-1.5 !py-0.5 text-[11px] bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" :title="cycleBadgeTitle(b.pay_cycle, b.period, b.coverage_end, b.cycle_billing, b.coverage_start)">{{ cycleLabel(b.pay_cycle) }}</span>
-                <span class="text-[11px] text-muted-foreground truncate">{{ b.tenant_name || '—' }}</span>
+                <span class="text-[11px] text-muted-foreground truncate max-w-[140px]" :title="b.tenant_name">{{ b.tenant_name || '—' }}</span>
               </div>
             </div>
             <span class="badge shrink-0 !px-1.5 !py-0.5 text-[11px]" :class="statusClass(b)">{{ statusText(b) }}</span>
@@ -372,7 +377,7 @@
             <div class="flex items-center justify-between mb-1.5 gap-2">
               <span class="text-sm font-medium text-foreground flex items-center gap-2">
                 水费
-                <select v-if="!feeExcluded('water')" v-model="editForm.water_mode" class="input-field !py-1 !px-2 !w-auto text-xs" @change="onEditWaterModeChange">
+                <select v-if="!feeExcluded('water')" v-model="editForm.water_mode" class="input-field !py-1 !px-2 !w-auto text-base sm:text-sm" @change="onEditWaterModeChange">
                   <option value="meter">按吨计价</option>
                   <option value="monthly">包月</option>
                 </select>
@@ -679,18 +684,49 @@
          「金额 / 缴费状态」裁掉（issue #3 现象①），这里放宽到 4xl。 -->
     <Modal v-model="showReceipt" title="收费单据" wide>
       <div v-if="receiptBill">
-        <RentalReceipt :bill="receiptBill" :property="receiptProperty" :items="receiptItems" :settings="receiptSettings" />
+        <div v-if="billTemplates.length || ledgerStore.canEdit('bills')" class="mb-3 flex flex-wrap items-center gap-2 print:hidden">
+          <label for="receipt-template-select" class="text-xs text-muted-foreground shrink-0">单据样式</label>
+          <select
+            id="receipt-template-select"
+            v-model.number="receiptTemplateId"
+            class="input-field !w-auto !py-1.5 min-w-[160px] max-w-[240px]"
+            aria-label="单据模板"
+            :disabled="receiptTemplateLoading"
+            @change="onReceiptTemplatePick"
+          >
+            <option :value="0">系统默认收费单据</option>
+            <option v-for="t in billTemplates" :key="t.id" :value="t.id">{{ t.name }}{{ t.is_default ? '（默认）' : '' }}</option>
+          </select>
+          <span v-if="receiptTemplateLoading" class="text-xs text-muted-foreground">模板加载中…</span>
+          <RouterLink :to="{ name: 'BillTemplates' }" class="text-xs text-brand-600 dark:text-brand-300 hover:underline" @click="showReceipt = false">管理模板</RouterLink>
+        </div>
+        <div v-if="receiptTemplateLoading" class="py-12 text-center text-sm text-muted-foreground">正在加载模板…</div>
+        <BillTemplateReceipt
+          v-else-if="activeReceiptTemplate"
+          :content="activeReceiptTemplate.content"
+          :bill="receiptBill"
+          :property="receiptProperty"
+          :items="receiptItems"
+        />
+        <RentalReceipt v-else :bill="receiptBill" :property="receiptProperty" :items="receiptItems" :settings="receiptSettings" />
         <div class="flex flex-wrap items-center justify-end gap-3 mt-4 print:hidden">
           <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span>单据纸张</span>
             <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
           </div>
           <button class="btn-ghost" @click="showReceipt = false">关闭</button>
-          <button class="btn-ghost" @click="copyReceiptText">📋 复制文本</button>
-          <button class="btn-ghost" @click="downloadReceiptText">⬇ 导出 TXT</button>
-          <ReceiptShareButton :bill="receiptBill" :items="receiptItems" :property="receiptProperty" :settings="receiptSettings" />
-          <button class="btn-ghost" :disabled="savingReceiptPdf" @click="downloadReceiptPdf">{{ savingReceiptPdf ? '生成中…' : '⬇ 保存 PDF' }}</button>
-          <button class="btn-brand" @click="printReceipt">🖨 打印</button>
+          <button class="btn-ghost" :disabled="receiptTemplateLoading" @click="copyReceiptText">📋 复制文本</button>
+          <button class="btn-ghost" :disabled="receiptTemplateLoading" @click="downloadReceiptText">⬇ 导出 TXT</button>
+          <ReceiptShareButton
+            :bill="receiptBill"
+            :items="receiptItems"
+            :property="receiptProperty"
+            :settings="receiptSettings"
+            :text="activeReceiptTemplate ? receiptPlainText : undefined"
+            :disabled="receiptTemplateLoading"
+          />
+          <button class="btn-ghost" :disabled="savingReceiptPdf || receiptTemplateLoading" @click="downloadReceiptPdf">{{ savingReceiptPdf ? '生成中…' : '⬇ 保存 PDF' }}</button>
+          <button class="btn-brand" :disabled="receiptTemplateLoading" @click="printReceipt">🖨 打印</button>
         </div>
       </div>
     </Modal>
@@ -740,6 +776,22 @@
           <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
           <span class="text-[11px]">（设置保存在本机）</span>
         </div>
+        <div v-if="billTemplates.length || ledgerStore.canEdit('bills')" class="flex flex-wrap items-center gap-2">
+          <label for="batch-template-select" class="text-xs text-muted-foreground shrink-0">单据样式</label>
+          <select
+            id="batch-template-select"
+            v-model.number="batchTemplateId"
+            class="input-field !w-auto !py-2 min-w-[170px] max-w-[260px]"
+            aria-label="批量打印单据模板"
+            :disabled="batchTemplateLoading"
+            @change="onBatchTemplatePick"
+          >
+            <option :value="0">系统默认收费单据</option>
+            <option v-for="t in billTemplates" :key="t.id" :value="t.id">{{ t.name }}{{ t.is_default ? '（默认）' : '' }}</option>
+          </select>
+          <span v-if="batchTemplateLoading" class="text-xs text-muted-foreground">模板加载中…</span>
+          <RouterLink :to="{ name: 'BillTemplates' }" class="text-xs text-brand-600 dark:text-brand-300 hover:underline" @click="showBatchPrint = false">管理模板</RouterLink>
+        </div>
         <div class="flex gap-3">
           <button class="btn-ghost flex-1" @click="showBatchPrint = false">关闭</button>
           <button class="btn-brand flex-1" :disabled="batchLoading || batchBills.length === 0" @click="startBatchPrint">开始打印</button>
@@ -765,14 +817,38 @@
           <span>纸张</span>
           <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
         </div>
-        <button class="btn-brand !py-1.5 !px-3 text-xs" @click="printBatch">🖨 打印</button>
-        <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="exportBatchText">⬇ 导出全部文本</button>
+        <div v-if="billTemplates.length" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span>样式</span>
+          <select
+            v-model.number="batchTemplateId"
+            class="input-field !w-auto !py-1 !px-2 min-w-[140px] max-w-[200px]"
+            aria-label="批量打印模板"
+            :disabled="batchTemplateLoading"
+            @change="onBatchTemplatePick"
+          >
+            <option :value="0">系统默认收费单据</option>
+            <option v-for="t in billTemplates" :key="t.id" :value="t.id">{{ t.name }}{{ t.is_default ? '（默认）' : '' }}</option>
+          </select>
+          <span v-if="batchTemplateLoading">加载中…</span>
+        </div>
+        <button class="btn-brand !py-1.5 !px-3 text-xs" :disabled="batchTemplateLoading" @click="printBatch">🖨 打印</button>
+        <button class="btn-ghost !py-1.5 !px-3 text-xs" :disabled="batchTemplateLoading" @click="exportBatchText">⬇ 导出全部文本</button>
         <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="batchPrinting = false">关闭</button>
       </div>
       <div class="max-w-3xl mx-auto py-5 space-y-6">
-        <div v-for="(r, i) in batchBills" :key="i" class="receipt-page">
-          <RentalReceipt :bill="r.bill" :property="batchProperty" :items="r.items" :settings="receiptSettingsForBill(r.bill)" />
-        </div>
+        <div v-if="batchTemplateLoading" class="py-10 text-center text-sm text-muted-foreground">正在加载模板…</div>
+        <template v-else>
+          <div v-for="(r, i) in batchBills" :key="i" class="receipt-page">
+            <BillTemplateReceipt
+              v-if="activeBatchTemplate"
+              :content="activeBatchTemplate.content"
+              :bill="r.bill"
+              :property="batchProperty"
+              :items="r.items"
+            />
+            <RentalReceipt v-else :bill="r.bill" :property="batchProperty" :items="r.items" :settings="receiptSettingsForBill(r.bill)" />
+          </div>
+        </template>
       </div>
     </div>
 
@@ -800,12 +876,12 @@
       :success-count="batchResult.success"
       :failed="batchResult.failed"
     />
-    <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" />
+    <BillPdfModal v-model="showBillPdf" :bill-ids="selectedIds" :default-template-id="preferredTemplateId" />
     <PaymentReverseModal v-model="showReverse" :payment="reverseTarget" @done="onPaymentReversed" />
 
     <!-- 单张「保存 PDF」的隐藏渲染台：与批量 PDF 共用同一个 BillPdfDocument / RentalReceipt 模板 -->
     <div v-if="showReceipt && receiptBill" ref="receiptPdfStage" class="bill-pdf-stage" aria-hidden="true">
-      <BillPdfDocument :bill="receiptBill" :property="receiptProperty" :items="receiptItems" />
+      <BillPdfDocument :bill="receiptBill" :property="receiptProperty" :items="receiptItems" :template="activeReceiptTemplate" />
     </div>
   </div>
 </template>
@@ -842,12 +918,16 @@ import { useBusinessConfigStore } from '../stores/businessConfig'
 import { normalizeReceiptSettings, useReceiptStore } from '../stores/receipt'
 import { useAuthStore } from '../stores/auth'
 import RentalReceipt from '../components/RentalReceipt.vue'
+import BillTemplateReceipt from '../components/bill/BillTemplateReceipt.vue'
 import ReceiptPaperPicker from '../components/ReceiptPaperPicker.vue'
 import ReceiptShareButton from '../components/ReceiptShareButton.vue'
 import { toast } from '../utils/toast'
+import { formatDateTime } from '../utils/datetime'
 import { billPdfFilename, downloadBlob, elementToPdfBlob } from '../utils/billPdf'
 import { useResizableColumns } from '../composables/useResizableColumns'
 import { billToText, downloadTextFile, safeTextFilename } from '../utils/receipt-text'
+import { billTemplateHTMLToText, renderBillTemplate } from '../utils/bill-template'
+import { useBillTemplatePicker } from '../composables/useBillTemplatePicker'
 import { amountInputStep, formatMeterNumber, meterInputStep, meterUnitSuffix } from '../utils/meterDisplay'
 import { copyPlainText } from '../utils/clipboard'
 import { paymentRoundingLabel, roundPaymentAmount } from '../utils/payment'
@@ -870,6 +950,9 @@ import {
 const route = useRoute()
 const router = useRouter()
 const ledgerStore = useLedgerStore()
+function formatAuditTime(s?: string): string {
+  return s ? formatDateTime(s, '—') : '—'
+}
 const businessConfigStore = useBusinessConfigStore()
 const receiptStore = useReceiptStore()
 const authStore = useAuthStore()
@@ -929,8 +1012,8 @@ const readingFeeColCount = computed(() => {
   return count
 })
 const billColumns = [
-  { key: 'period', label: '月份', defaultWidth: 110, minWidth: 90 },
-  { key: 'room', label: '房号', defaultWidth: 90, minWidth: 70 },
+  { key: 'period', label: '月份', defaultWidth: 150, minWidth: 120 },
+  { key: 'room', label: '房号', defaultWidth: 130, minWidth: 120 },
   { key: 'lease_end_date', label: '到期时间', defaultWidth: 110, minWidth: 90 },
   { key: 'tenant', label: '租户', defaultWidth: 130, minWidth: 90 },
   { key: 'water_reading', label: '水表抄数', defaultWidth: 210, minWidth: 190 },
@@ -946,6 +1029,8 @@ const billColumns = [
   { key: 'paid', label: '已收', defaultWidth: 110, minWidth: 90 },
   { key: 'arrears', label: '欠缴', defaultWidth: 110, minWidth: 90 },
   { key: 'status', label: '状态', defaultWidth: 100, minWidth: 80 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
+  { key: 'updated_at', label: '更新时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
   { key: 'operation', label: '操作', defaultWidth: 300, minWidth: 240, hideable: false },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('bills', billColumns, { actionColumnKey: 'operation' })
@@ -1089,6 +1174,48 @@ const receiptSettings = computed(() => receiptSettingsForBill(receiptBill.value)
 /** 单据、分享、文本与打印共用同一份生效设置：账单快照优先，旧单才继承用户设置。 */
 function receiptSettingsForBill(bill: Bill | null | undefined) {
   return normalizeReceiptSettings(bill?.receipt_settings ?? receiptStore.settings)
+}
+
+// ---------- 账单模板（2026-12-26 粉丝需求：自定义排版套账单数据） ----------
+// 与账单数据分离：模板只影响单据预览/打印/PDF/文本排版，不保存账单快照、不改账单金额。
+// 模板列表、详情缓存、并发去重与两套选择状态统一放在 useBillTemplatePicker。
+const {
+  billTemplates,
+  templateDetails,
+  preferredTemplateId,
+  receiptTemplateId,
+  batchTemplateId,
+  templatesLoaded,
+  activeReceiptTemplate,
+  activeBatchTemplate,
+  receiptTemplateLoading,
+  batchTemplateLoading,
+  loadBillTemplates,
+  ensureTemplateLoaded,
+  loadSelectedReceiptTemplate,
+  onReceiptTemplatePick,
+  loadSelectedBatchTemplate,
+  onBatchTemplatePick,
+} = useBillTemplatePicker()
+
+const receiptPlainText = computed(() => {
+  if (!receiptBill.value || !activeReceiptTemplate.value) return ''
+  return billTemplateHTMLToText(renderBillTemplate(activeReceiptTemplate.value.content, {
+    bill: receiptBill.value,
+    property: receiptProperty.value,
+    items: receiptItems.value,
+  }))
+})
+
+function batchEntryText(entry: ReceiptEntry): string {
+  if (activeBatchTemplate.value) {
+    return billTemplateHTMLToText(renderBillTemplate(activeBatchTemplate.value.content, {
+      bill: entry.bill,
+      property: batchProperty.value,
+      items: entry.items,
+    }))
+  }
+  return billToText(entry.bill, entry.items, batchProperty.value, receiptSettingsForBill(entry.bill))
 }
 
 // 账单详情：逐项列出费用项目（含自定义）的金额/已收/欠缴与收款流水
@@ -1235,7 +1362,8 @@ function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   else {
     sortKey.value = key
-    sortOrder.value = 'asc'
+    // 创建/更新时间首次点击默认最新在前，避免刚录入的记录排在最后一页。
+    sortOrder.value = key === 'created_at' || key === 'updated_at' ? 'desc' : 'asc'
   }
   void load(1)
 }
@@ -1824,6 +1952,9 @@ async function openReceipt(b: Bill) {
     receiptBill.value = res.data.data.bill
     receiptItems.value = res.data.data.items || []
     receiptProperty.value = res.data.data.property
+    if (!templatesLoaded.value) await loadBillTemplates()
+    receiptTemplateId.value = preferredTemplateId.value
+    if (receiptTemplateId.value) void loadSelectedReceiptTemplate(receiptTemplateId.value)
     showReceipt.value = true
     // 打开弹窗就落一次 @page，这样用浏览器菜单「打印 / 另存 PDF」（Ctrl+P）
     // 走的是同一张纸；此前只在点应用按钮时写入，直接 Ctrl+P 会退回兜底的 A5。
@@ -1843,6 +1974,10 @@ async function openDetail(b: Bill) {
 }
 
 function printReceipt() {
+  if (receiptTemplateLoading.value) {
+    toast('模板仍在加载，请稍候', 'error')
+    return
+  }
   applyReceiptPaper(receiptPaper.value, customPaper.value)
   window.print()
 }
@@ -1856,6 +1991,14 @@ async function downloadReceiptPdf() {
   if (!receiptBill.value || savingReceiptPdf.value) return
   savingReceiptPdf.value = true
   try {
+    // 选了自定义模板但详情还在加载时，先等模板就绪再截图，避免导出成系统默认样式。
+    if (receiptTemplateId.value > 0 && !activeReceiptTemplate.value) {
+      const detail = await ensureTemplateLoaded(receiptTemplateId.value)
+      if (!detail) {
+        toast('模板加载失败，请切换回系统默认收费单据后重试', 'error')
+        return
+      }
+    }
     await nextTick()
     const element = receiptPdfStage.value?.querySelector<HTMLElement>('.bill-pdf-document')
     if (!element) throw new Error('单据渲染失败')
@@ -1909,24 +2052,33 @@ async function doGenerate() {
 // ---------- 文本单据（2026-11-18 粉丝需求：图片发微信不打开就失效） ----------
 // 与打印/PDF 同源：明细直接用 bills/:id 的 items 出参，前端不重算金额。
 async function copyReceiptText() {
-  if (!receiptBill.value) return
-  const ok = await copyPlainText(billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value))
+  if (!receiptBill.value || receiptTemplateLoading.value) return
+  const text = activeReceiptTemplate.value
+    ? receiptPlainText.value
+    : billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value)
+  const ok = await copyPlainText(text)
   if (ok) toast('已复制单据文本，去聊天窗口粘贴即可')
   else toast('浏览器不允许直接复制，请用「导出 TXT」下载', 'error')
 }
 function downloadReceiptText() {
-  if (!receiptBill.value) return
+  if (!receiptBill.value || receiptTemplateLoading.value) return
   downloadTextFile(
     safeTextFilename('收费单据', receiptBill.value.period, receiptBill.value.room_no),
-    billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value),
+    activeReceiptTemplate.value
+      ? receiptPlainText.value
+      : billToText(receiptBill.value, receiptItems.value, receiptProperty.value, receiptSettings.value),
   )
   toast('已导出文本单据')
 }
 function exportBatchText() {
   if (!batchBills.value.length) return
+  if (batchTemplateLoading.value) {
+    toast('模板仍在加载，请稍候', 'error')
+    return
+  }
   const range = `${batchFrom.value || '全部'}~${batchTo.value || '全部'}`
   const text = batchBills.value
-    .map((entry) => billToText(entry.bill, entry.items, batchProperty.value, receiptSettingsForBill(entry.bill)))
+    .map((entry) => batchEntryText(entry))
     .join('\n\n' + '─'.repeat(24) + '\n\n')
   downloadTextFile(`收费单据-${range}.txt`, text)
   toast(`已导出 ${batchBills.value.length} 张文本单据`)
@@ -1954,12 +2106,15 @@ const batchBills = ref<ReceiptEntry[]>([])
 const batchProperty = ref<PropertyMeta>({ name: '', contact: '', note: '' })
 const batchPrinting = ref(false)
 
-function openBatchPrint() {
+async function openBatchPrint() {
+  if (!templatesLoaded.value) await loadBillTemplates()
   batchFrom.value = currentPeriod()
   batchTo.value = currentPeriod()
   batchQueried.value = false
   batchBills.value = []
   batchError.value = ''
+  batchTemplateId.value = preferredTemplateId.value
+  if (batchTemplateId.value) void loadSelectedBatchTemplate(batchTemplateId.value)
   showBatchPrint.value = true
 }
 
@@ -1968,7 +2123,7 @@ async function previewReceipts() {
   batchError.value = ''
   try {
     const res = await getBillReceipts(batchFrom.value, batchTo.value)
-    const env = res.data as unknown as { code: number; message: string; data?: { property: PropertyMeta; bills: ReceiptEntry[] } }
+    const env = res.data
     if (env?.code === 0 && env.data) {
       batchBills.value = env.data.bills || []
       batchProperty.value = env.data.property || { name: '', contact: '', note: '' }
@@ -1989,6 +2144,14 @@ async function previewReceipts() {
 // 取消 2 次才出"的界面来源之一）。
 async function startBatchPrint() {
   if (!batchBills.value.length) return
+  if (batchTemplateId.value > 0 && !activeBatchTemplate.value) {
+    const detail = await ensureTemplateLoaded(batchTemplateId.value)
+    if (!detail) {
+      batchTemplateId.value = 0
+      toast('模板加载失败，已切换回系统默认收费单据，请确认后重新打印', 'error')
+      return
+    }
+  }
   showBatchPrint.value = false
   batchPrinting.value = true
   await nextTick()
@@ -1996,6 +2159,10 @@ async function startBatchPrint() {
 }
 
 function printBatch() {
+  if (batchTemplateLoading.value) {
+    toast('模板仍在加载，请稍候', 'error')
+    return
+  }
   applyReceiptPaper(receiptPaper.value, customPaper.value)
   window.print()
 }
@@ -2074,7 +2241,7 @@ onMounted(async () => {
   } catch {
     feeItems.value = [] // 加载失败时排除项名称直接显示 key
   }
-  await Promise.all([businessConfigStore.load(), receiptStore.load(), loadRooms(), load(1)])
+  await Promise.all([businessConfigStore.load(), receiptStore.load(), loadRooms(), load(1), loadBillTemplates()])
 })
 </script>
 

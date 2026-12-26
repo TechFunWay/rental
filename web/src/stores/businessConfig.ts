@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { getBusinessConfigs, type BusinessConfigValue } from '../api/businessConfig'
 import { setMoneyDecimals } from '../api/rental'
+import { applyImageUploadConfig, resetImageUploadConfig } from '../utils/imageCompress'
 
 function errorMessage(error: unknown, fallback: string): string {
   const err = error as { response?: { data?: { message?: string } }; message?: string }
@@ -42,6 +43,7 @@ export const useBusinessConfigStore = defineStore('businessConfig', () => {
       }
       if (requestGeneration !== generation) return false
       values.value = next
+      applyImageUploadConfig(next.image_upload)
       const meterDisplay = next.meter_display
       const amountDecimals = meterDisplay && typeof meterDisplay === 'object'
         ? (meterDisplay as Record<string, unknown>).amount_decimals
@@ -85,6 +87,7 @@ export const useBusinessConfigStore = defineStore('businessConfig', () => {
   function reset() {
     generation += 1
     values.value = {}
+    resetImageUploadConfig()
     setMoneyDecimals(2)
     loaded.value = false
     error.value = ''

@@ -32,6 +32,8 @@ export interface PaymentExportParams {
 
 function queryOf(params: MeterExportParams | PaymentExportParams) {
   const q = new URLSearchParams()
+  // 列表导出统一走 xlsx 文本格式，避免 WPS/Excel 把 2026-12、2026-12-26 自动转成 Dec-26、2026/12/26。
+  q.set('format', 'xlsx')
   for (const [key, value] of Object.entries(params)) {
     if (Array.isArray(value)) {
       for (const item of value) q.append(key, String(item))
@@ -44,7 +46,7 @@ function queryOf(params: MeterExportParams | PaymentExportParams) {
 }
 
 export function exportMeterRecords(params: MeterExportParams = {}) {
-  download(withLedgerUrl(`/api/rental/meter-records/export${queryOf(params)}`), exportFilename('抄表记录'), true)
+  download(withLedgerUrl(`/api/rental/meter-records/export${queryOf(params)}`), exportFilename('抄表记录', 'xlsx'), true)
 }
 
 export function batchDeleteMeterRecords(ids: number[]) {
@@ -65,5 +67,5 @@ export function batchDeleteMeterRecords(ids: number[]) {
 }
 
 export function exportPayments(params: PaymentExportParams = {}) {
-  download(withLedgerUrl(`/api/rental/payments/export${queryOf(params)}`), exportFilename('收款记录'), true)
+  download(withLedgerUrl(`/api/rental/payments/export${queryOf(params)}`), exportFilename('收款记录', 'xlsx'), true)
 }

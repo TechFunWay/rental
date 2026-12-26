@@ -917,6 +917,10 @@ func TestPaymentDigestText(t *testing.T) {
 	if !strings.Contains(msg.Body, "季付") || !strings.Contains(msg.Body, "501") {
 		t.Errorf("body = %q", msg.Body)
 	}
+	// 日期统一 YYYY-MM-DD，不写「10月5日」。
+	if !strings.Contains(msg.Body, "2026-10-05") || strings.Contains(msg.Body, "10月5日") {
+		t.Errorf("due date format = %q, want 2026-10-05", msg.Body)
+	}
 }
 
 func TestDispatchWithoutBindings(t *testing.T) {

@@ -1,10 +1,18 @@
 <template>
-  <!-- PDF 单据：与屏幕上的「收费单据」共用同一份 RentalReceipt 模板。
-       旧版这里另写了一套三列表格，导致：① 偏好设置里关掉的收据字段在 PDF 里还出现；
-       ② 水电燃气的上下期读数/用量丢成一句「按账单金额…」；版式也和屏幕收据不一样。
-       2026-12-15 粉丝群反馈后统一回同一模板，字段开关、读数、样式只有一处来源。 -->
+  <!-- PDF 单据：系统默认样式走 RentalReceipt，选择自定义账单模板时走 BillTemplateReceipt。
+       两者共用同一份账单数据与字段口径；模板正文由服务端白名单清洗，渲染时动态值全部转义。 -->
   <div class="bill-pdf-document">
+    <BillTemplateReceipt
+      v-if="template"
+      :content="template.content"
+      :bill="bill"
+      :property="property"
+      :items="items"
+      :print-stage="false"
+      pdf
+    />
     <RentalReceipt
+      v-else
       :bill="receiptBill"
       :property="property"
       :items="items"
@@ -17,14 +25,17 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Bill, PropertyMeta } from '../api/rental'
+import type { Bill, BillTemplateDetail, PropertyMeta } from '../api/rental'
 import RentalReceipt from './RentalReceipt.vue'
+import BillTemplateReceipt from './bill/BillTemplateReceipt.vue'
 import { defaultReceiptSettings, normalizeReceiptSettings, useReceiptStore, type ReceiptBillSnapshot, type ReceiptSettings } from '../stores/receipt'
 
 const props = defineProps<{
   bill: Bill
   property: PropertyMeta
   items: { key: string; name: string; kind: string; amount: number; detail: string; receipt_hidden?: boolean }[]
+  /** 选中的自定义账单模板；为空时沿用系统默认收费单据 */
+  template?: Pick<BillTemplateDetail, 'content'> | null
 }>()
 
 const receiptStore = useReceiptStore()

@@ -102,8 +102,8 @@
             </template>
         </nav>
 
-        <!-- 支持作者（仅超级管理员显示；退出登录/账号信息已收敛到右上角头像菜单） -->
-        <div v-if="authStore.isSuperAdmin" class="px-4 pb-2">
+        <!-- 支持作者（仅超级管理员显示，已支持当前版本后隐藏至下次升级；退出登录/账号信息已收敛到右上角头像菜单） -->
+        <div v-if="authStore.isSuperAdmin && !supportStore.donateSupported" class="px-4 pb-2">
           <button
             class="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold text-amber-600 dark:text-amber-300 bg-amber-400/10 hover:bg-amber-400/20 transition-colors"
             @click="openSupport"
@@ -258,10 +258,10 @@
           <button class="text-muted-foreground hover:text-foreground text-lg leading-none px-1" title="关闭" @click="supportStore.dismissUpdateBanner()">×</button>
         </div>
 
-        <!-- 赞赏横幅仅总览显示：压缩为一条细提示，不占用业务页面顶部空间。 -->
+        <!-- 赞赏横幅仅总览显示：仅首次注册的超级管理员可见；已支持或关闭当前版本后隐藏，升级后重新出现。 -->
         <div v-if="supportStore.bannerVisible && route.name === 'Home' && authStore.isSuperAdmin" class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-1.5 text-xs">
           <span class="text-foreground">
-            ❤ <button class="font-semibold text-brand-600 dark:text-brand-300 hover:underline" @click="supportStore.open()">支持作者</button><span class="hidden sm:inline">（不支持也不影响使用）</span><span class="sm:hidden">，不支持也不影响使用</span>。
+            ❤ <button class="font-semibold text-brand-600 dark:text-brand-300 hover:underline" @click="supportStore.open()">支持作者</button>（不支持也不影响使用）。
           </span>
           <button class="text-muted-foreground hover:text-foreground text-base leading-none px-0.5" title="关闭" @click="supportStore.dismissBanner()">×</button>
         </div>
@@ -314,6 +314,18 @@
     </nav>
 
     <!-- 赞赏支持弹窗（安全问题引导优先，让位不渲染） -->
+    <!-- 未支持时始终保留手动入口：横幅隐藏（关闭或打开弹窗后）则显示支持按钮 -->
+    <button
+      v-if="authStore.isSuperAdmin && !supportStore.donateSupported && !(route.name === 'Home' && supportStore.bannerVisible)"
+      type="button"
+      class="fixed right-4 bottom-20 lg:bottom-6 z-40 inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-surface/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg backdrop-blur transition hover:bg-surface lg:hidden"
+      title="支持作者"
+      aria-label="支持作者"
+      @click="supportStore.open()"
+    >
+      <span aria-hidden="true">❤</span>支持作者
+    </button>
+
     <SupportModal v-if="!showSecurityModal && authStore.isSuperAdmin" />
 
     <!-- 版本与更新弹窗：顶栏版本号按钮与系统设置卡片共用 -->
@@ -510,6 +522,7 @@ const mainNav = [
   { to: '/admin/tenants', label: '租户管理', module: 'tenants', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zm7 2a4 4 0 014 4v2h-4m-4-9.5a2.5 2.5 0 11-3 4.1"/></svg>' },
   { to: '/admin/meters', module: 'meters', label: '抄表记录', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>' },
   { to: '/admin/bills', module: 'bills', label: '抄表账单', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3"/></svg>' },
+  { to: '/admin/bill-templates', module: 'bills', label: '账单模板', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5a2 2 0 012-2h9l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 3v5h5M8 12h8M8 16h5"/></svg>' },
   { to: '/admin/payments', module: 'payments', label: '收款记录', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>' },
   { to: '/admin/analytics', module: 'analytics', label: '统计分析', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>' },
   { to: '/admin/reports', module: 'analytics', label: '统计报表', icon: '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-4M13 17V7M17 17v-6M4 5h16v15H4z"/></svg>' },
@@ -533,6 +546,7 @@ const titleMap: Record<string, string> = {
   '/admin/rooms': '房源管理',
   '/admin/tenants': '租户管理',
   '/admin/bills': '抄表账单',
+  '/admin/bill-templates': '账单模板',
   '/admin/meters': '抄表记录',
   '/admin/payments': '收款记录',
   '/admin/analytics': '统计分析',
@@ -546,7 +560,11 @@ const titleMap: Record<string, string> = {
   '/admin/audit': '操作日志',
 }
 
-const currentTitle = computed(() => (/^\/admin\/tenants\/\d+$/.test(route.path) ? '租户详情' : titleMap[route.path] || authStore.siteTitle))
+const currentTitle = computed(() => {
+  if (/^\/admin\/tenants\/\d+$/.test(route.path)) return '租户详情'
+  if (/^\/admin\/bill-templates(\/|$)/.test(route.path)) return '账单模板'
+  return titleMap[route.path] || authStore.siteTitle
+})
 const siteInitial = computed(() => (authStore.siteTitle || 'S').charAt(0).toUpperCase())
 const userInitial = computed(() => (authStore.user?.username || 'U').charAt(0).toUpperCase())
 

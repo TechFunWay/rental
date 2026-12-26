@@ -89,6 +89,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime as formatDateTimeText } from '../utils/datetime'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { appendPrintPage } from '../utils/print-root'
 import { shareReceiptText } from '../utils/receipt-share'
@@ -169,11 +170,7 @@ function formatReading(value: number | null | undefined, meter: MeterKind): stri
 }
 
 function formatDateTime(value: string): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return formatDateTimeText(value, value || '—')
 }
 
 const readingMeta = computed(() => {

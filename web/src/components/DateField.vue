@@ -65,12 +65,15 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   disabled?: boolean
   clearable?: boolean
+  /** 日期上限（YYYY-MM-DD），仅 type=date 生效；抄表时间用今天限制未来日期 */
+  max?: string
 }>(), {
   modelValue: '',
   type: 'date',
   placeholder: '',
   disabled: false,
   clearable: true,
+  max: '',
 })
 
 const emit = defineEmits<{
@@ -102,6 +105,7 @@ const columns = computed(() => {
 // 月份/年份变化时把日收进当月（如 1-31 切到 2 月变 28/29）
 watch(() => [draft.y, draft.m], () => {
   if (draft.d > daysInMonth.value) draft.d = daysInMonth.value
+  clampMax()
 })
 
 const preview = computed(() =>
@@ -118,6 +122,19 @@ function clampAll() {
   draft.y = Math.min(MAX_YEAR, Math.max(MIN_YEAR, Math.round(Number(draft.y) || MIN_YEAR)))
   draft.m = Math.min(12, Math.max(1, Math.round(Number(draft.m) || 1)))
   draft.d = Math.min(daysInMonth.value, Math.max(1, Math.round(Number(draft.d) || 1)))
+  clampMax()
+}
+
+// 把草稿日期收进 props.max（如抄表时间不能超过今天）；只在日期面板生效。
+function clampMax() {
+  if (props.type !== 'date' || !props.max) return
+  const upper = parseValue(props.max)
+  if (!upper) return
+  if (draft.y > upper.y || (draft.y === upper.y && (draft.m > upper.m || (draft.m === upper.m && draft.d > upper.d)))) {
+    draft.y = upper.y
+    draft.m = upper.m
+    draft.d = upper.d
+  }
 }
 
 function step(key: 'y' | 'm' | 'd', delta: number) {
@@ -128,6 +145,7 @@ function step(key: 'y' | 'm' | 'd', delta: number) {
   }
   const [min, max] = limits[key]
   draft[key] = Math.min(max, Math.max(min, (Number(draft[key]) || 0) + delta))
+  clampAll()
 }
 
 function parseValue(v: string): { y: number; m: number; d: number } | null {

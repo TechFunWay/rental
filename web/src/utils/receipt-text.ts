@@ -24,6 +24,7 @@ import {
   type BillItemDetail,
   type PropertyMeta,
 } from '../api/rental'
+import { formatDate, todayDate } from './datetime'
 import { coveredDateRange, cycleLabel } from './cycle'
 import { defaultReceiptSettings, normalizeReceiptSettings, type ReceiptSettings } from '../stores/receipt'
 import { formatMoney } from './meterDisplay'
@@ -78,7 +79,7 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   // 哪几天，季付/年付对账时不必再自己数月份。
   const range = coveredDateRange(bill.period, bill.pay_cycle, bill.coverage_end, bill.coverage_start)
   if (range && show('coverage')) lines.push(`计租区间：${range}`)
-  if (configured && show('issue_date')) lines.push(`开票日期：${new Date().toISOString().slice(0, 10)}`)
+  if (configured && show('issue_date')) lines.push(`开票日期：${todayDate()}`)
   if (show('issuer', false) && snapshot.issuer_name) lines.push(`开单人：${snapshot.issuer_name}`)
   if (configured) {
     for (const field of config.custom_fields) {
@@ -120,7 +121,7 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   }
   lines.push(`本期应缴　${formatMoney(payableOf(bill))} 元`)
   if (bill.paid_amount > 0 && show('paid')) {
-    lines.push(`已收　${formatMoney(bill.paid_amount)} 元${bill.paid_at ? `（${String(bill.paid_at).slice(0, 10)}）` : ''}`)
+    lines.push(`已收　${formatMoney(bill.paid_amount)} 元${bill.paid_at ? `（${formatDate(bill.paid_at, '')}）` : ''}`)
     // 2026-12-14 用户要求：文本单据同样显示实收；无差额不加行（与 HTML 单据同规则）。
     const gap = actualGapOf(bill)
     if (gap > 0) lines.push(`实收　${formatMoney(actualReceivedOf(bill))} 元（较已收少 ${formatMoney(gap)}）`)

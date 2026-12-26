@@ -56,11 +56,13 @@ try {
 
   for (const decimals of [0, 1, 2]) {
     await setFormat(decimals)
-    const expectedDashboard = Number(stats.month.total).toFixed(decimals)
-    const expectedAnalytics = Number(analytics.summary.billed).toFixed(decimals)
-    const expectedBill = Number(123.45).toFixed(decimals)
-    const expectedZero = Number(0).toFixed(decimals)
-    const expectedDeposit = Number(12.34).toFixed(decimals)
+    // 管理端金额统一带千分位（如 7,233 / 7,233.5），按当前小数位同步生成期望文案。
+    const fmt = (n, d) => Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
+    const expectedDashboard = fmt(stats.month.total, decimals)
+    const expectedAnalytics = fmt(analytics.summary.billed, decimals)
+    const expectedBill = fmt(123.45, decimals)
+    const expectedZero = fmt(0, decimals)
+    const expectedDeposit = fmt(12.34, decimals)
 
     await navigate(adminSession, '/admin')
     await waitFor(cdp, adminSession, `document.body.innerText.includes('总览')`, '总览页')
@@ -68,7 +70,7 @@ try {
 
     await navigate(adminSession, '/admin/payments')
     await waitFor(cdp, adminSession, `document.body.innerText.includes('收款记录')`, '收款记录页')
-    await fillSelector(cdp, adminSession, 'input[placeholder="搜索房号 / 租户 / 备注…"]', fixture.room.room_no)
+    await fillSelector(cdp, adminSession, 'input[placeholder="搜索房号 / 租户 / 备注 / 收款人…"]', fixture.room.room_no)
     await clickText(cdp, adminSession, '查询')
     await sleep(500)
     check('Payments formatMoney ' + decimals + ' 位', await ev(cdp, adminSession, `[...document.querySelectorAll('strong')].some((el) => (el.innerText || '').trim() === ${JSON.stringify(expectedBill)})`))

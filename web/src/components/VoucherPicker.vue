@@ -32,7 +32,7 @@
       </div>
     </div>
     <p v-else class="text-[11px] leading-relaxed text-muted-foreground">
-      微信/支付宝转账记录、银行回单照片都可以。单张 ≤20MB，最多 {{ max }} 张；只在收款记录与账单详情里可见，不会打进收据。
+      微信/支付宝转账记录、银行回单照片都可以，上传前会自动压缩，单张 ≤20MB，最多 {{ max }} 张；只在收款记录与账单详情里可见，不会打进收据。
     </p>
     <p v-if="error" class="mt-1 text-[11px] text-destructive">{{ error }}</p>
   </div>
@@ -42,6 +42,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { deletePaymentVoucher, uploadPaymentVouchers, type PaymentVoucher } from '../api/rental'
 import { serverErrorMessage } from '../utils/apiError'
+import { compressImageFiles } from '../utils/imageCompress'
 
 // 收款凭证选择器：选完立刻上传（此时还没有流水 id，先挂账单），
 // 登记收款成功后由后端在同一事务里把这些 id 绑到流水上。
@@ -93,16 +94,17 @@ async function onFiles(event: Event) {
     error.value = `收款凭证最多 ${props.max} 张`
     return
   }
-  const use = files.slice(0, room)
-  if (use.length < files.length) error.value = `一次最多 ${props.max} 张，已忽略超出的 ${files.length - room} 张`
-  else error.value = ''
-  const oversized = use.find((f) => f.size > 20 * 1024 * 1024)
-  if (oversized) {
-    error.value = `${oversized.name} 超过 20MB，请截图后重新选择`
-    return
-  }
   busy.value = true
   try {
+    // 先按当前配置压缩，再做 20MB 预校验：几 MB 的原图压完通常只有几百 KB，不能提前拦下。
+    const use = await compressImageFiles(files.slice(0, room))
+    if (use.length < files.length) error.value = `一次最多 ${props.max} 张，已忽略超出的 ${files.length - room} 张`
+    else error.value = ''
+    const oversized = use.find((f) => f.size > 20 * 1024 * 1024)
+    if (oversized) {
+      error.value = `${oversized.name} 超过 20MB，请裁剪或截图后重新选择`
+      return
+    }
     const res = await uploadPaymentVouchers(props.billId, use)
     const env = res.data as { code: number; message: string; data?: { items?: PaymentVoucher[] } }
     if (env.code !== 0) {

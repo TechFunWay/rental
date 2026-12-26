@@ -10,15 +10,15 @@ import { PROVABLE_RENTAL_LEGACY_KEYS, SUPPORT_STORAGE_KEYS } from '../utils/supp
 
 // 赞赏支持与新版本提示的全局状态。
 //
-// 赞赏提示：
-// - 未支持过的用户，每次升级后首次打开自动弹一次；同一版本只弹一次；
-// - 暂不支持、关闭或手动打开后关闭，只记当前版本已提示，升级后仍会再弹；
-// - 只有点击过【已支持】的用户才永久不再自动弹；
+// 赞赏提示（2026-12-26 全应用统一：只保留横幅/按钮入口，不主动弹窗）：
+// - 未支持过的用户按版本展示横幅，可随时点横幅或设置入口打开弹窗；
+// - 暂不支持、关闭或手动打开后关闭，只记当前版本已提示；
+// - 只有点击过【已支持】的用户才永久标记已支持；
 // - 已支持状态按版本号记忆，用于控制横幅展示。
 //
 // 新版本提示条：管理员可见，每个最新版本号只提示一次（localStorage 按版本记录）。
 //
-// 赞赏完全自愿：不赞赏不影响任何功能。
+// 赞赏完全自愿：不支持也不影响使用。
 
 const {
   supportedVersion: KEY_SUPPORTED_VERSION,
@@ -257,24 +257,12 @@ export const useSupportStore = defineStore('support', () => {
     refreshSupported()
 
     maybeShowBanner()
-    // 未支持过的用户按版本自动弹；版本接口失败时不自动弹。
-    if (appVersion.value && !permanentSuppressed.value && !donateSupported.value) {
-      setTimeout(scheduleModal, 1500)
-    }
     maybeCheckUpdate()
   }
 
   /** 版本或支持记录变化后重新计算「当前版本是否已支持」。 */
   function refreshSupported() {
     donateSupported.value = isSupportedFor(appVersion.value, supportedVersion.value || null)
-  }
-
-  /** 每个版本最多自动弹一次；自动弹只写版本标记，绝不写永久标记。 */
-  function scheduleModal() {
-    if (!appVersion.value || permanentSuppressed.value || donateSupported.value) return
-    if (autoPromptVersion.value === appVersion.value) return
-    markVersionPrompted()
-    show.value = true
   }
 
   /** 旧 supported_version 视为已支持；旧 dismissed 记录与含糊永久键不再永久抑制。 */

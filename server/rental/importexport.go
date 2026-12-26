@@ -266,12 +266,12 @@ func handleTemplate(db *gorm.DB) gin.HandlerFunc {
 				"100", "112.5", "800", "920", "50", "56",
 				formatPrice(water), formatPrice(elec), formatPrice(gas), "10", "30", "0", "示例行，可删除",
 				waterModeLabel(waterMode), cycleLabel(payCycleMonthly)},
-			[]string{"102", "李四", time.Now().Format("2006/1/2"), "1200", "", "", "", "", "", "", "", "", "", "", "", "", "月份支持 YYYY-MM / YYYY/MM / YYYY-M / YYYY-MM-DD / YYYY/M/D / Excel 日期序列号；留空默认当前月", "", ""},
+			[]string{"102", "李四", time.Now().Format("2006-01-02"), "1200", "", "", "", "", "", "", "", "", "", "", "", "", "月份建议填 YYYY-MM（导出示例统一为 YYYY-MM-DD，导入兼容 YYYY/MM、YYYY-M、YYYY/M/D 与 Excel 日期序列号）；留空默认当前月", "", ""},
 		)
 		if c.Query("format") == "xlsx" {
-			writeXLSX(c, utils.ExportFilename("租房管理-账单导入模板", "xlsx"), rows)
+			writeXLSX(c, rentalExportFilename("租房管理-账单导入模板", "xlsx"), rows)
 		} else {
-			writeCSV(c, utils.ExportFilename("租房管理-账单导入模板", "csv"), rows)
+			writeCSV(c, rentalExportFilename("租房管理-账单导入模板", "csv"), rows)
 		}
 	}
 }
@@ -446,7 +446,7 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 		}
 		rows := [][]string{roomExportColumns[:]}
 		if empty {
-			writeExportRows(c, rows, "租房管理-房源", "csv")
+			writeExportRows(c, rows, "租房管理-房源", c.Query("format"))
 			return
 		}
 		rooms := make([]Room, 0)
@@ -517,7 +517,7 @@ func handleRoomsExport(db *gorm.DB) gin.HandlerFunc {
 				strconv.FormatInt(view.PhotoCount, 10),
 			})
 		}
-		writeExportRows(c, rows, "租房管理-房源", "csv")
+		writeExportRows(c, rows, "租房管理-房源", c.Query("format"))
 	}
 }
 
@@ -682,19 +682,7 @@ func importCSV(db *gorm.DB, c *gin.Context, r io.Reader) (*importResult, error) 
 // normalizeImportPeriod 把表格里常见的月份写法统一成 YYYY-MM。
 // 空值沿用调用方给的当前月；非法值返回 false，由调用方把原值和行号回报给用户。
 func normalizeImportPeriod(raw, defaultPeriod string) (string, bool) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return defaultPeriod, isValidPeriod(defaultPeriod)
-	}
-	for _, layout := range []string{"2006-01", "2006/01", "2006-1", "2006-01-02", "2006/1/2"} {
-		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
-			return t.Format("2006-01"), true
-		}
-	}
-	if t, ok := parseExcelDateSerial(value); ok {
-		return t.Format("2006-01"), true
-	}
-	return "", false
+	return normalizeImportMonth(raw, defaultPeriod)
 }
 
 // parseExcelDateSerial 解析 Excel 1900 日期系统的序列号（可带小数时间部分）。
@@ -1050,7 +1038,7 @@ func handleRoomTemplate(db *gorm.DB) gin.HandlerFunc {
 			[]string{"101", "阳光小区", "1栋", "1单元", "3", "1500", "10", "30", "1.2", "3.5", "100", "800", "50", "示例行，可删除", "XX路XX号门口便利店旁", "68", roomHouseTypeEstate, "5"},
 			[]string{"102", "", "", "", "", "1200", "", "", "", "", "", "", "", "", "", "", roomHouseTypeRural, ""},
 		)
-		writeCSV(c, utils.ExportFilename("租房管理-房源导入模板", "csv"), rows)
+		writeCSV(c, rentalExportFilename("租房管理-房源导入模板", "csv"), rows)
 	}
 }
 
@@ -1487,10 +1475,10 @@ func handleTenantTemplate(db *gorm.DB) gin.HandlerFunc {
 		}))
 		// 导出是 xlsx，模板与导入也统一走 xlsx（2026-12-11 用户反馈）；显式 ?format=csv 才给 csv。
 		if strings.EqualFold(c.Query("format"), "csv") {
-			writeCSV(c, utils.ExportFilename("租房管理-租户导入模板", "csv"), rows)
+			writeCSV(c, rentalExportFilename("租房管理-租户导入模板", "csv"), rows)
 			return
 		}
-		writeXLSX(c, utils.ExportFilename("租房管理-租户导入模板", "xlsx"), rows)
+		writeXLSX(c, rentalExportFilename("租房管理-租户导入模板", "xlsx"), rows)
 	}
 }
 
@@ -1871,8 +1859,10 @@ func parseTenantImportRow(rec []string) (tenantImportRow, []string) {
 		v := get(col.label)
 		*col.dst = v
 		if v != "" {
-			if _, err := time.Parse("2006-01-02", v); err != nil {
+			if normalized, ok := normalizeImportDate(v); !ok {
 				errs = append(errs, col.label+"格式应为 YYYY-MM-DD（如 2026-01-31）："+v)
+			} else {
+				*col.dst = normalized
 			}
 		}
 	}

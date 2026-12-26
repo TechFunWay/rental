@@ -918,6 +918,7 @@ func setupRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	setupMeterPhotoRoutes(scoped, db)
 	setupPaymentVoucherRoutes(scoped, db)
 	setupBillRoutes(scoped, db)
+	setupBillTemplateRoutes(scoped, db)
 	setupCustomOrderRoutes(scoped, db)
 	setupDataRoutes(scoped, db)
 	setupStatsRoutes(scoped, db)

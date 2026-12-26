@@ -2,7 +2,7 @@
 // 真实点击：账单 / 房源 / 租户进入「自选导出」→ 清空 → 搜索勾选 → 导出 →
 // 校验下载文件只含所选列且顺序与完整导出一致；租户缺回导必填给出提示且允许导出。
 import path from 'node:path'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { chromium } from '/Users/yiwei/develop/gitea/techfunway-agent/tmp/node_modules/playwright-core/index.mjs'
 import { BASE, api, login, check, getAppVersion, startBrowser, stopBrowser } from './e2e-helpers.mjs'
@@ -41,21 +41,6 @@ const xlsxRows = (file) => JSON.parse(execFileSync('python3', ['-c', [
   'print(json.dumps(out,ensure_ascii=False))',
 ].join('\n'), file], { encoding: 'utf8' }))
 
-function parseCsvLine(line) {
-  const out = []; let cur = ''; let inQ = false
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i]
-    if (inQ) {
-      if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++ } else inQ = false }
-      else cur += c
-    } else if (c === '"') inQ = true
-    else if (c === ',') { out.push(cur); cur = '' }
-    else cur += c
-  }
-  out.push(cur)
-  return out
-}
-const csvHeader = async (file) => parseCsvLine((await readFile(file, 'utf8')).replace(/^\uFEFF/, '').split(/\r?\n/)[0])
 const checkedCount = () => page.locator('.modal-panel input[type=checkbox]:checked').count()
 
 async function chooseField(label) {
@@ -166,10 +151,9 @@ try {
       page.getByTestId('export-fields-confirm').click(),
     ])
     const file = await dl.path()
-    const header = await csvHeader(file)
-    const text = await readFile(file, 'utf8')
-    check('房源自选导出表头 = 房号/在租租户', JSON.stringify(header) === JSON.stringify(['房号', '在租租户']), JSON.stringify(header))
-    check('房源自选导出含当前租户', text.includes(roomNo) && text.includes(tenantName), text.slice(0, 160))
+    const rows = xlsxRows(file)
+    check('房源自选导出表头 = 房号/在租租户', JSON.stringify(rows[0]) === JSON.stringify(['房号', '在租租户']), JSON.stringify(rows[0]))
+    check('房源自选导出含当前租户', rows.some((r) => r[0] === roomNo && r[1] === tenantName), JSON.stringify(rows.slice(0, 3)))
   }
 
   // ================= 租户 =================

@@ -3,6 +3,7 @@ package rental
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,94 @@ func TestWriteXLSXMonthCellIsText(t *testing.T) {
 	}
 	if !strings.Contains(sheet, `<t xml:space="preserve">2026-11</t>`) {
 		t.Fatalf("month value missing: %s", sheet)
+	}
+	// 所有单元格（不只是第 3 列）都必须是文本样式，否则抄表导出的账期在第 1 列、
+	// 抄表时间在第 2 列仍会被 WPS/Excel 自动转成 Dec-26、2026/12/26。
+	if got, want := strings.Count(sheet, `<c `), len(rows[0])+len(rows[1]); got != want {
+		t.Fatalf("cell count = %d, want %d: %s", got, want, sheet)
+	}
+	if got := strings.Count(sheet, `t="inlineStr" s="1"`); got != strings.Count(sheet, `<c `) {
+		t.Fatalf("not all cells use text style: %s", sheet)
+	}
+}
+
+// TestMeterExportXLSXKeepsDateText 抄表记录导出（xlsx）账期/抄表时间/租约到期原样保持
+// YYYY-MM / YYYY-MM-DD，单元格都是文本格式，WPS/Excel 不会再自动改格式；文件名时间戳
+// 统一为 YYYY-MM-DD_HH-mm-ss。
+func TestMeterExportXLSXKeepsDateText(t *testing.T) {
+	env := setupEnv(t)
+	room := seedBillRequestRoom(t, env, "XLSX-METER", 800, 0, 0)
+	if err := env.db.Model(&Tenant{}).Where("room_id = ?", room.ID).Update("lease_end_date", "2027-08-31").Error; err != nil {
+		t.Fatalf("set lease end: %v", err)
+	}
+	rec := seedMeterP1Record(t, env, env.personalLedger, room.ID, "2026-12", "2026-12-26", 12.5, 88.8, 0)
+	w := env.do(http.MethodGet, fmt.Sprintf("/api/rental/meter-records/export?ids=%d&format=xlsx", rec.ID), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("meter export = %d %s", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != xlsxMimeType {
+		t.Fatalf("content-type = %q, want %q", ct, xlsxMimeType)
+	}
+	cd := w.Header().Get("Content-Disposition")
+	if !regexp.MustCompile(`_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.xlsx`).MatchString(cd) {
+		t.Fatalf("content-disposition = %q, want xlsx with YYYY-MM-DD_HH-mm-ss stamp", cd)
+	}
+	records, err := readXLSXRecords(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("read exported xlsx: %v", err)
+	}
+	if len(records) < 2 {
+		t.Fatalf("exported rows = %d", len(records))
+	}
+	idx := map[string]int{}
+	for i, h := range records[0] {
+		idx[h] = i
+	}
+	for _, col := range []string{"账期", "抄表时间", "租约到期"} {
+		if _, ok := idx[col]; !ok {
+			t.Fatalf("missing column %q in %v", col, records[0])
+		}
+	}
+	var row []string
+	for _, r := range records[1:] {
+		if idx["房号"] < len(r) && r[idx["房号"]] == "XLSX-METER" {
+			row = r
+			break
+		}
+	}
+	if row == nil {
+		t.Fatalf("exported meter row not found: %v", records)
+	}
+	if got := row[idx["账期"]]; got != "2026-12" {
+		t.Fatalf("账期 = %q, want 2026-12", got)
+	}
+	if got := row[idx["抄表时间"]]; got != "2026-12-26" {
+		t.Fatalf("抄表时间 = %q, want 2026-12-26", got)
+	}
+	if got := row[idx["租约到期"]]; got != "2027-08-31" {
+		t.Fatalf("租约到期 = %q, want 2027-08-31", got)
+	}
+	// 解包查看 sheet XML：确认全列 text 样式，不是靠表格软件碰巧显示。
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatalf("open xlsx zip: %v", err)
+	}
+	var sheet string
+	for _, f := range zr.File {
+		if f.Name == "xl/worksheets/sheet1.xml" {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(r)
+			_ = r.Close()
+			sheet = buf.String()
+			break
+		}
+	}
+	if sheet == "" || strings.Count(sheet, `t="inlineStr" s="1"`) != strings.Count(sheet, `<c `) {
+		t.Fatalf("meter export sheet not all text cells: %s", sheet)
 	}
 }
 

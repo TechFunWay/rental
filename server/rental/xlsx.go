@@ -30,8 +30,9 @@ const (
 	xlsxMaxSharedStrings           = 100000
 )
 
-// writeXLSX 写出最小但完整的 xlsx。月份列使用 inlineStr + 文本格式，Excel/WPS
-// 不会再自动把 2026-11 转成 Nov-26 日期；其余内容也按文本写入，避免公式注入。
+// writeXLSX 写出最小但完整的 xlsx。所有单元格统一用 inlineStr 文本格式（numFmtId=49），
+// Excel/WPS 不会把 2026-12-26 自动转成 2026/12/26、把 2026-12 转成 Dec-26；
+// 文本写入同时避免公式注入。全应用日期展示统一为 YYYY-MM-DD（见日期格式约定）。
 func writeXLSX(c *gin.Context, filename string, rows [][]string) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -91,15 +92,9 @@ func xlsxSheetXML(rows [][]string, lastCell string) string {
 		b.WriteString(strconv.Itoa(i + 1))
 		b.WriteString(`">`)
 		for j, value := range row {
-			style := ""
-			if j == 2 { // 月份列：显式文本格式，防止 Excel/WPS 自动转日期。
-				style = ` s="1"`
-			}
 			b.WriteString(`<c r="`)
 			b.WriteString(xlsxCellRef(i+1, j))
-			b.WriteString(`" t="inlineStr"`)
-			b.WriteString(style)
-			b.WriteString(`><is><t xml:space="preserve">`)
+			b.WriteString(`" t="inlineStr" s="1"><is><t xml:space="preserve">`)
 			b.WriteString(xlsxEscape(value))
 			b.WriteString(`</t></is></c>`)
 		}

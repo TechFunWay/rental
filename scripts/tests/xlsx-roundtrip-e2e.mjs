@@ -2,7 +2,7 @@ import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   OUTPUT_DIR, api, check, cleanupFixture, clickText, createBillFixture, dismissOverlays,
-  fillSelector, getLedgerId, getAppVersion, login, openAuthenticatedPage, setDownloadPath,
+  ev, fillSelector, getLedgerId, getAppVersion, login, openAuthenticatedPage, setDownloadPath,
   sleep, startBrowser, stopBrowser, waitFor, waitForDownload,
 } from './e2e-helpers.mjs'
 
@@ -30,11 +30,15 @@ try {
   check('XLSX 导出有效', buffer.subarray(0, 2).toString() === 'PK' && buffer.toString('latin1').includes('xl/worksheets'), `${path.basename(download)} ${buffer.length} bytes`)
 
   await api('DELETE', `/api/rental/bills/${fixture.bill.id}?ledger_id=${ledgerId}`, undefined, token)
+  // 账单导入已改为 /admin/import/bills 独立页面（2026-12-14 起不再用弹窗）。
   await clickText(cdp, session, '导入')
-  await waitFor(cdp, session, `[...document.querySelectorAll('.modal-shell,.dialog-panel')].some((el) => el.offsetParent !== null && (el.innerText || '').includes('导入账单'))`, '导入弹窗')
-  await cdp.setFileInputFiles(session, '.modal-shell input[type=file], .dialog-panel input[type=file]', [download])
-  await clickText(cdp, session, '开始导入')
-  await waitFor(cdp, session, `/新建 1|导入完成/.test(document.body.innerText)`, '导入完成提示', 30000)
+  await waitFor(cdp, session, `location.pathname.includes('/admin/import/bills') && document.body.innerText.includes('导入账单（CSV / XLSX 模板）')`, '导入账单页面')
+  await cdp.setFileInputFiles(session, 'input[type=file]', [download])
+  await waitFor(cdp, session, `[...document.querySelectorAll('button')].some(b=>(b.innerText||'').trim()==='导入预览' && !b.disabled)`, '文件已选')
+  await clickText(cdp, session, '导入预览')
+  await waitFor(cdp, session, `[...document.querySelectorAll('button')].some(b=>(b.innerText||'').trim().startsWith('确定导入'))`, '导入预览结果', 30000)
+  await ev(cdp, session, `[...document.querySelectorAll('button')].find(b=>(b.innerText||'').trim().startsWith('确定导入'))?.click()`)
+  await waitFor(cdp, session, `/新增 1|导入完成/.test(document.body.innerText)`, '导入完成提示', 30000)
   const list = await api('GET', `/api/rental/bills?keyword=${encodeURIComponent(fixture.room.room_no)}&pageSize=100&ledger_id=${ledgerId}`, undefined, token)
   const rows = list.items || list.list || list
   const restored = rows.find((bill) => bill.period === fixture.bill.period)

@@ -84,7 +84,7 @@ try {
   check('区间汇总：3 张 / 费用 2870 / 已收 700 / 欠缴 2170 / 收缴率 24.39%', detailData.summary.bill_count === 3 && Math.abs(detailData.summary.billed - 2870) < 0.011 && Math.abs(detailData.summary.received - 700) < 0.011 && Math.abs(detailData.summary.arrears - 2170) < 0.011 && Math.abs(detailData.summary.rate - 24.39) < 0.011, JSON.stringify(detailData.summary))
   const tableText = await page.locator('table:visible').first().innerText()
   for (const h of ['账期', '房号', '租户', '租金', '水费', '电费', '燃气费', '卫生费', '管理费', '押金', '其他费用', '交租时间', '收款人']) check('明细表头含 ' + h, tableText.includes(h))
-  for (const cell of [roomNoA, tenantA, roomNoB, tenantB, '1,000.00', '50.00', '20.00', '1,070.00', '700.00', '370.00', '2026-08-06 10:30', '张三、李四']) check('明细表含 ' + cell, tableText.includes(cell), cell)
+  for (const cell of [roomNoA, tenantA, roomNoB, tenantB, '1,000.00', '50.00', '20.00', '1,070.00', '700.00', '370.00', '2026-08-06 10:30:00', '张三、李四']) check('明细表含 ' + cell, tableText.includes(cell), cell)
   await page.screenshot({ path: path.join(OUT, 'A-report-detail.png') })
 
   // ---- 查询条件 ----
@@ -129,7 +129,7 @@ try {
   const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.getByRole('button', { name: '导出当前报表', exact: true }).click()])
   const downloadPath = await download.path()
   const csv = await readFile(downloadPath, 'utf8')
-  check('导出 CSV 含表头与明细', csv.includes('交租时间') && csv.includes('收款人') && csv.includes('其他费用') && csv.includes(roomNoA) && csv.includes('李四') && csv.includes('2026-08-06 10:30'), csv.slice(0, 200))
+  check('导出 CSV 含表头与明细', csv.includes('交租时间') && csv.includes('收款人') && csv.includes('其他费用') && csv.includes(roomNoA) && csv.includes('李四') && csv.includes('2026-08-06 10:30:00'), csv.slice(0, 200))
   await page.screenshot({ path: path.join(OUT, 'C-report-detail-after.png') })
 
   // ---- 手机 375 ----
@@ -138,7 +138,7 @@ try {
   const mobileOverflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
   check('375 宽统计报表无横向溢出', mobileOverflow.sw <= mobileOverflow.cw, JSON.stringify(mobileOverflow))
   const mtext = await page.evaluate(() => document.body.innerText)
-  check('375 宽明细卡片含房号/租户/费用/收款人', mtext.includes(roomNoA) && mtext.includes(tenantA) && mtext.includes('李四') && mtext.includes('2026-08-06 10:30'))
+  check('375 宽明细卡片含房号/租户/费用/收款人', mtext.includes(roomNoA) && mtext.includes(tenantA) && mtext.includes('李四') && mtext.includes('2026-08-06 10:30:00'))
   await page.screenshot({ path: path.join(OUT, 'D-report-mobile.png') })
   check('页面无 JS 异常', pageErrors.length === 0, pageErrors.join(' | '))
   allPassed = true

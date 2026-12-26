@@ -134,6 +134,9 @@ type MeterRecord struct {
 type meterRow struct {
 	MeterRecord
 	RoomNo     string  `gorm:"-" json:"room_no"`
+	Community  string  `gorm:"-" json:"community"`
+	Building   string  `gorm:"-" json:"building"`
+	Unit       string  `gorm:"-" json:"unit"`
 	PrevWater  float64 `gorm:"-" json:"prev_water"`
 	PrevElec   float64 `gorm:"-" json:"prev_elec"`
 	PrevGas    float64 `gorm:"-" json:"prev_gas"`
@@ -171,6 +174,11 @@ func setupMeterRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	// 待抄房间（issue #16「置顶未抄」）：某账期还没录入读数的在租房间，按租约到期日排序。
 	api.GET("/rental/meter-records/pending", view, handleMeterPending(db))
 	api.POST("/rental/meter-records", edit, handleMeterUpsert(db))
+	// 抄表记录批量导入（2026-12-26 粉丝需求）：现场多房间读数表按表头识别导入，
+	// 只写抄表台账、不建账；预览与提交都要求指定台账且具备抄表操作档。
+	api.GET("/rental/meter-records/import/template", requireModule(db, ModuleMeters, PermView), handleMeterRecordImportTemplate(db))
+	api.POST("/rental/meter-records/import/preview", edit, handleMeterRecordImportPreview(db))
+	api.POST("/rental/meter-records/import/commit", edit, handleMeterRecordImportCommit(db))
 	// 下月抄表 CSV：模板是账单读操作；预览/提交会建账，必须同时具备账单 full
 	// 与抄表 view，且由 handler 按每行房源所属台账再次复核。
 	api.GET("/rental/meter-import/template", requireModule(db, ModuleBills, PermView), handleMeterImportTemplate(db))
@@ -262,6 +270,8 @@ func meterListOrder(c *gin.Context, db *gorm.DB) string {
 		"elec":       "meter_records.elec",
 		"gas":        "meter_records.gas",
 		"bill_total": "COALESCE((SELECT b.total_amount FROM bills b WHERE b.room_id = meter_records.room_id AND b.period = meter_records.period AND b.org_id = meter_records.org_id ORDER BY b.id DESC LIMIT 1), 0)",
+		"created_at": "meter_records.created_at",
+		"updated_at": "meter_records.updated_at",
 	}, "period DESC, room_id ASC, id ASC", "room_id ASC, id ASC", c.Query("sort"), c.Query("order"))
 }
 
@@ -275,6 +285,12 @@ var meterExportColumns = [...]string{
 	// 是否随账单自动生成的占位记录。追加在末尾，导出句柄不依赖列下标。
 	// issue #20：列头由「到期时间」改为「租约到期」，与待抄房间的「月到期」区分开。
 	"租约到期", "是否自动生成", "按金额计水费", "按金额计电费", "按金额计燃气费",
+	// 2026-12-26 导出回导：导出文件必须能原样导回「导入读数」。
+	// 同一房号可能出现在不同小区/楼栋/单元，仅靠「房号」匹配会报「匹配到多套房源」，
+	// 追加房源唯一标识与位置列；都放在末尾，不改既有列顺序。
+	"房源ID", "小区", "楼栋", "单元",
+	// 2026-12-26 用户要求：系统审计时间也支持显示与勾选导出；放末尾不改既有列顺序。
+	"创建时间", "更新时间",
 }
 
 // handleMeterExport 导出当前筛选或勾选的抄表记录。权限与列表同档（view），
@@ -288,7 +304,7 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 		rows := [][]string{meterExportColumns[:]}
 		query, empty := meterListQuery(db, c, ids)
 		if empty {
-			writeExportRows(c, rows, "租房管理-抄表记录", "csv")
+			writeExportRows(c, rows, "租房管理-抄表记录", c.Query("format"))
 			return
 		}
 		records := make([]meterRow, 0)
@@ -298,20 +314,55 @@ func handleMeterExport(db *gorm.DB) gin.HandlerFunc {
 		}
 		fillMeterRows(db, c, records)
 		formatter := loadMeterDisplayFormatter(db)
+		switchesByLedger := make(map[uint]meterSwitches)
+		switchesOf := func(ledgerID uint) meterSwitches {
+			if sw, ok := switchesByLedger[ledgerID]; ok {
+				return sw
+			}
+			sw := meterSwitchesFor(db, ledgerID)
+			switchesByLedger[ledgerID] = sw
+			return sw
+		}
 		for _, rec := range records {
+			sw := switchesOf(rec.LedgerID)
+			// 关闭的表种导出留空，而不是写 0：否则原样导回「导入读数」时，
+			// 已关闭表种的 0 会被当成「填写了未启用表种」整行报错。
+			reading := func(enabled bool, meter string, value float64) string {
+				if !enabled {
+					return ""
+				}
+				return formatter.exportReading(meter, value)
+			}
+			amount := func(enabled bool, value float64) string {
+				if !enabled {
+					return ""
+				}
+				return formatter.exportAmount(value)
+			}
+			waterEnabled, elecEnabled, gasEnabled := sw.WaterEnabled, sw.ElecEnabled, sw.GasEnabled
 			rows = append(rows, []string{
 				rec.Period, rec.ReadAt, rec.RoomNo,
-				formatter.exportReading(meterKindWater, rec.Water), formatter.exportReading(meterKindWater, rec.PrevWater), formatter.exportReading(meterKindWater, rec.UsageWater),
-				formatter.exportReading(meterKindElectric, rec.Elec), formatter.exportReading(meterKindElectric, rec.PrevElec), formatter.exportReading(meterKindElectric, rec.UsageElec),
-				formatter.exportReading(meterKindGas, rec.Gas), formatter.exportReading(meterKindGas, rec.PrevGas), formatter.exportReading(meterKindGas, rec.UsageGas),
+				reading(waterEnabled, meterKindWater, rec.Water), reading(waterEnabled, meterKindWater, rec.PrevWater), reading(waterEnabled, meterKindWater, rec.UsageWater),
+				reading(elecEnabled, meterKindElectric, rec.Elec), reading(elecEnabled, meterKindElectric, rec.PrevElec), reading(elecEnabled, meterKindElectric, rec.UsageElec),
+				reading(gasEnabled, meterKindGas, rec.Gas), reading(gasEnabled, meterKindGas, rec.PrevGas), reading(gasEnabled, meterKindGas, rec.UsageGas),
 				strconv.FormatUint(uint64(rec.BillID), 10), formatter.exportAmount(rec.BillTotal), formatter.exportAmount(rec.BillExtra),
 				strconv.FormatInt(rec.PhotoCount, 10), rec.Note,
 				rec.LeaseEndDate, billExportBoolLabel(rec.AutoSettled),
-				formatter.exportAmount(rec.BillWaterAmount), formatter.exportAmount(rec.BillElecAmount), formatter.exportAmount(rec.BillGasAmount),
+				amount(waterEnabled, rec.BillWaterAmount), amount(elecEnabled, rec.BillElecAmount), amount(gasEnabled, rec.BillGasAmount),
+				strconv.FormatUint(uint64(rec.RoomID), 10), rec.Community, rec.Building, rec.Unit,
+				formatExportAuditTime(rec.CreatedAt), formatExportAuditTime(rec.UpdatedAt),
 			})
 		}
-		writeExportRows(c, rows, "租房管理-抄表记录", "csv")
+		writeExportRows(c, rows, "租房管理-抄表记录", c.Query("format"))
 	}
+}
+
+// formatExportAuditTime 系统创建/更新时间统一导出为 YYYY-MM-DD HH:mm:ss；零值输出空串。
+func formatExportAuditTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format("2006-01-02 15:04:05")
 }
 
 // parseMeterIDsQuery 接受重复参数与逗号分隔两种形式，并去重、限制上限。
@@ -437,12 +488,14 @@ func fillMeterRows(db *gorm.DB, c *gin.Context, rows []meterRow) {
 		rowIDs = append(rowIDs, rows[i].ID)
 	}
 	roomNos := map[uint]string{}
+	roomPlaces := map[uint][3]string{}
 	initials := map[uint][3]float64{}
 	rooms := make([]Room, 0, len(roomIDs))
 	rq, _ := scopeLedger(db.Where("id IN ?", roomIDs), c)
 	rq.Find(&rooms)
 	for _, r := range rooms {
 		roomNos[r.ID] = r.RoomNo
+		roomPlaces[r.ID] = [3]string{r.Community, r.Building, r.Unit}
 		initials[r.ID] = [3]float64{r.InitialWater, r.InitialElec, r.InitialGas}
 	}
 
@@ -497,6 +550,8 @@ func fillMeterRows(db *gorm.DB, c *gin.Context, rows []meterRow) {
 	}
 	for i := range rows {
 		rows[i].RoomNo = roomNos[rows[i].RoomID]
+		place := roomPlaces[rows[i].RoomID]
+		rows[i].Community, rows[i].Building, rows[i].Unit = place[0], place[1], place[2]
 		rows[i].LeaseEndDate = tenantDue[rows[i].RoomID]
 		cur := [3]float64{rows[i].Water, rows[i].Elec, rows[i].Gas}
 		prev := initials[rows[i].RoomID] // 首条记录对抄表底数算用量
@@ -581,6 +636,40 @@ func meterUsage(prev, now float64) float64 {
 	return now - prev
 }
 
+// meterBaseline 连续抄表的下限基线：优先取最近一条有效上期读数，没有则回退房源底数。
+type meterBaseline struct {
+	value  float64
+	source string // "上期" / "底数"
+	valid  bool
+}
+
+// meterPreviousBaselines 按表种计算某房早于 period 的有效上期基线（限定同台账）。
+// 上期记录缺字段、非有限数或负数时视为无效，回退房间底数；底数也无效则不拦截。
+func meterPreviousBaselines(db *gorm.DB, room *Room, period string) (water, elec, gas meterBaseline) {
+	prev, hasPrev := previousMeterRecord(db, room, period)
+	pick := func(prevValue, initialValue float64) meterBaseline {
+		if hasPrev && validMeterReading(prevValue) {
+			return meterBaseline{value: prevValue, source: "上期", valid: true}
+		}
+		if validMeterReading(initialValue) {
+			return meterBaseline{value: initialValue, source: "底数", valid: true}
+		}
+		return meterBaseline{}
+	}
+	if !hasPrev || prev == nil {
+		return pick(0, room.InitialWater), pick(0, room.InitialElec), pick(0, room.InitialGas)
+	}
+	return pick(prev.Water, room.InitialWater), pick(prev.Elec, room.InitialElec), pick(prev.Gas, room.InitialGas)
+}
+
+// validateMeterAtLeastBaseline 校验显式传入的读数不小于基线；未传或基线无效时不拦。
+func validateMeterAtLeastBaseline(label, unit string, raw *float64, baseline meterBaseline) string {
+	if raw == nil || !baseline.valid || *raw >= baseline.value {
+		return ""
+	}
+	return fmt.Sprintf("%s读数不能小于%s %.2f %s", label, baseline.source, baseline.value, unit)
+}
+
 // handleMeterUpsert 录入/修改一条抄表记录（同房同月覆盖）。
 func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -594,6 +683,12 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 			Elec   *float64 `json:"elec"`
 			Gas    *float64 `json:"gas"`
 			Note   string   `json:"note"`
+			// CheckPrevious 连续抄表专用：要求本次显式传入的读数不小于有效上期/底数。
+			// 默认 false，保留单房换表倒挂按 0 计用量等既有行为。
+			CheckPrevious bool `json:"check_previous"`
+			// MeterReplaced 连续抄表专用：用户在「读数小于上期」弹窗里明确选择
+			// 「换表继续」后置 true，跳过 CheckPrevious 下限校验；旧调用方不传保持原行为。
+			MeterReplaced bool `json:"meter_replaced"`
 			// 按账单金额计费（issue #8）：>0 时本期该表种直接按金额收，读数只作备注。
 			BillWaterAmount *float64 `json:"bill_water_amount"`
 			BillElecAmount  *float64 `json:"bill_elec_amount"`
@@ -623,6 +718,21 @@ func handleMeterUpsert(db *gorm.DB) gin.HandlerFunc {
 		}
 		if !requireLedgerWrite(db, c, room.LedgerID, ModuleMeters, PermEdit) {
 			return
+		}
+		if req.CheckPrevious && !req.MeterReplaced {
+			waterBase, elecBase, gasBase := meterPreviousBaselines(db, room, req.Period)
+			if msg := validateMeterAtLeastBaseline("水表", "吨", req.Water, waterBase); msg != "" {
+				response.ErrorBadRequest(c, msg)
+				return
+			}
+			if msg := validateMeterAtLeastBaseline("电表", "度", req.Elec, elecBase); msg != "" {
+				response.ErrorBadRequest(c, msg)
+				return
+			}
+			if msg := validateMeterAtLeastBaseline("燃气表", "方", req.Gas, gasBase); msg != "" {
+				response.ErrorBadRequest(c, msg)
+				return
+			}
 		}
 
 		// 已存在记录按 (房间, 账期) 覆盖；台账记录归属必须与房间同台账，
@@ -710,24 +820,52 @@ func validMeterReading(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
 }
 
-// normalizeReadAt 校验并归一抄表时间：nil（没传）→ 空串 + 不写库；
-// 空串（显式清空）→ 空串；合法 YYYY-MM-DD → 原样。
-// 返回 (值, 是否继续)；校验失败时已写好 400，调用方直接 return。
-func normalizeReadAt(c *gin.Context, raw *string) (string, bool) {
-	if raw == nil {
-		return "", true
-	}
-	v := strings.TrimSpace(*raw)
+// normalizeReadAtValue 校验并归一抄表时间字符串：空串表示没记/清空；
+// 合法且不晚于今天的 YYYY-MM-DD 返回归一值；失败返回中文错误。
+// 抄表是已经发生的动作，未来日期一定是误填（例如模板/测试数据带进来的未来日期）。
+func normalizeReadAtValue(raw string) (string, string) {
+	v := strings.TrimSpace(raw)
 	if v == "" {
-		return "", true
+		return "", ""
 	}
 	// 只收日期：房东手填「几号抄的」，不需要时分秒；带时间的输入截到日期，
 	// 让前端直接传 datetime 字符串也能用。
 	if len(v) > 10 {
 		v = v[:10]
 	}
-	if _, err := time.ParseInLocation("2006-01-02", v, time.Local); err != nil {
-		response.ErrorBadRequest(c, "抄表时间格式应为 YYYY-MM-DD")
+	d, err := time.ParseInLocation("2006-01-02", v, time.Local)
+	if err != nil {
+		return "", "抄表时间格式应为 YYYY-MM-DD"
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	if d.After(today) {
+		return "", "抄表时间不能晚于今天"
+	}
+	return v, ""
+}
+
+// isFutureReadAtDate 判断已归一的 YYYY-MM-DD 是否晚于今天；供导入等非 gin 校验路径复用。
+func isFutureReadAtDate(v string) bool {
+	d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(v), time.Local)
+	if err != nil {
+		return false
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	return d.After(today)
+}
+
+// normalizeReadAt 校验并归一抄表时间：nil（没传）→ 空串 + 不写库；
+// 空串（显式清空）→ 空串；合法且不晚于今天的 YYYY-MM-DD → 原样。
+// 返回 (值, 是否继续)；校验失败时已写好 400，调用方直接 return。
+func normalizeReadAt(c *gin.Context, raw *string) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	v, msg := normalizeReadAtValue(*raw)
+	if msg != "" {
+		response.ErrorBadRequest(c, msg)
 		return "", false
 	}
 	return v, true

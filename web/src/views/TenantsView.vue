@@ -69,7 +69,7 @@
           />
         </template>
       </ListActionBar>
-      <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
+      <div v-if="loading && tenants.length === 0" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="tenants.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         暂无租户，点击右上角「登记租户」或「导入」批量登记。
       </div>
@@ -226,6 +226,8 @@
                 <button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('notes')">备注<span class="text-[10px]">{{ sortMark('notes') }}</span></button>
                 <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'notes')" @keydown="resizeKeydown($event, 'notes')" @dblclick.stop="resetColumn('notes')" @click.stop></span>
               </th>
+              <th v-if="isVisible('created_at')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('created_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('created_at')">创建时间<span class="text-[10px]">{{ sortMark('created_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整创建时间列宽" @pointerdown="startResize($event, 'created_at')" @keydown="resizeKeydown($event, 'created_at')" @dblclick.stop="resetColumn('created_at')" @click.stop></span></th>
+              <th v-if="isVisible('updated_at')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('updated_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('updated_at')">更新时间<span class="text-[10px]">{{ sortMark('updated_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整更新时间列宽" @pointerdown="startResize($event, 'updated_at')" @keydown="resizeKeydown($event, 'updated_at')" @dblclick.stop="resetColumn('updated_at')" @click.stop></span></th>
               <TableActionColumn
                 v-if="isVisible('operation')"
                 tag="th"
@@ -247,29 +249,29 @@
                 <RouterLink
                   v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
                   :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
-                  class="block font-semibold text-brand-600 dark:text-brand-300 hover:underline"
-                  :title="`查看 ${t.name} 的详情与统计`"
+                  class="block font-semibold text-brand-600 dark:text-brand-300 hover:underline break-words"
+                  :title="`${t.name}（查看详情与统计）`"
                 >{{ t.name }}</RouterLink>
-                <div v-else class="font-semibold text-foreground">{{ t.name }}</div>
+                <div v-else class="font-semibold text-foreground break-words" :title="t.name">{{ t.name }}</div>
               </td>
               <td v-if="isVisible('active')" class="py-3 px-4">
                 <span v-if="t.active" class="badge bg-emerald-500/10 text-emerald-600 dark:text-emerald-300">在租</span>
                 <span v-else class="badge bg-muted text-muted-foreground">已退租</span>
               </td>
               <td v-if="isVisible('phone')" class="py-3 px-4">
-                <span class="text-muted-foreground tabular-nums">{{ t.phone || '—' }}</span>
+                <span class="text-muted-foreground tabular-nums break-all" :title="t.phone || ''">{{ t.phone || '—' }}</span>
               </td>
               <td v-if="isVisible('id_card')" class="py-3 px-4 text-xs">
-                <span class="tabular-nums">{{ t.id_card || '—' }}</span>
+                <span class="tabular-nums break-all" :title="t.id_card || ''">{{ t.id_card || '—' }}</span>
               </td>
               <td v-if="isVisible('address')" class="py-3 px-4">
                 <div class="max-w-[200px] truncate text-xs text-muted-foreground" :title="t.address">{{ t.address || '—' }}</div>
               </td>
               <td v-if="isVisible('emergency_contact')" class="py-3 px-4">
-                <span class="text-muted-foreground">{{ t.emergency_contact || '—' }}</span>
+                <span class="text-muted-foreground break-words" :title="t.emergency_contact || ''">{{ t.emergency_contact || '—' }}</span>
               </td>
               <td v-if="isVisible('emergency_phone')" class="py-3 px-4">
-                <span class="text-muted-foreground tabular-nums">{{ t.emergency_phone || '—' }}</span>
+                <span class="text-muted-foreground tabular-nums break-all" :title="t.emergency_phone || ''">{{ t.emergency_phone || '—' }}</span>
               </td>
               <td v-if="isVisible('birthday')" class="py-3 px-4">
                 <span class="text-muted-foreground tabular-nums">{{ tenantBirthday(t) || '—' }}</span>
@@ -287,19 +289,19 @@
                 <span v-else class="text-muted-foreground">—</span>
               </td>
               <td v-if="isVisible('community')" class="py-3 px-4">
-                <span class="text-muted-foreground">{{ t.room_community || '—' }}</span>
+                <span class="text-muted-foreground break-words" :title="t.room_community || ''">{{ t.room_community || '—' }}</span>
               </td>
               <td v-if="isVisible('building')" class="py-3 px-4">
-                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_building || '—' }}</span>
+                <span class="text-muted-foreground whitespace-nowrap" :title="t.room_building || ''">{{ t.room_building || '—' }}</span>
               </td>
               <td v-if="isVisible('unit')" class="py-3 px-4">
-                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_unit || '—' }}</span>
+                <span class="text-muted-foreground whitespace-nowrap" :title="t.room_unit || ''">{{ t.room_unit || '—' }}</span>
               </td>
               <td v-if="isVisible('floor')" class="py-3 px-4">
-                <span class="text-muted-foreground whitespace-nowrap">{{ t.room_floor ? t.room_floor + '层' : '—' }}</span>
+                <span class="text-muted-foreground whitespace-nowrap" :title="t.room_floor ? t.room_floor + '层' : ''">{{ t.room_floor ? t.room_floor + '层' : '—' }}</span>
               </td>
               <td v-if="isVisible('room')" class="py-3 px-4">
-                <span class="text-foreground" :title="t.room_label">{{ t.room_no || '—' }}</span>
+                <span class="text-foreground break-all" :title="t.room_label || t.room_no || ''">{{ t.room_no || '—' }}</span>
               </td>
               <td v-if="isVisible('move_in_date')" class="py-3 px-4">
                 <span class="text-muted-foreground tabular-nums">{{ t.move_in_date || '—' }}</span>
@@ -351,10 +353,10 @@
                 <span class="text-muted-foreground">{{ t.cycle_billing ? '是' : '否' }}</span>
               </td>
               <td v-if="isVisible('excluded_fees')" class="py-3 px-4">
-                <span class="text-muted-foreground text-xs">{{ tenantExcludedNamesText(t) || '—' }}</span>
+                <span class="text-muted-foreground text-xs break-words" :title="tenantExcludedNamesText(t) || ''">{{ tenantExcludedNamesText(t) || '—' }}</span>
               </td>
               <td v-if="isVisible('billing')" class="py-3 px-4">
-                <span class="text-muted-foreground text-xs">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></span>
+                <span class="text-muted-foreground text-xs break-words" :title="tenantBillingSummary(t, billingDefaults) + tenantExcludedText(t)">{{ tenantBillingSummary(t, billingDefaults) }}<span v-if="tenantExcludedText(t)">{{ tenantExcludedText(t) }}</span></span>
               </td>
               <td v-if="isVisible('init_water')" class="py-3 px-4">
                 <span class="text-muted-foreground tabular-nums">{{ t.init_water ? t.init_water : '—' }}</span>
@@ -368,6 +370,8 @@
               <td v-if="isVisible('notes')" class="py-3 px-4">
                 <div class="max-w-[180px] truncate text-muted-foreground" :title="t.notes">{{ t.notes || '—' }}</div>
               </td>
+              <td v-if="isVisible('created_at')" class="py-3 px-4 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(t.created_at) }}</td>
+              <td v-if="isVisible('updated_at')" class="py-3 px-4 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(t.updated_at) }}</td>
               <TableActionColumn v-if="isVisible('operation')" tag="td" :sticky="stickyAction" padding="py-3 px-4">
                 <!-- 操作按钮太多（最多 11 个），只留高频的合同/附件/编辑/删除，其余收进「更多」。
                      2026-12-10 用户要求：不用 hover 展开（手机没有悬停），改为点击展开。 -->
@@ -415,15 +419,15 @@
         <div v-for="t in tenants" :key="t.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5">
           <div class="flex items-start justify-between gap-2">
             <SelectionCheckbox class="mt-0.5" :label="`选择 ${t.name} 租户`" :checked="isSelected(t.id)" @change="toggleSelected(t.id)" />
-            <div class="min-w-0 flex-1">
+            <div class="min-w-0 flex-1 break-words">
               <RouterLink
                 v-if="ledgerStore.canView('tenants') && ledgerStore.canView('bills')"
                 :to="{ name: 'RentalTenantDetail', params: { id: t.id } }"
                 class="text-sm font-semibold text-brand-600 dark:text-brand-300 underline decoration-dotted underline-offset-2"
                 :title="`查看 ${t.name} 的详情与统计`"
               >{{ t.name }}</RouterLink>
-              <span v-else class="text-sm font-semibold text-foreground">{{ t.name }}</span>
-              <span class="text-[11px] text-muted-foreground ml-1.5 tabular-nums">{{ t.phone || '' }}</span>
+              <span v-else class="text-sm font-semibold text-foreground break-words">{{ t.name }}</span>
+              <span class="text-[11px] text-muted-foreground ml-1.5 tabular-nums break-all">{{ t.phone || '' }}</span>
               <div v-if="t.tags?.length" class="flex flex-wrap gap-1 mt-1">
                 <span v-for="tag in t.tags" :key="tag" class="badge !px-1.5 !py-0.5 text-[11px] bg-brand-500/10 text-brand-600 dark:text-brand-300">{{ tag }}</span>
               </div>
@@ -432,9 +436,9 @@
             <span v-else class="badge shrink-0 !px-1.5 !py-0.5 text-[11px] bg-muted text-muted-foreground">已退租</span>
           </div>
 
-          <div class="text-[11px] leading-5 text-muted-foreground">
+          <div class="text-[11px] leading-5 text-muted-foreground break-words">
             <div>
-              房源 <span class="text-foreground">{{ t.room_label || t.room_no || '—' }}</span><template v-if="t.deposit"> · 押金 <span class="text-foreground tabular-nums">{{ formatMoney(t.deposit) }} 元</span></template>
+              房源 <span class="text-foreground break-all">{{ t.room_label || t.room_no || '—' }}</span><template v-if="t.deposit"> · 押金 <span class="text-foreground tabular-nums">{{ formatMoney(t.deposit) }} 元</span></template>
               <button
                 v-if="t.deposit || t.deposit_photos_count"
                 class="ml-1 text-brand-600 dark:text-brand-300"
@@ -885,7 +889,7 @@
         <div class="rounded-xl bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground leading-relaxed">
           <span class="font-semibold text-foreground">{{ attachmentTenantLabel }}</span> ·
           存放租房协议、汽车车牌、租客本人照片、身份证、押金单等留档材料，支持拍照、图片与 PDF。
-          单个 ≤20MB，每租户最多 40 个；删租户时一并清理。
+          图片上传前自动压缩，单个 ≤20MB，每租户最多 40 个；删租户时一并清理。
         </div>
 
         <div v-if="ledgerStore.canEdit('tenants')" class="space-y-2">
@@ -911,7 +915,7 @@
             multiple
             :disabled="attachmentUploading"
             :label="attachmentUploading ? '上传中…' : '点击选择图片或 PDF'"
-            hint="支持拍照、相册图片或 PDF，可多选；单个 ≤20MB，每租户最多 40 个"
+            hint="支持拍照、相册图片或 PDF，可多选；图片上传前自动压缩，单个 ≤20MB，每租户最多 40 个"
             @change="uploadAttachmentFiles"
           />
         </div>
@@ -987,7 +991,7 @@
         <div class="rounded-xl bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground leading-relaxed flex items-start justify-between gap-3">
           <span>
             <span class="font-semibold text-foreground">{{ contractTenantLabel }}</span> ·
-            上传合同拍照、扫描件或 PDF（单个 ≤20MB，每租户最多 20 份），退租后记录保留。
+            上传合同拍照、扫描件或 PDF（图片上传前自动压缩，单个 ≤20MB，每租户最多 20 份），退租后记录保留。
           </span>
           <!-- 合同打印（2026-10-20 粉丝需求）：模板合同就地生成，已上传件按原文件打印 -->
           <button
@@ -1003,7 +1007,7 @@
             multiple
             :disabled="contractUploading"
             :label="contractUploading ? '上传中…' : '点击选择合同文件'"
-            hint="支持拍照、图片或 PDF，可多选；单个 ≤20MB，每租户最多 20 份"
+            hint="支持拍照、图片或 PDF，可多选；图片上传前自动压缩，单个 ≤20MB，每租户最多 20 份"
             @change="uploadContractFiles"
           />
         </div>
@@ -1146,6 +1150,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate, formatDateTime } from '../utils/datetime'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useLedgerStore } from '../stores/ledger'
@@ -1211,6 +1216,9 @@ import { leaseEndDateStr } from '../utils/lease'
 const route = useRoute()
 const router = useRouter()
 const ledgerStore = useLedgerStore()
+function formatAuditTime(s?: string): string {
+  return s ? formatDateTime(s, '—') : '—'
+}
 
 type TenantRow = Tenant & { checkout_settlement_id?: number }
 const tenants = ref<TenantRow[]>([])
@@ -1259,6 +1267,8 @@ const tenantColumns = [
   { key: 'init_elec', label: '入住电表', defaultWidth: 90, minWidth: 75 },
   { key: 'init_gas', label: '入住燃气表', defaultWidth: 95, minWidth: 75 },
   { key: 'notes', label: '备注', defaultWidth: 160, minWidth: 110 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
+  { key: 'updated_at', label: '更新时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
   { key: 'operation', label: '操作', defaultWidth: 260, minWidth: 180, hideable: false },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns, stickyAction, toggleStickyAction, tableRef } = useResizableColumns('tenants', tenantColumns, { defaultStickyAction: true, actionColumnKey: 'operation' })
@@ -1328,7 +1338,8 @@ function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   else {
     sortKey.value = key
-    sortOrder.value = 'asc'
+    // 创建/更新时间首次点击默认最新在前，避免刚录入的记录排在最后一页。
+    sortOrder.value = key === 'created_at' || key === 'updated_at' ? 'desc' : 'asc'
   }
   void load(1)
 }
@@ -1769,7 +1780,7 @@ async function loadApplicationPhoto(a: TenantApplication) {
 }
 
 function fmtAppTime(s: string): string {
-  return (s || '').slice(5, 16).replace('T', ' ')
+  return formatDateTime(s, '')
 }
 
 // 转入登记：带出申请资料，预选房源，走现有登记租户弹窗（计费设置照常配置）
@@ -2425,7 +2436,7 @@ function fmtSize(v: number): string {
   return `${v} B`
 }
 function fmtDate(v: string): string {
-  return (v || '').slice(0, 10)
+  return formatDate(v, '')
 }
 
 async function loadFeeItems() {

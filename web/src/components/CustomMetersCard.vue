@@ -124,7 +124,7 @@
         </p>
         <div>
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间</label>
-          <DateField v-model="reading.read_at" type="date" />
+          <DateField v-model="reading.read_at" type="date" :max="todayDate()" />
           <p class="mt-1 text-[11px] text-muted-foreground">默认今天，可改回实际抄表日期。</p>
         </div>
         <div>

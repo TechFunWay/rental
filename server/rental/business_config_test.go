@@ -434,11 +434,10 @@ func TestBusinessConfigValueUpdateAndAudit(t *testing.T) {
 	}
 
 	admin = businessConfigDataArray(t, env.do(http.MethodGet, "/api/admin/rental/business-configs", nil))
-	// 11 = 5 条内置种子 + 1 条禁用文本 + 4 条 fixture + 1 条新建？
-	// 2026-12-13 新增两条租客导入配置（tenant_import_match /
-	// tenant_import_auto_create_room），因此比原来的 9 多 2 条。
-	if len(admin) != 12 {
-		t.Fatalf("admin configs after fixtures = %d, want 11", len(admin))
+	// 内置种子 + 1 条禁用文本 + 4 条 fixture；新建接口返回 404，不会入库。
+	// 2026-12-13 新增两条租客导入配置，2026-12-26 新增图片上传压缩配置（image_upload）。
+	if len(admin) != 13 {
+		t.Fatalf("admin configs after fixtures = %d, want 13", len(admin))
 	}
 	textView := findBusinessConfigView(t, admin, "custom_text")
 	if textView["value"] != "hello" || textView["value_raw"] != "hello" || textView["enabled"] != false {
@@ -641,4 +640,48 @@ func parseBusinessConfigTestCSV(t *testing.T, body string) [][]string {
 		t.Fatalf("parse CSV: %v", err)
 	}
 	return records
+}
+
+func TestImageUploadBusinessConfigSeedAndValidation(t *testing.T) {
+	env := setupEnv(t)
+	if err := seedBusinessConfigs(env.db); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	var seeded BusinessConfig
+	if err := env.db.Where("`key` = ?", imageUploadBusinessConfigKey).First(&seeded).Error; err != nil {
+		t.Fatalf("query seeded image upload config: %v", err)
+	}
+	if seeded.Name != defaultImageUploadConfigName || seeded.Type != businessConfigTypeJSON || !seeded.Enabled || seeded.Sort != 25 {
+		t.Fatalf("unexpected image upload config metadata: %#v", seeded)
+	}
+	var value struct {
+		Enabled bool   `json:"enabled"`
+		Level   string `json:"level"`
+	}
+	if err := json.Unmarshal([]byte(seeded.Value), &value); err != nil {
+		t.Fatalf("decode value: %v", err)
+	}
+	if !value.Enabled || value.Level != "standard" {
+		t.Fatalf("unexpected default value: %#v", value)
+	}
+	var options businessConfigJSONOptions
+	if err := json.Unmarshal([]byte(seeded.Options), &options); err != nil {
+		t.Fatalf("decode options: %v", err)
+	}
+	if options.Mode != businessConfigJSONModeFixed || len(options.Fields) != 2 || options.Fields[0].Type != businessConfigTypeSwitch || options.Fields[1].Type != businessConfigTypeRadio || len(options.Fields[1].Options) != 3 {
+		t.Fatalf("unexpected image upload options: %#v", options)
+	}
+	if _, _, err := normalizeBusinessConfigInput(imageUploadBusinessConfigKey, seeded.Type, []byte(seeded.Options), []byte(`{"enabled":true,"level":"low"}`)); err == nil || !strings.Contains(err.Error(), "不在 options") {
+		t.Fatalf("invalid level error = %v, want 不在 options", err)
+	}
+	if raw, _, err := normalizeBusinessConfigInput(imageUploadBusinessConfigKey, seeded.Type, []byte(seeded.Options), []byte(`{"enabled":false,"level":"high"}`)); err != nil || raw != `{"enabled":false,"level":"high"}` {
+		t.Fatalf("normalize valid config = %q, err = %v", raw, err)
+	}
+	if err := seedBusinessConfigs(env.db); err != nil {
+		t.Fatalf("repeat seed: %v", err)
+	}
+	var count int64
+	if err := env.db.Model(&BusinessConfig{}).Where("`key` = ?", imageUploadBusinessConfigKey).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("image upload config count = %d, err = %v", count, err)
+	}
 }

@@ -9,6 +9,8 @@
         ref="triggerRef"
         type="button"
         role="combobox"
+        :aria-label="ariaLabel || undefined"
+        :title="selectedLabel || undefined"
         aria-autocomplete="list"
         :aria-expanded="open"
         :aria-controls="listId"
@@ -25,7 +27,7 @@
       <button
         v-if="modelValue && !disabled"
         type="button"
-        class="mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+        class="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground sm:h-8 sm:w-8"
         aria-label="清空房源"
         @click.stop="clear"
       >
@@ -113,12 +115,14 @@ const props = withDefaults(defineProps<{
   allowAll?: boolean
   disabled?: boolean
   required?: boolean
+  ariaLabel?: string
 }>(), {
   placeholder: '请选择房源',
   modelValue: 0,
   allowAll: false,
   disabled: false,
   required: false,
+  ariaLabel: '',
 })
 
 const emit = defineEmits<{

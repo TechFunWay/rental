@@ -93,6 +93,21 @@ select option:disabled {
   @apply bg-muted-foreground/50;
 }
 
+/* 固定列宽表格的文字兜底（2026-12-26 用户反馈房号过长压到相邻列）：
+   任何单元格内容超出列宽都裁在本格内，绝不横向压到相邻列；
+   固定操作列保留可视溢出，避免影响按钮和焦点环。 */
+.table-fixed th,
+.table-fixed td {
+  overflow: hidden;
+}
+.table-fixed td {
+  text-overflow: ellipsis;
+}
+.table-fixed td[data-table-action],
+.table-fixed th[data-table-action] {
+  overflow: visible;
+}
+
 /* 列表操作列固定：仅在用户开启“固定操作列”时由表格单元格添加。 */
 .sticky-table {
   border-collapse: separate;

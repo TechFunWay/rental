@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,39 @@ func TestExportFieldsSubsetsAcrossKinds(t *testing.T) {
 	fullMeters := exportCSVForTest(t, env, fmt.Sprintf("/api/rental/meter-records/export?ids=%d", meter.ID))
 	subMeters := exportCSVForTest(t, env, fmt.Sprintf("/api/rental/meter-records/export?ids=%d&fields=%s", meter.ID, url.QueryEscape("房号,账期")))
 	assertExportSubset(t, fullMeters, subMeters, []string{"房号", "账期"})
+	auditCols := map[string]bool{"创建时间": false, "更新时间": false}
+	for i, h := range fullMeters[0] {
+		if _, want := auditCols[h]; !want {
+			continue
+		}
+		auditCols[h] = true
+		if i >= len(fullMeters[1]) || !regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$`).MatchString(fullMeters[1][i]) {
+			t.Fatalf("抄表导出 %s 值 = %q，want YYYY-MM-DD HH:mm:ss", h, fullMeters[1][i])
+		}
+	}
+	for h, found := range auditCols {
+		if !found {
+			t.Fatalf("抄表导出缺少「%s」列: %v", h, fullMeters[0])
+		}
+	}
+	auditSelected := []string{"房号", "账期", "创建时间", "更新时间"}
+	auditMeters := exportCSVForTest(t, env, fmt.Sprintf("/api/rental/meter-records/export?ids=%d&fields=%s", meter.ID, url.QueryEscape(strings.Join(auditSelected, ","))))
+	assertExportSubset(t, fullMeters, auditMeters, auditSelected)
+	// 自定义表读数导出字段清单也要带创建/更新时间，且与前端本地拼表头逐字一致。
+	cw := env.do(http.MethodGet, "/api/rental/export-fields/custom-meters", nil)
+	if cw.Code != http.StatusOK {
+		t.Fatalf("export-fields custom-meters: %d %s", cw.Code, cw.Body.String())
+	}
+	customFields := field(t, decodeBody(t, cw), "data", "fields").([]interface{})
+	customLabels := map[string]bool{}
+	for _, raw := range customFields {
+		customLabels[raw.(map[string]interface{})["label"].(string)] = true
+	}
+	for _, want := range []string{"创建时间", "更新时间"} {
+		if !customLabels[want] {
+			t.Fatalf("自定义表导出字段缺少 %s: %v", want, customLabels)
+		}
+	}
 
 	// ---- 收款记录 ----
 	fullPays := exportCSVForTest(t, env, "/api/rental/payments/export")
@@ -164,7 +198,8 @@ func TestExportFieldsSubsetsAcrossKinds(t *testing.T) {
 	for _, tc := range []struct {
 		kind, label string
 		required    bool
-	}{{"bills", "房号", true}, {"bills", "收款人", false}, {"tenants", "姓名", true}} {
+	}{{"bills", "房号", true}, {"bills", "收款人", false}, {"tenants", "姓名", true},
+		{"meters", "账期", true}, {"meters", "抄表时间", true}, {"meters", "房号", true}, {"meters", "水表读数", false}} {
 		fields, _ := exportFieldOptions(tc.kind)
 		found := false
 		for _, f := range fields {

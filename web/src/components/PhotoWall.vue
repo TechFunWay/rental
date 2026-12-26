@@ -9,7 +9,8 @@
       <div v-for="p in photos" :key="p.id" class="relative">
         <button
           type="button"
-          class="block w-14 h-14 rounded-lg overflow-hidden border border-border bg-muted active:scale-[0.97] transition-transform"
+          class="block rounded-lg overflow-hidden border border-border bg-muted active:scale-[0.97] transition-transform"
+          :class="thumbBoxClass"
           :title="p.file_name"
           @click="openViewer(p)"
         >
@@ -36,7 +37,7 @@
         :disabled="uploading"
         @click="inputEl?.click()"
       >
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg :class="size === 'large' ? 'w-5 h-5' : 'w-4 h-4'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.66-.9l.82-1.2A2 2 0 0110.07 4h3.86a2 2 0 011.66.9l.82 1.2a2 2 0 001.66.9H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
         </svg>
@@ -73,7 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 import type { PhotoWallItem } from '../composables/usePhotoWall'
 
@@ -89,6 +90,8 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   uploading?: boolean
   error?: string
+  /** 缩略图尺寸：compact 用于表单里的紧凑照片墙，large 用于抄表等需要清楚看表的场景 */
+  size?: 'compact' | 'large'
 }>(), {
   label: '',
   max: 6,
@@ -96,7 +99,12 @@ const props = withDefaults(defineProps<{
   loading: false,
   uploading: false,
   error: '',
+  size: 'compact',
 })
+
+const thumbBoxClass = computed(() => props.size === 'large'
+  ? 'w-16 h-16 sm:w-20 sm:h-20'
+  : 'w-14 h-14')
 
 const emit = defineEmits<{
   pick: [files: File[]]

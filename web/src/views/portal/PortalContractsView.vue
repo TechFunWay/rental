@@ -96,6 +96,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate } from '../../utils/datetime'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Modal from '../../components/Modal.vue'
@@ -178,13 +179,6 @@ function fmtSize(bytes: number): string {
 }
 
 function fmtDate(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 10)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, '0')
+  return formatDate(raw, '—')
 }
 </script>

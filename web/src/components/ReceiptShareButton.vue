@@ -17,6 +17,8 @@ const props = withDefaults(defineProps<{
   items?: ReceiptItems
   property?: PropertyMeta | null
   settings?: ReceiptSettings
+  /** 自定义账单模板渲染后的纯文本；不传时沿用系统默认单据文本 */
+  text?: string
   filename?: string
   label?: string
   disabled?: boolean
@@ -33,7 +35,7 @@ async function share() {
   if (sharing.value) return
   sharing.value = true
   try {
-    const text = billToText(props.bill, props.items, props.property, settings.value)
+    const text = props.text ?? billToText(props.bill, props.items, props.property, settings.value)
     const result = await shareReceiptText({ title: props.property?.name || '收费单据', text, filename: filename.value })
     if (result === 'downloaded') toast('当前环境不支持系统分享，已下载 TXT 单据')
     else if (result === 'failed') toast('分享失败，请使用导出 TXT', 'error')

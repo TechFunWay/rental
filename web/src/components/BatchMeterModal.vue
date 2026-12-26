@@ -8,7 +8,7 @@
         </div>
         <div class="min-w-0">
           <label class="text-[11px] font-semibold text-muted-foreground block mb-1">抄表时间（统一）</label>
-          <DateField v-model="readAt" type="date" class="!py-2" placeholder="没记就留空" :disabled="loading || saving" @change="onReadAtChange" />
+          <DateField v-model="readAt" type="date" class="!py-2" placeholder="没记就留空" :max="today()" :disabled="loading || saving" @change="onReadAtChange" />
         </div>
       </div>
 
@@ -102,6 +102,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getMeterBatchContext, upsertMeterRecord, type MeterContextRecord, type RoomView } from '../api/rental'
 import DateField from './DateField.vue'
@@ -197,11 +198,7 @@ function readDraft(p: string): DraftPayload | null {
 }
 
 function draftTimeText(): string {
-  const savedAt = draftInfo.value?.savedAt
-  if (!savedAt) return ''
-  const dt = new Date(savedAt)
-  if (Number.isNaN(dt.getTime())) return ''
-  return '今天 ' + String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0')
+  return formatDateTime(draftInfo.value?.savedAt, '')
 }
 
 function markDirty() {
@@ -320,7 +317,9 @@ async function loadRecords() {
     previousByRoom.value = previousMap
     buildRows()
     if (!readAtDirty.value) {
-      readAt.value = context.current.find((record) => record.read_at)?.read_at || today()
+      const prev = context.current.find((record) => record.read_at)?.read_at
+      // 历史未来日期不回填，避免新录入行默认带上未来日期被后端拦下
+      readAt.value = prev && prev <= today() ? prev : today()
     }
   } catch {
     if (token !== loadToken) return

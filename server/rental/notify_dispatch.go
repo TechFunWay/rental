@@ -118,10 +118,10 @@ func paymentDigestMessage(items []PaymentDueItem) notify.Message {
 		}
 		monthDay := ""
 		if d, err := time.ParseInLocation("2006-01-02", item.DueDate, time.Local); err == nil {
-			monthDay = d.Format("1月2日")
+			monthDay = d.Format("2006-01-02")
 		} else if t, err := parsePeriod(item.Period); err == nil && item.PayDay > 0 {
 			// 老数据兼容：没有 due_date 时才按缴费日拼。
-			monthDay = (t.AddDate(0, 0, item.PayDay-1)).Format("1月2日")
+			monthDay = (t.AddDate(0, 0, item.PayDay-1)).Format("2006-01-02")
 		}
 		// 多小区会有相同房号（GitHub issue #18「推送房号错误」）：房号前带小区名，
 		// 房东一眼能对上是哪一间，不会误以为推错房间。

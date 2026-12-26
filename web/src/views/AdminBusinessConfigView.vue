@@ -168,7 +168,7 @@
                     <label class="block text-[13px] font-semibold text-foreground">{{ field.label || field.key }}</label>
                     <code class="mt-0.5 block font-mono text-[10px] text-muted-foreground">{{ field.key }}</code>
                   </div>
-                  <div class="flex w-32 shrink-0 items-center justify-end gap-2">
+                  <div class="flex w-40 shrink-0 items-center justify-end gap-2 sm:w-44">
                     <span v-if="field.readonly" class="badge bg-amber-100 px-1.5 py-0 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">只读</span>
                     <template v-if="field.readonly">
                       <span class="text-sm font-semibold text-foreground">{{ fixedFieldText(field) }}</span>

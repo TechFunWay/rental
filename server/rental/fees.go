@@ -1241,6 +1241,7 @@ func paymentListOrder(c *gin.Context) string {
 		"tenant_name": "bills.tenant_name",
 		"period":      "bills.period",
 		"amount":      "payments.amount",
+		"created_at":  "payments.created_at",
 	}, "payments.paid_at DESC, payments.id DESC", "payments.id DESC", c.Query("sort"), c.Query("order"))
 }
 
@@ -1276,7 +1277,7 @@ func handlePaymentList(db *gorm.DB) gin.HandlerFunc {
 		result := make([]gin.H, 0, len(rows))
 		for _, row := range rows {
 			result = append(result, gin.H{
-				"id": row.ID, "bill_id": row.BillID, "paid_at": row.PaidAt,
+				"id": row.ID, "bill_id": row.BillID, "paid_at": row.PaidAt, "created_at": row.CreatedAt,
 				"amount": row.Amount, "note": row.Note,
 				"actual_amount":    paymentActualOf(row.Amount, row.ActualAmount),
 				"actual_filled":    row.ActualAmount > 0,
@@ -1353,7 +1354,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 			query = query.Where("payments.id IN ?", selectedIDs)
 		}
 		if empty {
-			writeExportRows(c, rows, "租房管理-收款记录", "csv")
+			writeExportRows(c, rows, "租房管理-收款记录", c.Query("format"))
 			return
 		}
 
@@ -1391,7 +1392,7 @@ func handlePaymentExport(db *gorm.DB) gin.HandlerFunc {
 				reversedState, reversedAt, row.ReverseReason, row.ReversedByName,
 			})
 		}
-		writeExportRows(c, rows, "租房管理-收款记录", "csv")
+		writeExportRows(c, rows, "租房管理-收款记录", c.Query("format"))
 	}
 }
 

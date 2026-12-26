@@ -97,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate } from '../utils/datetime'
 /**
  * ItemListPrintModal — 物品清单 A4 打印（2026-10-20 粉丝需求「还有一张物品清单」）。
  *
@@ -132,10 +133,7 @@ const paperEl = ref<HTMLElement | null>(null)
 const printing = ref(false)
 let removeStaged: (() => void) | null = null
 
-const printDate = computed(() => {
-  const d = new Date()
-  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`
-})
+const printDate = computed(() => formatDate(new Date()))
 
 /** 打印顺序：房东提供的在前、按 sort 再按 id，与屏幕上的列表顺序一致。 */
 const sortedItems = computed(() =>

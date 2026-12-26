@@ -43,7 +43,7 @@
         <template #extra>
           <label class="hidden md:flex items-center gap-1.5 text-xs text-muted-foreground">
             统计口径
-            <select v-model="basis" class="input-field !h-7 !py-0 !px-2 !text-xs w-[132px]" @change="load(1)">
+            <select v-model="basis" class="input-field !h-7 !py-0 !px-2 text-base sm:!text-xs w-[132px]" @change="load(1)">
               <option value="amount">按入账金额</option>
               <option value="actual">按实收金额</option>
             </select>
@@ -58,7 +58,7 @@
           />
         </template>
       </ListActionBar>
-      <div v-if="loading" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
+      <div v-if="loading && rows.length === 0" class="text-sm text-muted-foreground py-12 text-center">加载中…</div>
       <div v-else-if="rows.length === 0" class="text-sm text-muted-foreground py-12 text-center">
         还没有收款记录。到「抄表」模块抄表开票，或在账单里登记收款。
       </div>
@@ -111,6 +111,7 @@
                   备注
                   <span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整备注列宽" @pointerdown="startResize($event, 'note')" @keydown="resizeKeydown($event, 'note')" @dblclick.stop="resetColumn('note')" @click.stop></span>
                 </th>
+                <th v-if="isVisible('created_at')" class="relative py-3 px-4 font-medium whitespace-nowrap" :aria-sort="sortAria('created_at')"><button type="button" class="inline-flex items-center gap-1 hover:text-foreground" @click="toggleSort('created_at')">创建时间<span class="text-[10px]">{{ sortMark('created_at') }}</span></button><span class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none hover:bg-brand-500/30 focus:bg-brand-500/40" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整创建时间列宽" @pointerdown="startResize($event, 'created_at')" @keydown="resizeKeydown($event, 'created_at')" @dblclick.stop="resetColumn('created_at')" @click.stop></span></th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
@@ -120,7 +121,7 @@
                   <SelectionCheckbox :label="`选择 ${p.room_no} ${p.period} 收款记录`" :checked="isSelected(p.id)" @change="toggle(p.id)" />
                 </td>
                 <td v-if="isVisible('paid_at')" class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ fmtTime(p.paid_at) }}</td>
-                <td v-if="isVisible('room_no')" class="py-3 px-4 font-semibold text-foreground whitespace-nowrap">{{ p.room_no || '—' }}</td>
+                <td v-if="isVisible('room_no')" class="py-3 px-4 font-semibold text-foreground whitespace-nowrap" :title="p.room_no || ''">{{ p.room_no || '—' }}</td>
                 <td v-if="isVisible('tenant_name')" class="py-3 px-4 text-foreground whitespace-nowrap truncate" :title="p.tenant_name">{{ p.tenant_name || '—' }}</td>
                 <td v-if="isVisible('period')" class="py-3 px-4 text-muted-foreground tabular-nums whitespace-nowrap">{{ p.period || '—' }}</td>
                 <td v-if="isVisible('items')" class="py-3 px-4">
@@ -146,6 +147,7 @@
                 </td>
                 <td v-if="isVisible('payee')" class="py-3 px-4 text-muted-foreground text-xs whitespace-nowrap truncate" :title="p.payee">{{ p.payee || '—' }}</td>
                 <td v-if="isVisible('note')" class="py-3 px-4 text-muted-foreground text-xs max-w-[160px] truncate" :title="p.note">{{ p.note || '—' }}</td>
+                <td v-if="isVisible('created_at')" class="py-3 px-4 text-muted-foreground text-xs tabular-nums whitespace-nowrap">{{ formatAuditTime(p.created_at) }}</td>
                 <td v-if="isVisible('reverse')" class="py-3 px-2 whitespace-nowrap">
                   <button v-if="!p.reversed_at && canReverse" type="button" class="text-[11px] text-destructive hover:underline" @click="openReverse(p)">撤回</button>
                   <span v-else class="text-[11px] text-muted-foreground">—</span>
@@ -166,9 +168,9 @@
           <div v-for="p in rows" :key="p.id" class="rounded-xl border border-border bg-surface/80 px-3 py-2.5 space-y-1.5" :class="isSelected(p.id) ? 'ring-1 ring-brand-500/40' : ''">
             <div class="flex items-start justify-between gap-2">
               <SelectionCheckbox class="mt-0.5" :label="`选择 ${p.room_no} ${p.period} 收款记录`" :checked="isSelected(p.id)" @change="toggle(p.id)" />
-              <div class="min-w-0 flex-1">
-                <span class="text-sm font-semibold text-foreground">{{ p.room_no || '—' }}</span>
-                <span class="text-[11px] text-muted-foreground ml-1.5">{{ p.tenant_name || '' }} · {{ p.period || '—' }}</span>
+              <div class="min-w-0 flex-1 break-words">
+                <span class="text-sm font-semibold text-foreground break-all" :title="p.room_no || ''">{{ p.room_no || '—' }}</span>
+                <span class="text-[11px] text-muted-foreground ml-1.5 break-all">{{ p.tenant_name || '' }} · {{ p.period || '—' }}</span>
               </div>
               <div class="text-right shrink-0">
                 <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums" :class="p.reversed_at ? 'line-through text-muted-foreground' : ''">+{{ formatMoney(p.amount) }}</div>
@@ -264,6 +266,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import DateField from '../components/DateField.vue'
@@ -301,6 +304,9 @@ import { useLedgerStore } from '../stores/ledger'
 
 const filterRef = ref<InstanceType<typeof FilterPanel> | null>(null)
 const ledgerStore = useLedgerStore()
+function formatAuditTime(s?: string): string {
+  return s ? formatDateTime(s, '—') : '—'
+}
 
 // 查询后手机端收起筛选面板，与其他列表页一致
 function applyFilters() {
@@ -330,8 +336,8 @@ const loading = ref(false)
 const sortKey = ref('')
 const sortOrder = ref<SortOrder>('asc')
 const paymentColumns = [
-  { key: 'paid_at', label: '收款时间', defaultWidth: 150, minWidth: 120 },
-  { key: 'room_no', label: '房号', defaultWidth: 100, minWidth: 80 },
+  { key: 'paid_at', label: '收款时间', defaultWidth: 190, minWidth: 180 },
+  { key: 'room_no', label: '房号', defaultWidth: 130, minWidth: 120 },
   { key: 'tenant_name', label: '租户', defaultWidth: 140, minWidth: 100 },
   { key: 'period', label: '账期', defaultWidth: 110, minWidth: 90 },
   { key: 'items', label: '缴费明细', defaultWidth: 280, minWidth: 180 },
@@ -339,6 +345,7 @@ const paymentColumns = [
   { key: 'actual', label: '实收 / 方式 / 凭证', defaultWidth: 210, minWidth: 170 },
   { key: 'payee', label: '收款人', defaultWidth: 110, minWidth: 80 },
   { key: 'note', label: '备注', defaultWidth: 180, minWidth: 120 },
+  { key: 'created_at', label: '创建时间', defaultWidth: 170, minWidth: 150, defaultVisible: false },
   { key: 'reverse', label: '操作', defaultWidth: 70, minWidth: 56 },
 ]
 const { widths, startResize, resizeKeydown, resetColumn, resetWidths, tableStyle, isVisible, toggleColumn, resetColumns } = useResizableColumns('payments', paymentColumns)
@@ -473,14 +480,15 @@ watch(showVouchers, (open) => {
 watch(basis, (v) => localStorage.setItem("rental.payment_stat_basis", v))
 
 function fmtTime(s: string): string {
-  return (s || '').replace('T', ' ').slice(0, 16)
+  return formatDateTime(s, '')
 }
 
 function toggleSort(key: string) {
   if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   else {
     sortKey.value = key
-    sortOrder.value = 'asc'
+    // 创建时间首次点击默认最新在前，避免刚录入的记录排在最后一页。
+    sortOrder.value = key === 'created_at' ? 'desc' : 'asc'
   }
   void load(1)
 }

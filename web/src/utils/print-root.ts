@@ -54,19 +54,41 @@ function root(): HTMLElement {
   return el
 }
 
+export interface PrintPageHandle {
+  /** 用最新 DOM 替换本页克隆内容（页面在 #print-root 中的顺序不变）。 */
+  update(el: Element): void
+  /** 撤下本页克隆。 */
+  remove(): void
+}
+
+// appendPrintPageHandle 把节点克隆为一个独立打印页（.print-page，break-after: page），
+// 并返回可更新句柄——供渲染内容会随选择/数据变化的自定义账单模板使用，
+// 避免模板 A 切到模板 B 后打印暂存区仍停留在旧模板。
+export function appendPrintPageHandle(el: Element): PrintPageHandle {
+  const page = document.createElement('div')
+  page.className = 'print-page'
+  const update = (next: Element) => {
+    page.replaceChildren(next.cloneNode(true))
+    syncFlag()
+  }
+  update(el)
+  root().appendChild(page)
+  syncFlag()
+  return {
+    update,
+    remove: () => {
+      page.remove()
+      syncFlag()
+    },
+  }
+}
+
 // appendPrintPage 把节点克隆为一个独立打印页（.print-page，break-after: page），
 // 返回移除函数——供克隆来源（RentalReceipt）卸载时撤下自己的克隆。
 // 注意：不要在打印按钮里清空重拷打印根——那会让各组件手里的移除函数指向
 // 已被丢弃的旧节点，关闭弹窗后残留陈克隆，之后 Ctrl+P 会打出旧单据。
-// 单据数据在打开期间是静态快照，挂载时克隆一次即为最新内容。
+// 单据数据在打开期间是静态快照，挂载时克隆一次即为最新内容；
+// 需要随内容更新的场景改用 appendPrintPageHandle。
 export function appendPrintPage(el: Element): () => void {
-  const page = document.createElement('div')
-  page.className = 'print-page'
-  page.appendChild(el.cloneNode(true))
-  root().appendChild(page)
-  syncFlag()
-  return () => {
-    page.remove()
-    syncFlag()
-  }
+  return appendPrintPageHandle(el).remove
 }

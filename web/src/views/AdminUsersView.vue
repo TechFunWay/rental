@@ -47,7 +47,7 @@
                 <template v-if="a.room_scale"> · 规模 {{ a.room_scale }}</template>
               </div>
               <div v-if="a.intro" class="text-xs text-muted-foreground mt-0.5">说明：{{ a.intro }}</div>
-              <div class="text-[11px] text-muted-foreground mt-0.5">提交时间：{{ (a.created_at || '').slice(0, 10) }}</div>
+              <div class="text-[11px] text-muted-foreground mt-0.5">提交时间：{{ formatDate(a.created_at, '') }}</div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <button class="btn-brand !py-1.5 !px-3 text-xs" @click="approveLandlord(a)">通过</button>
@@ -75,7 +75,7 @@
           <div class="min-w-0">
             <div class="font-semibold text-foreground truncate">{{ u.username }}</div>
             <div class="text-xs text-muted-foreground">
-              注册时间：{{ (u.created_at || '').slice(0, 10) }}
+              注册时间：{{ formatDate(u.created_at, '') }}
               <template v-if="u.phone"> · 手机号 {{ u.phone }}</template>
             </div>
           </div>
@@ -298,7 +298,7 @@
           </div>
           <div class="flex items-center justify-between gap-3 text-sm">
             <span class="text-muted-foreground shrink-0">注册时间</span>
-            <span class="text-foreground tabular-nums">{{ (approveTarget.created_at || '').slice(0, 10) }}</span>
+            <span class="text-foreground tabular-nums">{{ formatDate(approveTarget.created_at, '') }}</span>
           </div>
         </div>
         <p class="text-xs leading-5 text-muted-foreground">
@@ -435,6 +435,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDate } from '../utils/datetime'
 // 用户管理：账号维度的操作（启用/禁用、重置密码、删除）+ 注册审核。
 //
 // 0.5.2 起业务权限不再是「按人一套全局权限」，而是「按台账一套成员权限」，

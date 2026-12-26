@@ -78,7 +78,7 @@ try {
   const revText = await revModal.innerText()
   check('A 撤回弹窗说明会回到收款前状态', revText.includes('回到这笔收款登记前的状态'))
   check('A 撤回弹窗要求填撤回理由', revText.includes('撤回理由 *'))
-  check('A 弹窗显示原收款金额与时间', revText.includes('600.00') && revText.includes('2026-08-05 09:00'), revText.slice(0, 400))
+  check('A 弹窗显示原收款金额与时间', revText.includes('600.00') && revText.includes('2026-08-05 09:00:00'), revText.slice(0, 400))
   await revModal.getByRole('button', { name: '确认撤回', exact: true }).click()
   await page.waitForTimeout(300)
   check('A 不填理由不能撤回', (await revModal.innerText()).includes('请填写撤回理由'))

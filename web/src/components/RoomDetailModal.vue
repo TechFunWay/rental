@@ -36,7 +36,7 @@
       <div class="rounded-xl border border-border p-3 space-y-1.5">
         <RoomPhotoSection :room-id="room.id" :can-edit="canEditRooms" @changed="emit('photos-changed')" />
         <p class="text-[11px] text-muted-foreground">
-          拍下室内、门牌、水表电表位置等留档，单张 ≤20MB、最多 {{ ROOM_PHOTO_MAX }} 张；点缩略图看大图。
+          拍下室内、门牌、水表电表位置等留档，图片上传前自动压缩，单张 ≤20MB、最多 {{ ROOM_PHOTO_MAX }} 张；点缩略图看大图。
         </p>
       </div>
 

@@ -3,6 +3,12 @@ import { useAuthStore } from '../stores/auth'
 import router from '../router'
 import { onFnOSGatewayOrigin } from '../utils/gateway'
 
+export interface ApiEnvelope<T = unknown> {
+  code: number
+  message: string
+  data?: T
+}
+
 const request = axios.create({
   baseURL: import.meta.env.BASE_URL,
   timeout: 30000,

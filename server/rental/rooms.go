@@ -226,6 +226,8 @@ func handleRoomList(db *gorm.DB) gin.HandlerFunc {
 			"default_management_fee": "default_management_fee",
 			"elec_price":             "elec_price",
 			"gas_price":              "gas_price",
+			"created_at":             "created_at",
+			"updated_at":             "updated_at",
 		}, "room_no ASC", "id ASC", c.Query("sort"), c.Query("order"))
 		if err := query.Order(order).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).

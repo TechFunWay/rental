@@ -59,7 +59,7 @@
           accept="image/*,application/pdf"
           multiple
           label="拍照或选择证件照"
-          hint="支持图片与 PDF，单张不超过 10MB"
+          hint="支持图片与 PDF，图片上传前自动压缩，单张不超过 10MB"
           @change="onPick"
         />
       </div>

@@ -31,6 +31,7 @@ func setupCustomMeterRoutes(api *gin.RouterGroup, db *gorm.DB) {
 	api.POST("/rental/custom-meters", edit, handleCustomMeterSave(db))
 	api.DELETE("/rental/custom-meters/:id", full, handleCustomMeterDelete(db))
 	api.GET("/rental/custom-meter-readings", view, handleCustomReadingList(db))
+	api.POST("/rental/custom-meter-readings/export", view, handleCustomReadingExport(db))
 	api.POST("/rental/custom-meter-readings", edit, handleCustomReadingUpsert(db))
 	api.DELETE("/rental/custom-meter-readings/:id", full, handleCustomReadingDelete(db))
 	// 批量删除自定义表读数（2026-12-25）：逐条复核台账 full 权限，删后重算受影响表的上期链。
@@ -313,6 +314,12 @@ func handleCustomReadingUpsert(db *gorm.DB) gin.HandlerFunc {
 		if !isValidPeriod(req.Period) {
 			response.ErrorBadRequest(c, "账期格式应为 YYYY-MM")
 			return
+		}
+		if readAt, msg := normalizeReadAtValue(req.ReadAt); msg != "" {
+			response.ErrorBadRequest(c, msg)
+			return
+		} else {
+			req.ReadAt = readAt
 		}
 		ledger, ok := writeLedgerID(c)
 		if !ok {

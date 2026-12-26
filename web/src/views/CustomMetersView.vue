@@ -101,7 +101,7 @@
           </div>
           <div>
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5">抄表时间（选填）</label>
-            <DateField v-model="form.read_at" type="date" placeholder="没记就留空" />
+            <DateField v-model="form.read_at" type="date" placeholder="没记就留空" :max="todayDate()" />
           </div>
         </div>
         <div class="grid grid-cols-2 gap-3">
@@ -118,6 +118,10 @@
           <label class="text-xs font-semibold text-muted-foreground block mb-1.5">备注</label>
           <input v-model="form.note" type="text" class="input-field" placeholder="选填" />
         </div>
+        <div v-if="form.id && editingReading" class="rounded-lg bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground space-y-0.5 tabular-nums">
+          <div>创建时间：<span class="text-foreground">{{ formatDateTime(editingReading.created_at) }}</span></div>
+          <div>更新时间：<span class="text-foreground">{{ formatDateTime(editingReading.updated_at) }}</span></div>
+        </div>
         <p v-if="formError" class="text-xs text-rose-500">{{ formError }}</p>
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" class="btn-ghost" @click="showForm = false">取消</button>
@@ -132,7 +136,7 @@
         <div v-if="canEdit" class="flex items-center gap-3">
           <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="onPickPhotos" />
           <button class="btn-ghost" @click="fileInput?.click()">上传照片</button>
-          <span class="text-xs text-muted-foreground">单张 \u2264 20MB，最多 6 张</span>
+          <span class="text-xs text-muted-foreground">图片自动压缩，单张 \u2264 20MB，最多 6 张</span>
         </div>
         <p v-if="!photoList.length" class="text-sm text-muted-foreground py-4 text-center">暂无照片</p>
         <div class="grid grid-cols-3 gap-2">
@@ -186,6 +190,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime, todayDate } from '../utils/datetime'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -202,7 +207,7 @@ import { batchResultOf, useBatchAction } from '../composables/useBatchAction'
 import { useLedgerStore } from '../stores/ledger'
 import { toast } from '../utils/toast'
 import {
-  batchDeleteCustomMeterReadings,
+  batchDeleteCustomMeterReadings, exportCustomMeterReadings,
   getCustomMeters, getCustomMeterReadings, upsertCustomMeterReading, deleteCustomMeterReading,
   getCustomMeterAllocations, getMeterPhotos, uploadMeterPhotos, deleteMeterPhoto, fetchMeterPhotoBlob,
   generateBillsForRooms, type CustomMeter, type CustomMeterAllocation, type CustomMeterReading, type MeterPhoto,
@@ -296,18 +301,21 @@ const showForm = ref(false)
 const saving = ref(false)
 const formError = ref('')
 const form = reactive({ id: 0, period: '', now: 0, amount: 0, read_at: '', note: '' })
+const editingReading = ref<CustomMeterReading | null>(null)
 function openForm(r?: CustomMeterReading) {
   formError.value = ''
   if (r) {
+    editingReading.value = r
     Object.assign(form, { id: r.id, period: r.period, now: r.now, amount: r.amount, read_at: r.read_at || '', note: r.note || '' })
   } else {
+    editingReading.value = null
     const now = new Date()
     const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1)
     form.id = 0
     form.period = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`
     form.now = 0
     form.amount = 0
-    form.read_at = now.toISOString().slice(0, 10)
+    form.read_at = todayDate()
     form.note = ''
   }
   showForm.value = true
@@ -315,6 +323,7 @@ function openForm(r?: CustomMeterReading) {
 async function saveReading() {
   formError.value = ''
   if (!form.period) { formError.value = '请选择账期'; return }
+  if (form.read_at && form.read_at > todayDate()) { formError.value = '抄表时间不能晚于今天'; return }
   saving.value = true
   try {
     await upsertCustomMeterReading({ meter_id: meterID.value, period: form.period, now: Number(form.now) || 0, amount: Number(form.amount) || 0, read_at: form.read_at, note: form.note })
@@ -369,9 +378,21 @@ function allocExportCells(r: CustomMeterReading): string[] {
     : (a.shares || []).map((s) => `${s.room_no || ('房间' + s.room_id)} ${money(s.amount)} 元`).join('；')
   return [mode, heads, detail, String(photoCounts[r.period] || 0)]
 }
-function doExport(fields?: string[]) {
-  const allHeader = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注', '分摊方式', '分摊人数', '分摊明细', '照片数']
-  const allLines = filteredRows.value.map((r) => [r.period, num(r.now), num(r.last), num(Math.max(0, r.now - r.last)), num(currentMeter.value?.price || 0), money(rowAmount(r)), r.read_at || '', (r.note || '').replace(/[\r\n]/g, ' '), ...allocExportCells(r)])
+async function doExport(fields?: string[]) {
+  const allHeader = ['账期', '本期读数', '上期读数', '用量', '单价', '本期金额', '抄表时间', '备注', '分摊方式', '分摊人数', '分摊明细', '照片数', '创建时间', '更新时间']
+  const allLines = filteredRows.value.map((r) => [
+    r.period,
+    num(r.now),
+    num(r.last),
+    num(Math.max(0, r.now - r.last)),
+    num(currentMeter.value?.price || 0),
+    money(rowAmount(r)),
+    r.read_at || '',
+    (r.note || '').replace(/[\r\n]/g, ' '),
+    ...allocExportCells(r),
+    formatDateTime(r.created_at, ''),
+    formatDateTime(r.updated_at, ''),
+  ].map((v) => String(v ?? '')))
   let header = allHeader
   let lines = allLines
   if (fields?.length) {
@@ -379,13 +400,11 @@ function doExport(fields?: string[]) {
     header = indexes.map((i) => allHeader[i])
     lines = allLines.map((row) => indexes.map((i) => row[i] ?? ''))
   }
-  const csv = [header, ...lines].map((cols) => cols.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n')
-  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `${currentMeter.value?.name || '自定义表'}-读数.csv`
-  a.click()
-  URL.revokeObjectURL(a.href)
+  try {
+    await exportCustomMeterReadings({ meter_name: currentMeter.value?.name || '自定义表', columns: header, rows: lines })
+  } catch {
+    toast('导出失败，请重试', 'error')
+  }
 }
 
 // ---- 批量开票 ----

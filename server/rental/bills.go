@@ -831,6 +831,8 @@ func handleBillList(db *gorm.DB) gin.HandlerFunc {
 			"paid_amount":    "paid_amount",
 			"arrears":        arrearsExpr,
 			"status":         "(CASE status WHEN 'unpaid' THEN 0 WHEN 'partial' THEN 1 WHEN 'paid' THEN 2 ELSE 3 END)",
+			"created_at":     "created_at",
+			"updated_at":     "updated_at",
 		}, "period DESC, room_no ASC", "id DESC", c.Query("sort"), c.Query("order"))
 		// 到期优先（issue #16）：未显式点列排序且开关打开时，按租约到期日从近到远，
 		// 未填到期日的排最后，便于按到期顺序催缴。

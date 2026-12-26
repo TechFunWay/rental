@@ -170,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../../utils/datetime'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHeader from '../../components/PageHeader.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
@@ -317,10 +318,7 @@ function fmtSize(bytes: number): string {
 }
 
 function fmtTime(raw: string): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw.slice(0, 16).replace('T', ' ')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return formatDateTime(raw, raw || '—')
 }
 
 function pad(n: number): string {

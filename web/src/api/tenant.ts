@@ -7,6 +7,7 @@
 //   - 房东侧（tenantAccountXxx / changeRequestXxx）：关联登录账号、审核变更申请。
 //     这些走业务接口，需要带台账（复用 api/rental.ts 的 withLedger 口径）。
 import request from './request'
+import { compressImageFiles } from '../utils/imageCompress'
 import { currentLedgerQuery } from '../stores/ledger'
 import type { Bill } from './rental'
 import type { MeterDisplayConfig } from '../utils/meterDisplay'
@@ -252,7 +253,7 @@ export function getMyChangeRequests() {
  * 提交资料变更申请。只允许改联系与证件类字段（后端白名单），
  * 照片 0–3 张；留空的字段表示「本次不改」，不会清空正式数据。
  */
-export function submitChangeRequest(fields: {
+export async function submitChangeRequest(fields: {
   phone?: string
   id_card?: string
   address?: string
@@ -264,7 +265,7 @@ export function submitChangeRequest(fields: {
   for (const [k, v] of Object.entries(fields)) {
     if (v) form.append(k, v)
   }
-  photos.forEach((f) => form.append('photos', f))
+  for (const f of await compressImageFiles(photos)) form.append('photos', f)
   return request.post('/api/rental/portal/change-requests', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })

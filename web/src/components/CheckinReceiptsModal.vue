@@ -53,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import { todayDate } from '../utils/datetime'
 import { computed, ref, watch } from 'vue'
 import { getCheckinReceipt, type CheckinReceiptPayload, type Tenant } from '../api/rental'
 import DateField from './DateField.vue'
@@ -75,9 +76,7 @@ const receivedAmount = ref<number | null>(null)
 const paymentMethod = ref('')
 
 function today(): string {
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  return todayDate()
 }
 
 function onAmountInput(event: Event) {

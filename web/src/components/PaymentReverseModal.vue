@@ -58,6 +58,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '../utils/datetime'
 import { computed, ref, watch } from 'vue'
 import Modal from './Modal.vue'
 import { fmtMoney, reversePayment } from '../api/rental'
@@ -93,7 +94,7 @@ function newRequestId(): string {
   return 'rv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10)
 }
 
-const paymentTime = computed(() => (props.payment?.paid_at || '').replace('T', ' ').slice(0, 16))
+const paymentTime = computed(() => formatDateTime(props.payment?.paid_at, ''))
 
 watch(() => props.modelValue, (open) => {
   if (open) {

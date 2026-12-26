@@ -223,6 +223,8 @@ func handleTenantList(db *gorm.DB) gin.HandlerFunc {
 			"deposit":        "deposit",
 			"active":         "active",
 			"notes":          "notes",
+			"created_at":     "created_at",
+			"updated_at":     "updated_at",
 		}, "active DESC, id DESC", "id DESC", c.Query("sort"), c.Query("order"))
 		if err := query.Order(order).
 			Offset(utils.Offset(page, pageSize)).Limit(pageSize).
