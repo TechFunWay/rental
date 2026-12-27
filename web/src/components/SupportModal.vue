@@ -126,6 +126,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useSupportStore } from '../stores/support'
+import { showSupportThanks } from '../utils/support-thanks'
 import donateQr from '../assets/donate-qr.png'
 
 const support = useSupportStore()
@@ -171,8 +172,10 @@ function closeAmount() {
   resetAmount()
 }
 
-function confirmAmount() {
+async function confirmAmount() {
   if (support.sending) return
-  void support.confirmSupported(amount.value || 0)
+  const paidAmount = amount.value || 0
+  const ok = await support.confirmSupported(paidAmount)
+  if (ok) showSupportThanks(paidAmount)
 }
 </script>

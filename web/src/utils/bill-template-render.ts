@@ -663,16 +663,34 @@ export function billTemplateHTMLToText(html: string): string {
   const doc = new DOMParser().parseFromString(`<div id="root">${html}</div>`, 'text/html')
   const root = doc.getElementById('root')
   if (!root) return ''
+  // 只折叠 HTML 源码里的排版空白，不动 &nbsp;：编辑器直接输入/粘贴保留的连续空格、
+  // 行首缩进与行尾空格在 HTML 里是 &nbsp;，导出纯文本时要按原样还原，不能压成一个空格或 trim 掉。
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) textNodes.push(node as Text)
+  for (const node of textNodes) {
+    const raw = node.nodeValue || ''
+    if (/^\s*$/.test(raw) && /[\r\n\t]/.test(raw)) {
+      node.nodeValue = ''
+      continue
+    }
+    node.nodeValue = raw.replace(/[ \t\r\n]+/g, ' ')
+  }
+  // 浏览器在空段落 / 空行里会留一个占位 <br>，块级换行已能表达这一空行，避免重复换行。
+  const blockSelector = 'p, div, h1, h2, h3, h4, h5, h6, li, blockquote'
+  root.querySelectorAll(blockSelector).forEach((el) => {
+    const meaningful = Array.from(el.childNodes).filter((n) => !(n.nodeType === 3 && !n.nodeValue))
+    if (meaningful.length === 1 && meaningful[0].nodeName === 'BR') meaningful[0].remove()
+  })
   root.querySelectorAll('br').forEach((br) => br.replaceWith('\n'))
   root.querySelectorAll('td, th').forEach((cell) => cell.append('  '))
   root.querySelectorAll('tr').forEach((row) => row.append('\n'))
-  root.querySelectorAll('p, div, h1, h2, h3, h4, h5, h6, li, table, blockquote').forEach((el) => el.append('\n'))
+  root.querySelectorAll(blockSelector + ', table').forEach((el) => el.append('\n'))
   return (root.textContent || '')
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
-    .filter((line, index, arr) => line !== '' || (index > 0 && arr[index - 1] !== ''))
-    .join('\n')
-    .trim()
+    .replace(/\u00a0/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\n+/, '')
+    .replace(/\n+$/, '')
 }
 
 /** 编辑器与「未选择账单」时用的示例数据。 */

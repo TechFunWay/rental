@@ -357,6 +357,36 @@ try {
   await desktop.waitForTimeout(200)
   await desktop.screenshot({ path: path.join(OUT, '02b-preview-expanded-desktop.png') })
 
+  // 空格 / 下划线 / 换行：直接键入与粘贴纯文本都要在实时预览、复制文本与导出 TXT 中保留。
+  await desktop.locator('.editor-body').evaluate((el) => {
+    el.focus()
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    range.collapse(false)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+  })
+  await desktop.keyboard.press('Enter')
+  await desktop.keyboard.type('空格  两个____下划线')
+  await desktop.keyboard.press('Enter')
+  await desktop.evaluate(() => {
+    const el = document.querySelector('.editor-body')
+    const dt = new DataTransfer()
+    dt.setData('text/plain', '粘贴  空格\n\n____粘贴下划线____')
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  })
+  await desktop.waitForTimeout(400)
+  const spacingState = await desktop.evaluate(() => ({
+    editorHTML: document.querySelector('.editor-body')?.innerHTML || '',
+    previewText: (document.querySelector('.bill-template-receipt')?.innerText || '').replace(/\u00a0/g, ' '),
+  }))
+  check('直接输入与粘贴的空格、下划线、换行在编辑器和实时预览中保留',
+    /空格&nbsp; 两个____下划线/.test(spacingState.editorHTML)
+    && spacingState.previewText.includes('空格  两个____下划线')
+    && spacingState.previewText.includes('粘贴  空格\n\n____粘贴下划线____'),
+    JSON.stringify(spacingState.previewText.slice(-120)))
+
   await desktop.getByRole('button', { name: '保存模板', exact: true }).click()
   await desktop.waitForURL('**/admin/bill-templates', { timeout: 10000 })
   await desktop.locator('article').first().waitFor({ timeout: 10000 })
@@ -369,6 +399,24 @@ try {
   const detail1 = await api('GET', `/api/rental/bill-templates/${templateId}?ledger_id=${ledgerId}`, undefined, token)
   check('保存的正文包含字段占位与固定文案（含普通【】）', detail1.content.includes('data-field="tenant_phone"') && detail1.content.includes('固定备注：请按时交租【手写方括号原样保留】') && detail1.content.includes('data-field="items_paid_table"') && detail1.content.includes('data-field="water_calc"'))
   await desktop.screenshot({ path: path.join(OUT, '03-templates-list-desktop.png') })
+
+  // 已保存模板在列表直接点「预览」看渲染效果（示例账单数据），不必进入编辑页
+  const previewCard = desktop.locator('article').filter({ has: desktop.locator('h3', { hasText: /^房东专用收据$/ }) })
+  await previewCard.getByRole('button', { name: '预览', exact: true }).click()
+  const listPreviewModal = desktop.locator('.modal-panel')
+  await listPreviewModal.waitFor({ timeout: 10000 })
+  await listPreviewModal.locator('.bill-template-receipt').waitFor({ timeout: 10000 })
+  const listPreviewText = normalized(await listPreviewModal.innerText())
+  check('模板列表可打开预览弹窗看已保存模板效果（套用示例账单）',
+    (await listPreviewModal.locator('h3').first().innerText()).includes('模板预览 · 房东专用收据')
+      && listPreviewText.includes('示例账单数据')
+      && listPreviewText.includes('固定备注：请按时交租【手写方括号原样保留】')
+      && listPreviewText.includes('幸福花园公寓') && listPreviewText.includes('张三')
+      && listPreviewText.includes('10.00 吨 × 4.50 元/吨 = 45.00 元'),
+    listPreviewText.slice(0, 600))
+  await desktop.screenshot({ path: path.join(OUT, '03a-template-preview-desktop.png') })
+  await listPreviewModal.getByRole('button', { name: '关闭', exact: true }).click()
+  await desktop.waitForFunction(() => !document.querySelector('.modal-panel'), null, { timeout: 5000 })
 
   // 跨台账隔离（API 层验证：另一台账访问该模板按 404）
   const crossRes = await fetch(`${BASE}/api/rental/bill-templates/${templateId}?ledger_id=${otherLedgerId}`, { headers: { Authorization: 'Bearer ' + token } })
@@ -507,7 +555,8 @@ try {
   await desktop.waitForTimeout(400)
   const clipboardText = await desktop.evaluate(() => navigator.clipboard.readText().catch(() => ''))
   check('复制文本按自定义模板输出真实账单内容',
-    clipboardText.includes(fixtureA.room.room_no) && clipboardText.includes(fixtureA.tenant.name) && clipboardText.includes('固定备注：请按时交租') && clipboardText.includes('310.00'),
+    clipboardText.includes(fixtureA.room.room_no) && clipboardText.includes(fixtureA.tenant.name) && clipboardText.includes('固定备注：请按时交租') && clipboardText.includes('310.00')
+    && clipboardText.includes('空格  两个____下划线') && clipboardText.includes('粘贴  空格\n\n____粘贴下划线____'),
     clipboardText.slice(0, 260))
 
   const txtBtn = receiptModal.getByRole('button', { name: '⬇ 导出 TXT', exact: true })
@@ -517,7 +566,8 @@ try {
   await txtBtn.click()
   const txtDownload = await txtDownloadPromise
   const txtContent = await saveDownload(txtDownload, 'receipt-export.txt')
-  check('导出 TXT 按自定义模板输出', txtDownload.suggestedFilename().endsWith('.txt') && txtContent.includes('固定备注：请按时交租') && txtContent.includes(fixtureA.room.room_no) && txtContent.includes('310.00'))
+  check('导出 TXT 按自定义模板输出', txtDownload.suggestedFilename().endsWith('.txt') && txtContent.includes('固定备注：请按时交租') && txtContent.includes(fixtureA.room.room_no) && txtContent.includes('310.00')
+    && txtContent.includes('空格  两个____下划线') && txtContent.includes('粘贴  空格\n\n____粘贴下划线____'))
 
   const singlePdfPromise = desktop.waitForEvent('download', { timeout: 60000 })
   await receiptModal.getByRole('button', { name: '⬇ 保存 PDF', exact: true }).click()
@@ -637,6 +687,30 @@ try {
   check('手机端模板列表无横向溢出', mListOverflow.sw <= mListOverflow.cw + 1, JSON.stringify(mListOverflow))
   check('手机端模板列表新建按钮可见', await mobile.getByRole('button', { name: '新建模板', exact: true }).isVisible())
   await mobile.screenshot({ path: path.join(OUT, '06-templates-list-mobile.png') })
+
+  const mPreviewCard = mobile.locator('article').filter({ has: mobile.locator('h3', { hasText: /^房东专用收据$/ }) })
+  await mPreviewCard.getByRole('button', { name: '预览', exact: true }).click()
+  const mPreviewModal = mobile.locator('.modal-panel')
+  await mPreviewModal.waitFor({ timeout: 10000 })
+  await mPreviewModal.locator('.bill-template-receipt').waitFor({ timeout: 10000 })
+  await mobile.waitForTimeout(300)
+  const mPreviewInfo = await mobile.evaluate(() => {
+    const panel = document.querySelector('.modal-panel')
+    return {
+      sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth,
+      panelSw: panel?.scrollWidth || 0, panelCw: panel?.clientWidth || 0,
+      text: document.querySelector('.modal-panel .bill-template-receipt')?.innerText || '',
+      rect: panel ? panel.getBoundingClientRect().toJSON() : null,
+    }
+  })
+  check('手机端模板列表预览弹窗显示模板效果且无溢出',
+    mPreviewInfo.text.includes('固定备注：请按时交租【手写方括号原样保留】') && mPreviewInfo.text.includes('幸福花园公寓')
+      && mPreviewInfo.sw <= mPreviewInfo.cw + 1 && mPreviewInfo.panelSw <= mPreviewInfo.panelCw + 1
+      && !!mPreviewInfo.rect && mPreviewInfo.rect.left >= 0 && mPreviewInfo.rect.right <= 375,
+    JSON.stringify({ sw: mPreviewInfo.sw, cw: mPreviewInfo.cw, panelSw: mPreviewInfo.panelSw, panelCw: mPreviewInfo.panelCw, rect: mPreviewInfo.rect }))
+  await mobile.screenshot({ path: path.join(OUT, '06b-template-preview-mobile.png') })
+  await mPreviewModal.getByRole('button', { name: '关闭', exact: true }).click()
+  await mobile.waitForFunction(() => !document.querySelector('.modal-panel'), null, { timeout: 5000 })
 
   await mobile.getByRole('button', { name: '编辑', exact: true }).first().click()
   await mobile.waitForURL(/\/admin\/bill-templates\/\d+$/, { timeout: 10000 })

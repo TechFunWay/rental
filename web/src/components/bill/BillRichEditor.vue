@@ -179,7 +179,7 @@ function onPaste(e: ClipboardEvent) {
     if (safeHtml) document.execCommand('insertHTML', false, safeHtml)
   } else {
     const text = e.clipboardData?.getData('text/plain') || ''
-    document.execCommand('insertText', false, text)
+    if (!insertPlainText(text)) return
   }
   rememberSelection()
   onInput()
@@ -192,9 +192,34 @@ function onDrop(e: DragEvent) {
   if (!text) return
   editorEl.value?.focus()
   restoreSelection()
-  document.execCommand('insertText', false, text)
+  if (!insertPlainText(text)) return
   rememberSelection()
   onInput()
+}
+
+// 纯文本里的连续空格、行首缩进、行尾空格与换行在普通 HTML 文本节点里会被浏览器折叠，
+// 直接 insertText 会让粘贴进来的排版走样。这里把每行空白转成 &nbsp; 保留显示宽度，
+// 换行转成 <br>；只保留空格串里的一个普通空格，避免整行变成不可自动换行的长串。
+function encodePlainTextLine(line: string): string {
+  const escaped = line
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  return escaped
+    .replace(/^ +/, (m) => '&nbsp;'.repeat(m.length))
+    .replace(/ +$/, (m) => '&nbsp;'.repeat(m.length))
+    .replace(/ {2,}/g, (m) => '&nbsp;'.repeat(m.length - 1) + ' ')
+}
+
+function plainTextToEditorHTML(text: string): string {
+  const normalized = text.replace(/\r\n?/g, '\n')
+  return normalized.split('\n').map(encodePlainTextLine).join('<br>')
+}
+
+function insertPlainText(text: string): boolean {
+  if (!text) return false
+  document.execCommand('insertHTML', false, plainTextToEditorHTML(text))
+  return true
 }
 
 // 在当前光标处插入占位符（Range API 直插 DOM，避免 execCommand 在表格/复杂结构内静默失效）。

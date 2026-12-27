@@ -50,6 +50,7 @@
         <p class="text-[11px] text-muted-foreground tabular-nums">最近更新：{{ formatTime(tpl.updated_at) }}</p>
 
         <div class="flex flex-wrap items-center gap-2 pt-2 mt-auto border-t border-border/70">
+          <button type="button" class="btn-ghost !px-2.5 !py-1.5 !text-xs" @click="openPreview(tpl)">预览</button>
           <button type="button" class="btn-ghost !px-2.5 !py-1.5 !text-xs" @click="openTemplate(tpl)">
             {{ canEdit ? '编辑' : '查看' }}
           </button>
@@ -89,6 +90,32 @@
       提示：把常用的模板设为「默认模板」后，打开收费单据、批量打印或生成账单 PDF 时会自动优先选中它；系统自带收费单据始终保留，可在单据弹窗里随时切回。
     </p>
 
+    <Modal v-model="previewOpen" :title="previewTitle" wide>
+      <div v-if="previewLoading" class="py-12 text-center text-sm text-muted-foreground">加载模板预览…</div>
+      <div v-else-if="previewError" class="py-10 text-center">
+        <p class="text-sm text-destructive">{{ previewError }}</p>
+        <button type="button" class="btn-ghost mt-3" @click="reloadPreview">重试</button>
+      </div>
+      <template v-else-if="previewTemplate">
+        <p class="text-[11px] text-muted-foreground leading-relaxed mb-3">
+          当前为示例账单数据预览；在收费单据里套用本模板后，会替换为真实账单的房号、租户、费用与金额。
+        </p>
+        <div class="rounded-xl bg-muted/40 dark:bg-surface/30 border border-border/60 p-2.5 sm:p-4 overflow-x-auto">
+          <div class="max-w-[794px] mx-auto">
+            <BillTemplateReceipt
+              v-if="!previewIsBlank"
+              :content="previewTemplate.content"
+              :bill="previewSample.bill"
+              :property="previewSample.property"
+              :items="previewSample.items"
+              :print-stage="false"
+            />
+            <div v-else class="rounded-2xl bg-white text-sm text-gray-400 text-center py-12">模板正文为空，暂时没有可预览的内容</div>
+          </div>
+        </div>
+      </template>
+    </Modal>
+
     <ConfirmDialog
       v-model="confirmState.show"
       :title="confirmState.title"
@@ -101,19 +128,24 @@
 
 <script setup lang="ts">
 import { formatDateTime } from '../utils/datetime'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import Modal from '../components/Modal.vue'
+import BillTemplateReceipt from '../components/bill/BillTemplateReceipt.vue'
 import {
   deleteBillTemplate,
   duplicateBillTemplate,
+  getBillTemplate,
   getBillTemplates,
   setBillTemplateDefault,
+  type BillTemplateDetail,
   type BillTemplateSummary,
 } from '../api/rental'
 import { useLedgerStore } from '../stores/ledger'
 import { serverErrorMessage } from '../utils/apiError'
+import { isBlankBillTemplateHTML, sampleBillTemplateContext } from '../utils/bill-template'
 import { toast } from '../utils/toast'
 
 const router = useRouter()
@@ -125,6 +157,17 @@ const loading = ref(true)
 const error = ref('')
 const templates = ref<BillTemplateSummary[]>([])
 const busyId = ref(0)
+
+const previewOpen = ref(false)
+const previewLoading = ref(false)
+const previewError = ref('')
+const previewTemplate = ref<BillTemplateDetail | null>(null)
+const previewTitle = ref('模板预览')
+const previewSample = sampleBillTemplateContext()
+let previewId = 0
+let previewName = ''
+let previewToken = 0
+const previewIsBlank = computed(() => isBlankBillTemplateHTML(previewTemplate.value?.content || ''))
 
 const confirmState = reactive<{ show: boolean; title: string; message: string; action?: () => void | Promise<void> }>({
   show: false, title: '', message: '',
@@ -160,6 +203,46 @@ function openCreate() {
 function openTemplate(tpl: BillTemplateSummary) {
   router.push({ name: 'BillTemplateEditor', params: { id: String(tpl.id) } })
 }
+
+async function loadPreview() {
+  const token = ++previewToken
+  previewLoading.value = true
+  previewError.value = ''
+  previewTemplate.value = null
+  try {
+    const res = await getBillTemplate(previewId)
+    if (token !== previewToken) return
+    if (res.data?.code !== 0 || !res.data.data) {
+      previewError.value = res.data?.message || '加载模板预览失败'
+      return
+    }
+    previewTemplate.value = res.data.data
+    if (res.data.data.name) previewTitle.value = '模板预览 · ' + res.data.data.name
+  } catch (e: unknown) {
+    if (token !== previewToken) return
+    previewError.value = serverErrorMessage(e, '加载模板预览失败，请重试')
+  } finally {
+    if (token === previewToken) previewLoading.value = false
+  }
+}
+
+function openPreview(tpl: BillTemplateSummary) {
+  previewId = tpl.id
+  previewName = tpl.name
+  previewTitle.value = '模板预览 · ' + tpl.name
+  previewOpen.value = true
+  void loadPreview()
+}
+
+function reloadPreview() {
+  if (!previewId) return
+  previewTitle.value = previewName ? '模板预览 · ' + previewName : '模板预览'
+  void loadPreview()
+}
+
+watch(previewOpen, (open) => {
+  if (!open) previewToken++
+})
 
 async function toggleDefault(tpl: BillTemplateSummary, next: boolean) {
   if (!canEdit.value || busyId.value) return

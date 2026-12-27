@@ -207,7 +207,7 @@ func TestMeterBatchContextUsesOnlyCurrentAndPrevious(t *testing.T) {
 		}
 	}
 	for _, rec := range []MeterRecord{
-		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-08", Water: 280},
+		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-08", Water: 280, ReadAt: "2026-08-18"},
 		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-09", Water: 290},
 		{UserID: env.adminID, LedgerID: env.personalLedger, RoomID: roomID, Period: "2026-10", Water: 300},
 	} {
@@ -231,6 +231,9 @@ func TestMeterBatchContextUsesOnlyCurrentAndPrevious(t *testing.T) {
 	}
 	if got := previous[0].(map[string]interface{})["period"]; got != "2026-08" {
 		t.Errorf("previous period = %v, want 2026-08", got)
+	}
+	if got := previous[0].(map[string]interface{})["read_at"]; got != "2026-08-18" {
+		t.Errorf("previous read_at = %v, want 2026-08-18", got)
 	}
 }
 

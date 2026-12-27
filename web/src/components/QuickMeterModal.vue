@@ -15,7 +15,29 @@
           >{{ m.label }}</button>
         </div>
         <span v-else class="text-xs text-destructive">当前台账未启用任何表种</span>
-        <span class="shrink-0 text-[11px] text-muted-foreground whitespace-nowrap">账期 <b class="text-foreground tabular-nums">{{ period || '—' }}</b></span>
+        <div class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground whitespace-nowrap">
+          <span>账期</span>
+          <DateField
+            v-model="period"
+            type="month"
+            class="!w-[124px] !gap-1 !px-1.5 !py-1.5 text-xs font-semibold tabular-nums"
+            :disabled="loading || saving"
+            aria-label="选择账期"
+            @change="onPeriodChange"
+          />
+        </div>
+      </div>
+
+      <!-- 换账期会改变保存目标与上期基准，已录条目不能静默丢掉 -->
+      <div
+        v-if="pendingPeriod"
+        class="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+      >
+        <span class="min-w-0">切换账期为 {{ pendingPeriod }} 会清空已录入的 {{ entries.length }} 条读数</span>
+        <span class="flex shrink-0 items-center gap-2">
+          <button type="button" class="underline disabled:opacity-50" :disabled="saving" @click="cancelPendingPeriod">暂不切换</button>
+          <button type="button" class="font-semibold underline disabled:opacity-50" :disabled="saving" @click="confirmSwitchPeriod">清空并切换</button>
+        </span>
       </div>
 
       <!-- 切换表种会让当前已录条目换归属，先用行内确认条拦住，避免误点丢数据 -->
@@ -101,11 +123,13 @@
                 </template>
                 <template v-else>
                   <span v-if="isActiveBelowConfirmed" class="text-red-600 dark:text-red-400">已确认小于{{ activeBaseline?.label }}</span>
-                  <span v-if="isActiveBelowConfirmed && (roomHint || allRoomsStaged)"> · </span>
+                  <span v-if="isActiveBelowConfirmed && (roomHint || allRoomsStaged || selectedPreviousReadAt)"> · </span>
                   <span v-if="roomHint">{{ roomHint }}</span>
+                  <span v-if="roomHint && selectedPreviousReadAt"> · </span>
+                  <span v-if="selectedPreviousReadAt" class="tabular-nums">上期抄表 {{ selectedPreviousReadAt }}</span>
                   <span v-if="roomHint && allRoomsStaged"> · </span>
                   <span v-if="allRoomsStaged" class="text-emerald-600 dark:text-emerald-300">已录全部 {{ rooms.length }} 间，可直接保存</span>
-                  <span v-if="!roomHint && !allRoomsStaged && !isActiveBelowConfirmed">请录入读数</span>
+                  <span v-if="!roomHint && !allRoomsStaged && !isActiveBelowConfirmed && !selectedPreviousReadAt">请录入读数</span>
                 </template>
               </template>
               <template v-else-if="allRoomsStaged">
@@ -174,6 +198,9 @@
               <span class="text-xs font-semibold text-foreground">{{ formatValue(entry.value, entry.meter) }}</span>
               <span v-if="entryBelowText(entry)" class="rounded bg-red-500/10 px-1 py-0.5 text-[10px] font-medium text-red-600 dark:text-red-400">{{ entryBelowText(entry) }}</span>
             </div>
+            <p v-if="entryPreviousReadAt(entry)" class="mt-0.5 text-[10px] leading-relaxed text-muted-foreground tabular-nums">
+              上期抄表 {{ entryPreviousReadAt(entry) }}
+            </p>
             <p v-if="entry.status === 'error' && entry.error" class="mt-0.5 break-words text-[10px] leading-relaxed text-destructive">{{ entry.error }}</p>
           </div>
         </div>
@@ -204,6 +231,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { getMeterBatchContext, upsertMeterRecord, type MeterContextRecord, type RoomView } from '../api/rental'
 import ConfirmDialog from './ConfirmDialog.vue'
+import DateField from './DateField.vue'
 import Modal from './Modal.vue'
 import RoomSelect from './RoomSelect.vue'
 import { toast } from '../utils/toast'
@@ -276,6 +304,8 @@ interface MeterBaseline {
 }
 
 const period = ref('')
+const appliedPeriod = ref('')
+const pendingPeriod = ref('')
 const meterType = ref<MeterKey | ''>('')
 const pendingType = ref<MeterKey | ''>('')
 const selectedRoomId = ref(0)
@@ -375,6 +405,12 @@ const roomHint = computed(() => {
   const existing = currentByRoom.value[room.id]
   return existing ? '本期已有 ' + formatValue(existing[key], key) : ''
 })
+const selectedPreviousReadAt = computed(() => {
+  const room = activeRoom.value
+  const key = meterType.value
+  if (!room || !key) return ''
+  return previousReadAt(room.id)
+})
 const canSave = computed(() => {
   const hasBelowDraft = !!belowBaselineDraft.value && !isActiveBelowConfirmed.value
   return meterTypes.value.length > 0 && rooms.value.length > 0 && !loadError.value
@@ -435,6 +471,19 @@ function baselineFor(roomId: number, key: MeterKey, room?: RoomView | null): Met
 
 function entryBaselineLabel(entry: StagedEntry): string {
   return baselineFor(entry.roomId, entry.meter)?.label ?? ''
+}
+
+// 上期记录自带的抄表日期（YYYY-MM-DD）；没有上期记录返回空串，有记录但旧数据没填日期显示「未填」。
+function previousReadAt(roomId: number): string {
+  const rec = previousByRoom.value[roomId]
+  if (!rec) return ''
+  const raw = (rec.read_at || '').trim()
+  if (!raw) return '未填'
+  return raw.slice(0, 10)
+}
+
+function entryPreviousReadAt(entry: StagedEntry): string {
+  return previousReadAt(entry.roomId)
 }
 
 function entryBelowText(entry: StagedEntry): string {
@@ -568,6 +617,8 @@ async function loadContext() {
 function resetForOpen() {
   clearBelowConfirmState()
   period.value = validPeriod(props.initialPeriod) ? props.initialPeriod : previousMonth()
+  appliedPeriod.value = period.value
+  pendingPeriod.value = ''
   meterType.value = defaultMeterType()
   pendingType.value = ''
   selectedRoomId.value = 0
@@ -590,6 +641,7 @@ watch(() => props.modelValue, (open) => {
     loadToken++
     clearBelowConfirmState()
     pendingType.value = ''
+    pendingPeriod.value = ''
     return
   }
   void openModal()
@@ -621,6 +673,55 @@ function applyMeterType(key: MeterKey) {
   saveError.value = ''
   result.value = null
   if (selectedRoomId.value) focusReading()
+}
+
+function clearStagedForPeriod() {
+  clearBelowConfirmState()
+  pendingType.value = ''
+  entries.value = []
+  selectedRoomId.value = 0
+  readingText.value = ''
+  activeError.value = ''
+  saveError.value = ''
+  result.value = null
+}
+
+async function applyPeriod(next: string) {
+  pendingPeriod.value = ''
+  appliedPeriod.value = next
+  clearStagedForPeriod()
+  await loadContext()
+}
+
+async function onPeriodChange(next: string) {
+  if (saving.value || loading.value) {
+    period.value = appliedPeriod.value
+    return
+  }
+  if (!validPeriod(next)) {
+    period.value = appliedPeriod.value
+    return
+  }
+  if (next === appliedPeriod.value) return
+  if (entries.value.length > 0) {
+    // 恢复显示原账期，等用户在确认条里明确选择后再切。
+    period.value = appliedPeriod.value
+    pendingPeriod.value = next
+    return
+  }
+  await applyPeriod(next)
+}
+
+function cancelPendingPeriod() {
+  pendingPeriod.value = ''
+  period.value = appliedPeriod.value
+}
+
+async function confirmSwitchPeriod() {
+  if (!pendingPeriod.value || saving.value) return
+  const next = pendingPeriod.value
+  period.value = next
+  await applyPeriod(next)
 }
 
 function clearSaveMessages() {

@@ -201,6 +201,8 @@ try {
   check('回车自动跳到下一间未录房间并聚焦读数框', focusAfterNext === '当前表种读数', focusAfterNext)
   check('下一间读数框为空', (await dInput.inputValue()) === '')
   check('下一间提示上期读数', normalized(await dModal.innerText()).includes('上期 50.00 吨'))
+  const prevReadAtText = prevPeriod + '-20'
+  check('上期读数旁显示上期抄表时间', normalized(await dModal.innerText()).includes('上期抄表 ' + prevReadAtText), normalized(await dModal.innerText()).slice(0, 600))
 
   // 等于上期允许；小于上期先只提示、不写入已录，等回车/下一间/切房/保存时弹双按钮确认框
   await dInput.fill('50')
@@ -374,6 +376,45 @@ try {
   await dModal.getByRole('button', { name: '取消', exact: true }).click()
   await desktop.waitForFunction(() => !document.querySelector('.modal-panel'), null, { timeout: 5000 })
 
+  // 第三轮补充：右上角账期可选择（回退一个月再切回），切换后重载该账期本期/上期数据；已录条目切换前确认
+  await desktop.getByRole('button', { name: '连续抄表', exact: true }).click()
+  await waitModalReady(desktop)
+  const periodBtn = dModal.locator('button[aria-label="选择账期"]')
+  check('右上角账期是可选择的月份控件并显示当前账期', (await periodBtn.isVisible()) && normalized(await periodBtn.innerText()).includes(period), await periodBtn.innerText())
+  const pickPeriod = async (label) => {
+    await periodBtn.click()
+    await desktop.locator('button[aria-label="' + label + '"]').click()
+    await desktop.getByRole('button', { name: '设置', exact: true }).click()
+  }
+  const waitPeriod = async (value) => {
+    await desktop.waitForFunction((p) => document.querySelector('.modal-panel button[aria-label="选择账期"]')?.innerText.includes(p), value, { timeout: 8000 })
+    await dModal.locator('button[role="combobox"][aria-label="选择房号"]:not([disabled])').waitFor({ timeout: 8000 })
+    await desktop.waitForTimeout(200)
+  }
+  await pickPeriod('月减一')
+  await waitPeriod(prevPeriod)
+  await chooseRoom(desktop, dModal, roomNoA102)
+  await desktop.waitForFunction(() => document.querySelector('.modal-panel')?.innerText.includes('本期已有 50.00 吨'), null, { timeout: 5000 })
+  check('切换账期后重新加载该账期的本期记录', normalized(await dModal.innerText()).includes('本期已有 50.00 吨'), normalized(await dModal.innerText()).slice(0, 500))
+  await dInput.fill('55')
+  await waitOuterText(desktop, '已录 1 间')
+  await pickPeriod('月加一')
+  await waitOuterText(desktop, '切换账期为 ' + period + ' 会清空已录入的 1 条读数')
+  check('有已录条目切换账期先确认且账期仍保持原值', normalized(await periodBtn.innerText()).includes(prevPeriod) && normalized(await dModal.innerText()).includes('已录 1 间'), normalized(await dModal.innerText()).slice(0, 500))
+  await dModal.getByRole('button', { name: '暂不切换', exact: true }).click()
+  check('暂不切换后账期与已录均保留', normalized(await periodBtn.innerText()).includes(prevPeriod) && normalized(await dModal.innerText()).includes('已录 1 间') && !normalized(await dModal.innerText()).includes('会清空已录入'))
+  await pickPeriod('月加一')
+  await waitOuterText(desktop, '切换账期为 ' + period + ' 会清空已录入的 1 条读数')
+  await dModal.getByRole('button', { name: '清空并切换', exact: true }).click()
+  await waitPeriod(period)
+  const afterPeriodSwitch = normalized(await dModal.innerText())
+  check('确认清空并切换后账期更新、已录列表清空', normalized(await periodBtn.innerText()).includes(period) && afterPeriodSwitch.includes('已录 0 间'), afterPeriodSwitch.slice(0, 400))
+  await chooseRoom(desktop, dModal, roomNoA102)
+  await desktop.waitForFunction((t) => document.querySelector('.modal-panel')?.innerText.includes(t), '上期抄表 ' + prevReadAtText, { timeout: 5000 }).catch(() => {})
+  check('切回原账期后上期抄表时间重新显示', normalized(await dModal.innerText()).includes('上期抄表 ' + prevReadAtText), normalized(await dModal.innerText()).slice(0, 500))
+  await dModal.getByRole('button', { name: '取消', exact: true }).click()
+  await desktop.waitForFunction(() => !document.querySelector('.modal-panel'), null, { timeout: 5000 })
+
   // 第四轮：部分失败时保留失败条目并可修正重试
   await desktop.getByRole('button', { name: '连续抄表', exact: true }).click()
   await waitModalReady(desktop)
@@ -487,6 +528,7 @@ try {
     const select = panel?.querySelector('button[role="combobox"][aria-label="选择房号"]')
     const input = panel?.querySelector('input[aria-label="当前表种读数"]')
     const confirm = [...(panel?.querySelectorAll('button') || [])].find((b) => (b.innerText || '').includes('确定保存'))
+    const period = panel?.querySelector('button[aria-label="选择账期"]')
     const rect = (el) => el ? el.getBoundingClientRect().toJSON() : null
     return {
       panelSw: panel?.scrollWidth || 0, panelCw: panel?.clientWidth || 0,
@@ -494,12 +536,15 @@ try {
       selectFont: select ? parseFloat(getComputedStyle(select).fontSize) : 0,
       inputFont: input ? parseFloat(getComputedStyle(input).fontSize) : 0,
       selectRect: rect(select), inputRect: rect(input), confirmRect: rect(confirm), panelRect: rect(panel),
+      periodText: period?.innerText || '', periodSw: period?.scrollWidth || 0, periodCw: period?.clientWidth || 0,
+      periodRect: rect(period),
     }
   })
   check('手机端连续抄表弹窗无横向溢出', mMetrics.panelSw <= mMetrics.panelCw + 1 && mMetrics.docSw <= mMetrics.docCw + 1, JSON.stringify({ panelSw: mMetrics.panelSw, panelCw: mMetrics.panelCw, docSw: mMetrics.docSw, docCw: mMetrics.docCw }))
   check('手机端输入框与下拉字号不小于 16px', mMetrics.selectFont >= 16 && mMetrics.inputFont >= 16, JSON.stringify({ selectFont: mMetrics.selectFont, inputFont: mMetrics.inputFont }))
   check('手机端房号选择在左、读数框在右且同一行', mMetrics.selectRect && mMetrics.inputRect && mMetrics.inputRect.left > mMetrics.selectRect.left && Math.abs(mMetrics.inputRect.top - mMetrics.selectRect.top) <= 2, JSON.stringify({ s: mMetrics.selectRect, i: mMetrics.inputRect }))
   check('手机端确定保存按钮完整落在视口内', mMetrics.confirmRect && mMetrics.confirmRect.bottom <= 667 && mMetrics.confirmRect.right <= 375, JSON.stringify(mMetrics.confirmRect))
+  check('手机端右上角账期控件完整显示且不截断', mMetrics.periodText.includes(period) && mMetrics.periodSw <= mMetrics.periodCw + 1 && mMetrics.periodRect && mMetrics.periodRect.right <= 375, JSON.stringify({ text: mMetrics.periodText, sw: mMetrics.periodSw, cw: mMetrics.periodCw, rect: mMetrics.periodRect }))
   await mobile.screenshot({ path: path.join(OUT, '03-quick-meter-mobile.png') })
 
   await mModal.getByRole('button', { name: '确定保存 2 间', exact: true }).click()
