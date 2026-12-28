@@ -366,15 +366,19 @@ type Bill struct {
 	// 该账单全部收款流水按「填了实收取实收、未填取入账」求和，由读取接口现算、不落库；
 	// 等于 paid_amount 时前端不加行，老单据外观与历史数据完全不变。
 	ActualReceived float64 `gorm:"-" json:"actual_received"`
-	TenantName     string  `json:"tenant_name"`
-	Rent           float64 `json:"rent"`
-	WaterLast      float64 `json:"water_last"`
-	WaterNow       float64 `json:"water_now"`
-	ElecLast       float64 `json:"elec_last"`
-	ElecNow        float64 `json:"elec_now"`
-	GasLast        float64 `json:"gas_last"`
-	GasNow         float64 `json:"gas_now"`
-	PayCycle       string  `gorm:"default:monthly" json:"pay_cycle"` // 开票快照：monthly 月付 / quarterly 季付
+	// ReadAt 实际抄表日期（YYYY-MM-DD）：读取单据/详情时按 (台账, 房间, 账期)
+	// 从抄表台账 meter_records.read_at 回填，不落账单表，也不用 created_at 冒充。
+	// 房东可能 12 月 1 日上门抄表、12 月 5 日才录入，收据要显示实际抄表日。
+	ReadAt     string  `gorm:"-" json:"read_at"`
+	TenantName string  `json:"tenant_name"`
+	Rent       float64 `json:"rent"`
+	WaterLast  float64 `json:"water_last"`
+	WaterNow   float64 `json:"water_now"`
+	ElecLast   float64 `json:"elec_last"`
+	ElecNow    float64 `json:"elec_now"`
+	GasLast    float64 `json:"gas_last"`
+	GasNow     float64 `json:"gas_now"`
+	PayCycle   string  `gorm:"default:monthly" json:"pay_cycle"` // 开票快照：monthly 月付 / quarterly 季付
 
 	// CycleBilling 开票快照：这张单是否按「整单一个缴费周期」出的（见
 	// Tenant.CycleBilling）。为 true 时包月水费按周期月数计，覆盖区间恒为

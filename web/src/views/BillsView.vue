@@ -1765,7 +1765,10 @@ async function persistEdit() {
   saving.value = true
   editError.value = ''
   try {
-    const res = await updateBill(f.id, f)
+    // 账单编辑弹窗不维护抄表日期；响应里带回的 read_at 是展示用派生值，
+    // 不能随整张表单回传成更新指令，避免误改抄表台账。
+    const { read_at: _readAt, ...payload } = f
+    const res = await updateBill(f.id, payload)
     if (res.data?.code === 0) {
       showEdit.value = false
       await load(page.value)

@@ -327,6 +327,7 @@ export function buildBillFieldValues(ctx: BillTemplateContext): Record<string, s
     issue_date: todayString(),
 
     period,
+    read_at: (bill.read_at || '').trim() || '—',
     period_label: periodLabel,
     period_year: periodYear,
     period_month: periodMonth,

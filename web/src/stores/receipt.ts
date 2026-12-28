@@ -7,6 +7,7 @@ export const receiptFieldDefs = [
   { key: 'period', label: '账期' },
   { key: 'cycle', label: '缴费周期' },
   { key: 'coverage', label: '计租区间' },
+  { key: 'read_at', label: '抄表日期' },
   { key: 'issue_date', label: '开票日期' },
   { key: 'paid', label: '已收金额' },
   { key: 'outstanding', label: '欠缴 / 状态' },

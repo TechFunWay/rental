@@ -61,6 +61,7 @@ export const BILL_TEMPLATE_FIELDS: BillTemplateFieldDef[] = [
   { key: 'period_year', label: '账期年份', group: '账单基本信息', hint: '如 2026' },
   { key: 'period_month', label: '账期月份', group: '账单基本信息', hint: '如 12' },
   { key: 'coverage', label: '计租区间', group: '账单基本信息', hint: '如 2026-12-01 至 2026-12-31' },
+  { key: 'read_at', label: '抄表日期', group: '账单基本信息', hint: '实际抄表/记读数日期（非录入时间）；未填显示 —' },
   { key: 'coverage_start', label: '计租开始日期', group: '账单基本信息', hint: '如 2026-12-01' },
   { key: 'coverage_end', label: '计租结束日期', group: '账单基本信息', hint: '如 2026-12-31' },
   { key: 'billing_months', label: '计费月数', group: '账单基本信息', hint: '本张账单覆盖的月数' },

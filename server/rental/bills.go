@@ -1432,6 +1432,12 @@ func handleBillReceipts(db *gorm.DB) gin.HandlerFunc {
 		for i := range bills {
 			bills[i].Community = communityByRoom[bills[i].RoomID]
 		}
+		// 抄表日期来自抄表台账（batch 一次补齐，避免 500 张单据逐张查库）。
+		billPtrs := make([]*Bill, len(bills))
+		for i := range bills {
+			billPtrs[i] = &bills[i]
+		}
+		fillBillReadAt(db, billPtrs)
 
 		// 单据显示实收：一次按账单分组求和，避免逐张查询（500 张上限）。
 		receiptBillIDs := make([]uint, 0, len(bills))
@@ -1653,6 +1659,7 @@ func handleBillDetail(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		fillBillReadAt(db, []*Bill{bill})
 		if bill.ReceiptSettings == nil {
 			bill.ReceiptSettings = snapshotBillReceiptSettings(db, bill, c.GetUint("userID"))
 		}

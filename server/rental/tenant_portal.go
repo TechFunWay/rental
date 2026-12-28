@@ -619,6 +619,7 @@ func portalBill(db *gorm.DB, c *gin.Context, t *Tenant) (*Bill, bool) {
 		response.ErrorNotFound(c, "账单不存在")
 		return nil, false
 	}
+	fillBillReadAt(db, []*Bill{&bill})
 	portalBillDisplayTenantName(&bill, t)
 	bill.TenantContacts = tenantContactsForPortal(bill.TenantContacts, t.ID)
 	return &bill, true

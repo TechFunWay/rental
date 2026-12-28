@@ -447,6 +447,11 @@ export interface Bill {
   receipt_settings?: ReceiptSettings | null
   /** 开票时快照的开单人显示名；老账单为空 */
   issuer_name?: string
+  /**
+   * 实际抄表日期（YYYY-MM-DD）：读取单据/详情时从抄表台账 read_at 回填，
+   * 不是账单创建时间；可能 12-01 抄表、12-05 才录入。未填为空串。
+   */
+  read_at?: string
   tenant_name: string
   rent: number
   water_last: number

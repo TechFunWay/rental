@@ -21,7 +21,7 @@
             <div v-if="show('issuer') && bill.issuer_name" class="receipt-item"><span class="receipt-label">开单人</span><span class="receipt-value font-semibold">{{ bill.issuer_name }}</span></div>
           </div>
           <!-- 日期区域独立成网格：标签列与值列自动按最长内容撑宽，整组靠右并留出右边距。 -->
-          <div v-if="show('period') || show('coverage') || show('issue_date')" class="receipt-dates">
+          <div v-if="show('period') || show('coverage') || show('read_at') || show('issue_date')" class="receipt-dates">
             <template v-if="show('period')">
               <span class="receipt-label">账期</span><span class="receipt-value receipt-date-value tabular-nums">{{ bill.period }}</span>
             </template>
@@ -29,6 +29,10 @@
                  钱覆盖哪几天，季付/年付尤其容易扯皮，所以把自然日起止写清楚。 -->
             <template v-if="show('coverage')">
               <span class="receipt-label">计租区间</span><span class="receipt-value receipt-date-value tabular-nums">{{ periodRange }}</span>
+            </template>
+            <!-- 抄表日期（实际抄表/记读数那天，来自抄表台账 read_at，不是录入/创建时间） -->
+            <template v-if="show('read_at')">
+              <span class="receipt-label">抄表日期</span><span class="receipt-value receipt-date-value tabular-nums">{{ bill.read_at || '—' }}</span>
             </template>
             <template v-if="show('issue_date')">
               <span class="receipt-label">开票日期</span><span class="receipt-value receipt-date-value tabular-nums">{{ today }}</span>

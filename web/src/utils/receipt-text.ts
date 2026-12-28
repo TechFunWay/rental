@@ -79,6 +79,8 @@ export function billToText(bill: Bill, items: ReceiptItems, property?: PropertyM
   // 哪几天，季付/年付对账时不必再自己数月份。
   const range = coveredDateRange(bill.period, bill.pay_cycle, bill.coverage_end, bill.coverage_start)
   if (range && show('coverage')) lines.push(`计租区间：${range}`)
+  // 抄表日期与 HTML 单据同源：取抄表台账回填的实际抄表日期，未填显示 —，不用创建时间。
+  if (show('read_at')) lines.push(`抄表日期：${bill.read_at || '—'}`)
   if (configured && show('issue_date')) lines.push(`开票日期：${todayDate()}`)
   if (show('issuer', false) && snapshot.issuer_name) lines.push(`开单人：${snapshot.issuer_name}`)
   if (configured) {

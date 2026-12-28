@@ -31,7 +31,7 @@ const (
 )
 
 var receiptFieldKeys = []string{
-	"tenant", "period", "cycle", "coverage", "issue_date", "paid", "outstanding",
+	"tenant", "period", "cycle", "coverage", "read_at", "issue_date", "paid", "outstanding",
 	"issuer", "remark", "contact", "signature", "readings", "unit_price",
 }
 
