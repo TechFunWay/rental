@@ -2116,6 +2116,8 @@ export interface BillTemplateSummary {
   ledger_id: number
   name: string
   description: string
+  /** 模板纸张：a4 / a5，预览、单据弹窗与 PDF 共用。旧模板缺省按 a4。 */
+  paper?: 'a4' | 'a5'
   is_default: boolean
   created_at: string
   updated_at: string
@@ -2128,6 +2130,7 @@ export interface BillTemplateDetail extends BillTemplateSummary {
 export interface BillTemplateInput {
   name: string
   description: string
+  paper: 'a4' | 'a5'
   content: string
   is_default: boolean
 }

@@ -101,13 +101,14 @@
           当前为示例账单数据预览；在收费单据里套用本模板后，会替换为真实账单的房号、租户、费用与金额。
         </p>
         <div class="rounded-xl bg-muted/40 dark:bg-surface/30 border border-border/60 p-2.5 sm:p-4 overflow-x-auto">
-          <div class="max-w-[794px] mx-auto">
+          <div class="mx-auto" :style="{ maxWidth: previewPaperWidth + 'px' }">
             <BillTemplateReceipt
               v-if="!previewIsBlank"
               :content="previewTemplate.content"
               :bill="previewSample.bill"
               :property="previewSample.property"
               :items="previewSample.items"
+              :paper="previewPaper"
               :print-stage="false"
             />
             <div v-else class="rounded-2xl bg-white text-sm text-gray-400 text-center py-12">模板正文为空，暂时没有可预览的内容</div>
@@ -146,6 +147,7 @@ import {
 import { useLedgerStore } from '../stores/ledger'
 import { serverErrorMessage } from '../utils/apiError'
 import { isBlankBillTemplateHTML, sampleBillTemplateContext } from '../utils/bill-template'
+import { billTemplatePaperWidth, normalizeBillTemplatePaper } from '../utils/receiptPaper'
 import { toast } from '../utils/toast'
 
 const router = useRouter()
@@ -164,6 +166,8 @@ const previewError = ref('')
 const previewTemplate = ref<BillTemplateDetail | null>(null)
 const previewTitle = ref('模板预览')
 const previewSample = sampleBillTemplateContext()
+const previewPaper = computed(() => normalizeBillTemplatePaper(previewTemplate.value?.paper))
+const previewPaperWidth = computed(() => billTemplatePaperWidth(previewPaper.value))
 let previewId = 0
 let previewName = ''
 let previewToken = 0

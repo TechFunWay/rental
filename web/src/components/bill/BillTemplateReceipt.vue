@@ -1,8 +1,13 @@
 <template>
   <!-- 自定义账单模板渲染结果：与默认收费单据一样支持弹窗预览、打印暂存与 PDF 离屏渲染 -->
-  <div ref="receiptEl" class="bill-template-receipt receipt-wrap" :class="{ 'receipt-pdf-mode': pdf }">
+  <div
+    ref="receiptEl"
+    class="bill-template-receipt receipt-wrap"
+    :class="{ 'receipt-pdf-mode': pdf }"
+    :style="{ maxWidth: paperWidth + 'px' }"
+  >
     <div class="receipt surface rounded-2xl">
-      <div class="bill-template-body px-4 py-5 sm:px-6 sm:py-7" v-html="renderedHTML"></div>
+      <div class="bill-template-body" v-html="renderedHTML"></div>
     </div>
   </div>
 </template>
@@ -12,6 +17,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Bill, PropertyMeta } from '../../api/rental'
 import { appendPrintPageHandle, type PrintPageHandle } from '../../utils/print-root'
 import { renderBillTemplate, type BillTemplateItem } from '../../utils/bill-template'
+import { billTemplatePaperWidth, normalizeBillTemplatePaper, type BillTemplatePaper } from '../../utils/receiptPaper'
 
 const props = withDefaults(defineProps<{
   content: string
@@ -21,11 +27,15 @@ const props = withDefaults(defineProps<{
   /** 是否把自身克隆进 #print-root 供 Ctrl+P 打印；PDF/批量渲染台传 false */
   printStage?: boolean
   pdf?: boolean
+  /** 模板纸张：预览、单据弹窗、PDF 使用同一固定宽度画布，不随容器宽度漂移 */
+  paper?: BillTemplatePaper
 }>(), {
+  paper: 'a4',
   // Boolean prop 未显式传入时 Vue 会归一化为 false；显式默认 true 才能在弹窗/批量预览里挂打印暂存。
   printStage: true,
 })
 
+const paperWidth = computed(() => billTemplatePaperWidth(normalizeBillTemplatePaper(props.paper)))
 const renderedHTML = computed(() => renderBillTemplate(props.content, {
   bill: props.bill,
   property: props.property,
@@ -51,10 +61,21 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 自定义模板按「白纸黑字」渲染：用户设置的标题、颜色、对齐、表格在预览、打印与 PDF 三处保持一致。 */
+/* 固定纸张画布：模板编辑预览、单据弹窗与 PDF 都是同一像素宽度与同一内边距，
+   不再跟随弹窗宽度或响应式断点变化（粉丝反馈三处单据编号/计租区间位置不一致的根因）。 */
+.bill-template-receipt {
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+}
 .bill-template-receipt .receipt {
   background: #fff !important;
   color: #111 !important;
   border-color: #e5e7eb !important;
+}
+.bill-template-receipt.receipt-pdf-mode {
+  max-width: none !important;
+  margin: 0;
 }
 .bill-template-receipt.receipt-pdf-mode .receipt {
   box-shadow: none !important;
@@ -62,11 +83,18 @@ onBeforeUnmount(() => {
   border: none !important;
 }
 .bill-template-body {
+  padding: 28px 24px;
   color: #111;
   font-size: 13px;
   line-height: 1.65;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.bill-template-body :deep(.bill-item-note) {
+  margin-top: 2px;
+  color: #6b7280;
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 .bill-template-body :deep(h1),
 .bill-template-body :deep(h2),
@@ -129,6 +157,20 @@ onBeforeUnmount(() => {
 }
 .bill-template-body :deep(.bill-items-table) {
   margin: 10px 0;
+}
+/* 分列明细 6 列：窄屏（手机）只在表格自身内部横向滚动，不撑破页面、不把金额挤成多行。 */
+.bill-template-body :deep(.bill-items-detail-scroll) {
+  margin: 10px 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.bill-template-body :deep(.bill-items-detail-scroll .bill-items-table) {
+  min-width: 430px;
+  margin: 0;
+}
+.bill-template-body :deep(.bill-items-detail-scroll th),
+.bill-template-body :deep(.bill-items-detail-scroll td) {
+  white-space: nowrap;
 }
 .bill-template-body :deep(a) {
   color: #1d4ed8;

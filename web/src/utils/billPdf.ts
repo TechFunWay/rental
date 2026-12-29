@@ -1,4 +1,5 @@
 import type { ReceiptEntry } from '../api/rental'
+import type { BillTemplatePaper } from './receiptPaper'
 
 export function billPdfFilename(entry: ReceiptEntry): string {
   const bill = entry.bill
@@ -17,7 +18,7 @@ export function sanitizeFilename(value: string): string {
     .slice(0, 120)
 }
 
-export async function elementToPdfBlob(element: HTMLElement): Promise<Blob> {
+export async function elementToPdfBlob(element: HTMLElement, paper: BillTemplatePaper = 'a4'): Promise<Blob> {
   const { default: html2pdf } = await import('html2pdf.js')
   await document.fonts?.ready
   // PDF 一律白底深字。html2canvas 不走 @media print 的强制白底规则，暗色主题下
@@ -30,8 +31,9 @@ export async function elementToPdfBlob(element: HTMLElement): Promise<Blob> {
       margin: 0,
       filename: 'bill.pdf',
       image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false, windowWidth: 794 },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      // 画布宽度与 PDF 纸张同口径：A4=794px、A5=559px（96dpi）。
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false, windowWidth: element.offsetWidth || 794 },
+      jsPDF: { unit: 'mm', format: paper === 'a5' ? 'a5' : 'a4', orientation: 'portrait' },
     }).from(element).outputPdf('blob')
   } finally {
     if (wasDark) root.classList.add('dark')

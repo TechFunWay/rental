@@ -8,6 +8,7 @@
 //	<span class="bill-field" data-field="key" contenteditable="false">【标签】</span>
 //	<div class="bill-table" data-field="items_table" contenteditable="false">【费用明细表】</div>
 //	<div class="bill-table" data-field="items_paid_table" contenteditable="false">【费用明细表（含已收/欠缴）】</div>
+//	<div class="bill-table" data-field="items_detail_table" contenteditable="false">【费用明细表（分列读数）】</div>
 //
 // 改一处必须三处同步。
 package rental
@@ -19,9 +20,9 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
-// 允许的块级表格占位符；只认这两个 key，防止任意 data-field 透传。
+// 允许的块级表格占位符；只认白名单内的 key，防止任意 data-field 透传。
 var billTemplateTableFields = map[string]bool{
-	"items_table": true, "items_paid_table": true,
+	"items_table": true, "items_paid_table": true, "items_detail_table": true,
 }
 
 var billTemplateDropWithContent = map[string]bool{

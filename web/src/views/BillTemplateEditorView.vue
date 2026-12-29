@@ -31,7 +31,7 @@
     <template v-else>
       <!-- 模板基本信息 -->
       <div class="surface rounded-2xl p-3.5 sm:p-4 space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_210px] gap-3">
           <div class="min-w-0">
             <label class="text-xs font-semibold text-muted-foreground block mb-1.5" for="bill-template-name">模板名称 *</label>
             <input
@@ -55,6 +55,18 @@
               :disabled="!canEdit"
               autocomplete="off"
             />
+          </div>
+          <div class="min-w-0">
+            <label class="text-xs font-semibold text-muted-foreground block mb-1.5" for="bill-template-paper">纸张大小 *</label>
+            <select
+              id="bill-template-paper"
+              v-model="paper"
+              class="input-field"
+              :disabled="!canEdit"
+            >
+              <option v-for="p in billTemplatePapers" :key="p.value" :value="p.value">{{ p.label }}</option>
+            </select>
+            <p class="mt-1 text-[11px] text-muted-foreground leading-relaxed">模板预览、单据弹窗与保存 PDF 都按这张纸输出，三处版式保持一致。</p>
           </div>
         </div>
         <label class="flex items-start gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -122,7 +134,7 @@
                   :key="field.key"
                   type="button"
                   class="field-chip"
-                  :class="field.key === 'items_table' || field.key === 'items_paid_table' ? 'field-chip-primary' : ''"
+                  :class="(BILL_TEMPLATE_TABLE_FIELDS as readonly string[]).includes(field.key) ? 'field-chip-primary' : ''"
                   :title="field.hint"
                   :disabled="!canEdit"
                   @mousedown.prevent
@@ -141,16 +153,17 @@
             <h2 class="text-sm font-semibold text-foreground">实时预览</h2>
             <p class="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">这里是示例账单数据；在收费单据里选择本模板后，会套用真实账单的房号、租户、费用与金额。</p>
           </div>
-          <span class="text-[11px] text-muted-foreground">A4 / 单据样式预览</span>
+          <span class="text-[11px] text-muted-foreground">{{ billTemplatePaperLabel(paper) }} / 单据样式预览</span>
         </div>
         <div class="rounded-xl bg-muted/40 dark:bg-surface/30 border border-border/60 p-2.5 sm:p-4 overflow-x-auto">
-          <div class="max-w-[794px] mx-auto">
+          <div class="mx-auto" :style="{ maxWidth: billTemplatePaperWidth(paper) + 'px' }">
             <BillTemplateReceipt
               v-if="!contentIsBlank"
               :content="content"
               :bill="sample.bill"
               :property="sample.property"
               :items="sample.items"
+              :paper="paper"
               :print-stage="false"
             />
             <div v-else class="rounded-2xl bg-white text-sm text-gray-400 text-center py-12">模板正文为空，左侧输入内容后这里会实时预览</div>
@@ -162,6 +175,7 @@
         <p>· 「费用明细表」按账单实际项目自动生成表格（包含自定义收费项目，设置了「单据不单列」的项目会合并为「其他费用」）；「费用明细表（含已收/欠缴）」额外按项目列出应收、已收、欠缴与合计。</p>
         <p>· 金额字段只输出数字（如 1500.00），需要 ￥ 可在正文里直接写；「应缴金额大写」输出如「壹仟伍佰元整」。</p>
         <p>· 模板只影响预览、打印与 PDF 的排版，不会改动任何账单数据；删除模板也不影响已生成的账单。</p>
+        <p>· 「费用明细表（分列读数）」与系统默认收费单据的明细表同款：项目、上月读数、本月读数、用量、单价、金额分列；是否显示读数/单价列沿用该账单的单据字段设置。</p>
       </div>
     </template>
 
@@ -193,11 +207,19 @@ import BillRichEditor from '../components/bill/BillRichEditor.vue'
 import BillTemplateReceipt from '../components/bill/BillTemplateReceipt.vue'
 import { createBillTemplate, getBillTemplate, updateBillTemplate } from '../api/rental'
 import { useLedgerStore } from '../stores/ledger'
+import {
+  billTemplatePaperLabel,
+  billTemplatePaperWidth,
+  billTemplatePapers,
+  normalizeBillTemplatePaper,
+  type BillTemplatePaper,
+} from '../utils/receiptPaper'
 import { serverErrorCode, serverErrorMessage } from '../utils/apiError'
 import { toast } from '../utils/toast'
 import {
   BILL_TEMPLATE_FIELDS,
   BILL_TEMPLATE_FIELD_GROUPS,
+  BILL_TEMPLATE_TABLE_FIELDS,
   STARTER_BILL_TEMPLATE_CONTENT,
   billFieldPlaceholderHTML,
   countBillTemplatePlaceholders,
@@ -219,6 +241,7 @@ const templateId = computed(() => {
 
 const name = ref('')
 const description = ref('')
+const paper = ref<BillTemplatePaper>('a4')
 const isDefault = ref(false)
 const content = ref(STARTER_BILL_TEMPLATE_CONTENT)
 const loading = ref(!isNew.value)
@@ -232,7 +255,7 @@ let leaveResolver: ((allow: boolean) => void) | null = null
 const baselineSignature = ref('')
 
 function formSignature(): string {
-  return JSON.stringify([name.value, description.value, isDefault.value, content.value])
+  return JSON.stringify([name.value, description.value, paper.value, isDefault.value, content.value])
 }
 
 function markBaseline() {
@@ -262,6 +285,7 @@ const isDirty = computed(() => canEdit.value && !loading.value && !loadError.val
 function resetFormState() {
   name.value = ''
   description.value = ''
+  paper.value = 'a4'
   isDefault.value = false
   content.value = STARTER_BILL_TEMPLATE_CONTENT
   formError.value = ''
@@ -295,6 +319,7 @@ async function loadTemplate() {
     }
     name.value = env.data.name || ''
     description.value = env.data.description || ''
+    paper.value = normalizeBillTemplatePaper(env.data.paper)
     content.value = env.data.content || STARTER_BILL_TEMPLATE_CONTENT
     isDefault.value = !!env.data.is_default
     markBaseline()
@@ -349,6 +374,7 @@ async function save() {
     const payload = {
       name: trimmedName,
       description: description.value.trim(),
+      paper: paper.value,
       content: content.value,
       is_default: isDefault.value,
     }

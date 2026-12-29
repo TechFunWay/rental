@@ -57,6 +57,7 @@ type BillTemplate struct {
 	LedgerID    uint      `gorm:"column:org_id;index;not null;default:0;uniqueIndex:idx_rental_bill_template_ledger_name,priority:1" json:"ledger_id"`
 	Name        string    `gorm:"size:80;not null;uniqueIndex:idx_rental_bill_template_ledger_name,priority:2" json:"name"`
 	Description string    `gorm:"size:300" json:"description"`
+	Paper       string    `gorm:"size:16;not null;default:'a4'" json:"paper"`
 	Content     string    `gorm:"type:text" json:"content"`
 	IsDefault   bool      `gorm:"default:false;index" json:"is_default"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -72,6 +73,7 @@ func init() {
 type billTemplatePayload struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Paper       string `json:"paper"`
 	Content     string `json:"content"`
 	IsDefault   bool   `json:"is_default"`
 }
@@ -81,6 +83,7 @@ type billTemplateSummary struct {
 	LedgerID    uint      `json:"ledger_id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
+	Paper       string    `json:"paper"`
 	IsDefault   bool      `json:"is_default"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -106,6 +109,7 @@ func billTemplateSummaryOf(tpl BillTemplate) billTemplateSummary {
 		LedgerID:    tpl.LedgerID,
 		Name:        tpl.Name,
 		Description: tpl.Description,
+		Paper:       normalizeBillTemplatePaper(tpl.Paper),
 		IsDefault:   tpl.IsDefault,
 		CreatedAt:   tpl.CreatedAt,
 		UpdatedAt:   tpl.UpdatedAt,
@@ -168,6 +172,7 @@ func handleBillTemplateDetail(db *gorm.DB) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		tpl.Paper = normalizeBillTemplatePaper(tpl.Paper)
 		response.Success(c, tpl)
 	}
 }
@@ -264,6 +269,7 @@ func handleBillTemplateDuplicate(db *gorm.DB) gin.HandlerFunc {
 				LedgerID:    tpl.LedgerID,
 				Name:        name,
 				Description: tpl.Description,
+				Paper:       normalizeBillTemplatePaper(tpl.Paper),
 				Content:     tpl.Content,
 				IsDefault:   false,
 			}
@@ -379,10 +385,36 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max])
 }
 
+// 账单模板只支持竖版 A4 / A5：这两种纸张在预览、单据弹窗与 PDF 中使用
+// 同一固定像素画布，保证三处版式一致；空白旧数据一律按 A4 兼容。
+const (
+	billTemplatePaperA4 = "a4"
+	billTemplatePaperA5 = "a5"
+)
+
+func normalizeBillTemplatePaper(paper string) string {
+	if strings.EqualFold(strings.TrimSpace(paper), billTemplatePaperA5) {
+		return billTemplatePaperA5
+	}
+	return billTemplatePaperA4
+}
+
+func parseBillTemplatePaper(paper string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(paper))
+	if trimmed == "" {
+		return billTemplatePaperA4, nil
+	}
+	if trimmed != billTemplatePaperA4 && trimmed != billTemplatePaperA5 {
+		return "", billTemplateValidationError{"纸张大小只支持 A4 或 A5"}
+	}
+	return trimmed, nil
+}
+
 // billTemplateInput 是校验、清洗后的规范化输入；与 HTTP 请求结构解耦，便于单测与复用。
 type billTemplateInput struct {
 	Name        string
 	Description string
+	Paper       string
 	Content     string
 	IsDefault   bool
 }
@@ -399,6 +431,10 @@ func normalizeBillTemplatePayload(req *billTemplatePayload) (billTemplateInput, 
 	if utf8.RuneCountInString(description) > billTemplateDescMaxRunes {
 		return billTemplateInput{}, billTemplateValidationError{"模板说明不能超过 " + strconv.Itoa(billTemplateDescMaxRunes) + " 个字"}
 	}
+	paper, err := parseBillTemplatePaper(req.Paper)
+	if err != nil {
+		return billTemplateInput{}, err
+	}
 	rawContent := strings.TrimSpace(req.Content)
 	if rawContent == "" {
 		return billTemplateInput{}, billTemplateValidationError{"模板正文不能为空"}
@@ -414,7 +450,7 @@ func normalizeBillTemplatePayload(req *billTemplatePayload) (billTemplateInput, 
 		return billTemplateInput{}, billTemplateValidationError{"模板正文不能为空"}
 	}
 	return billTemplateInput{
-		Name: name, Description: description, Content: content, IsDefault: req.IsDefault,
+		Name: name, Description: description, Paper: paper, Content: content, IsDefault: req.IsDefault,
 	}, nil
 }
 
@@ -448,6 +484,10 @@ func isBillTemplateDuplicateNameErr(err error) bool {
 // saveBillTemplate 校验并在同一事务里完成限额/重名检查与保存（新建与更新共用）；
 // 失败时已写出响应，返回 false。
 func saveBillTemplate(db *gorm.DB, c *gin.Context, tpl *BillTemplate, req *billTemplatePayload) bool {
+	// 旧客户端更新模板时不会回传 paper：沿用模板原有纸张，避免把 A5 模板默默降回 A4。
+	if tpl.ID > 0 && strings.TrimSpace(req.Paper) == "" {
+		req.Paper = tpl.Paper
+	}
 	input, err := normalizeBillTemplatePayload(req)
 	if err != nil {
 		respondBillTemplateWriteError(c, err, "保存账单模板失败")
@@ -485,6 +525,7 @@ func saveBillTemplate(db *gorm.DB, c *gin.Context, tpl *BillTemplate, req *billT
 		if creating {
 			tpl.Name = input.Name
 			tpl.Description = input.Description
+			tpl.Paper = input.Paper
 			tpl.Content = input.Content
 			tpl.IsDefault = input.IsDefault
 			return tx.Create(tpl).Error
@@ -494,6 +535,7 @@ func saveBillTemplate(db *gorm.DB, c *gin.Context, tpl *BillTemplate, req *billT
 			Updates(map[string]interface{}{
 				"name":        input.Name,
 				"description": input.Description,
+				"paper":       input.Paper,
 				"content":     input.Content,
 				"is_default":  input.IsDefault,
 				"updated_at":  time.Now(),

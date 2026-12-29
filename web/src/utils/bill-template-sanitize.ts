@@ -63,7 +63,7 @@ function cleanBillTemplateTree(parent: Node): void {
         if (!isField && !isTable) el.removeAttribute(attr.name)
       } else if (key === 'data-field') {
         const validKey = /^[A-Za-z0-9_]{1,40}$/.test(attr.value)
-        const validTable = !isTable || attr.value === 'items_table' || attr.value === 'items_paid_table'
+        const validTable = !isTable || attr.value === 'items_table' || attr.value === 'items_paid_table' || attr.value === 'items_detail_table'
         if (!(isField || isTable) || !validKey || !validTable) el.removeAttribute(attr.name)
       } else if (key === 'contenteditable') {
         if (!(isField || isTable) || attr.value.trim().toLowerCase() !== 'false') el.removeAttribute(attr.name)

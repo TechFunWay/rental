@@ -45,7 +45,7 @@ export const BILL_TEMPLATE_FIELD_GROUPS = [
   '备注与落款',
 ] as const
 
-export const BILL_TEMPLATE_TABLE_FIELDS = ['items_table', 'items_paid_table'] as const
+export const BILL_TEMPLATE_TABLE_FIELDS = ['items_table', 'items_detail_table', 'items_paid_table'] as const
 
 export const BILL_TEMPLATE_FIELDS: BillTemplateFieldDef[] = [
   // 抬头与编号
@@ -85,7 +85,8 @@ export const BILL_TEMPLATE_FIELDS: BillTemplateFieldDef[] = [
   { key: 'tenant_contacts', label: '居住人联系信息', group: '房源与租户', hint: '多行：姓名、电话、脱敏证件号' },
 
   // 费用明细与押金
-  { key: 'items_table', label: '费用明细表', group: '费用明细与押金', hint: '按账单实际项目自动生成整张明细表（推荐放这里）' },
+  { key: 'items_table', label: '费用明细表', group: '费用明细与押金', hint: '按账单实际项目自动生成整张明细表（项目、说明、金额）' },
+  { key: 'items_detail_table', label: '费用明细表（分列读数）', group: '费用明细与押金', hint: '与系统默认收费单据同款明细表：项目、上月读数、本月读数、用量、单价、金额分列展示' },
   { key: 'items_paid_table', label: '费用明细表（含已收/欠缴）', group: '费用明细与押金', hint: '按费用项目列出应收、已收与欠缴，含合计行' },
   { key: 'items_text', label: '费用明细文字清单', group: '费用明细与押金', hint: '多行纯文本费用项目与金额，适合简洁版式' },
   { key: 'fee_items_count', label: '费用项目数', group: '费用明细与押金', hint: '账单明细中单列的费用项目数量' },

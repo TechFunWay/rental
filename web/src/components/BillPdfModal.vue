@@ -87,6 +87,7 @@ import {
 import Modal from './Modal.vue'
 import BillPdfDocument from './BillPdfDocument.vue'
 import { billPdfFilename, downloadBlob, elementToPdfBlob } from '../utils/billPdf'
+import { normalizeBillTemplatePaper } from '../utils/receiptPaper'
 import { formatMoney } from '../utils/meterDisplay'
 import { serverErrorMessage } from '../utils/apiError'
 
@@ -269,7 +270,8 @@ async function generate() {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
       const element = pdfStage.value?.querySelector<HTMLElement>('.bill-pdf-document')
       if (!element) throw new Error('账单渲染失败')
-      const blob = await elementToPdfBlob(element)
+      const paper = currentTemplate.value ? normalizeBillTemplatePaper(currentTemplate.value.paper) : 'a4'
+      const blob = await elementToPdfBlob(element, paper)
       zip.file(fileList.value[i].name, blob)
       progress.value = i + 1
     }

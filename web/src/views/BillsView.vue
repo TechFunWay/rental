@@ -704,6 +704,7 @@
         <BillTemplateReceipt
           v-else-if="activeReceiptTemplate"
           :content="activeReceiptTemplate.content"
+          :paper="normalizeBillTemplatePaper(activeReceiptTemplate.paper)"
           :bill="receiptBill"
           :property="receiptProperty"
           :items="receiptItems"
@@ -711,8 +712,15 @@
         <RentalReceipt v-else :bill="receiptBill" :property="receiptProperty" :items="receiptItems" :settings="receiptSettings" />
         <div class="flex flex-wrap items-center justify-end gap-3 mt-4 print:hidden">
           <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span>单据纸张</span>
-            <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
+            <template v-if="activeReceiptTemplate">
+              <span>模板纸张</span>
+              <span class="text-foreground">{{ billTemplatePaperLabel(activeReceiptTemplate.paper) }}</span>
+              <RouterLink :to="{ name: 'BillTemplates' }" class="text-brand-600 dark:text-brand-300 hover:underline" @click="showReceipt = false">在模板设置中修改</RouterLink>
+            </template>
+            <template v-else>
+              <span>单据纸张</span>
+              <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
+            </template>
           </div>
           <button class="btn-ghost" @click="showReceipt = false">关闭</button>
           <button class="btn-ghost" :disabled="receiptTemplateLoading" @click="copyReceiptText">📋 复制文本</button>
@@ -772,9 +780,16 @@
           <span v-else-if="batchBills.length === 0" class="text-muted-foreground text-xs ml-1">区间内没有账单</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span>单据纸张</span>
-          <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
-          <span class="text-[11px]">（设置保存在本机）</span>
+          <template v-if="activeBatchTemplate">
+            <span>模板纸张</span>
+            <span class="text-foreground">{{ billTemplatePaperLabel(activeBatchTemplate.paper) }}</span>
+            <span class="text-[11px]">（随所选模板统一，在模板设置中修改）</span>
+          </template>
+          <template v-else>
+            <span>单据纸张</span>
+            <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
+            <span class="text-[11px]">（设置保存在本机）</span>
+          </template>
         </div>
         <div v-if="billTemplates.length || ledgerStore.canEdit('bills')" class="flex flex-wrap items-center gap-2">
           <label for="batch-template-select" class="text-xs text-muted-foreground shrink-0">单据样式</label>
@@ -812,8 +827,8 @@
     <!-- 批量打印层：预览全部单据，打印时每张一页（工具栏不参与打印） -->
     <div v-if="batchPrinting" class="batch-print fixed inset-0 z-50 overflow-auto bg-white">
       <div class="sticky top-0 z-10 flex items-center justify-end gap-2 px-4 py-2.5 bg-white border-b border-border shadow-sm">
-        <span class="text-xs text-muted-foreground mr-auto">共 {{ batchBills.length }} 张单据 · 纸张 {{ paperSummary(receiptPaper, customPaper) }}</span>
-        <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        <span class="text-xs text-muted-foreground mr-auto">共 {{ batchBills.length }} 张单据 · 纸张 {{ activeBatchTemplate ? billTemplatePaperLabel(activeBatchTemplate.paper) : paperSummary(receiptPaper, customPaper) }}</span>
+        <div v-if="!activeBatchTemplate" class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>纸张</span>
           <ReceiptPaperPicker v-model:paper="receiptPaper" v-model:custom="customPaper" @update:paper="onPaperChange" @update:custom="onPaperChange" />
         </div>
@@ -835,13 +850,14 @@
         <button class="btn-ghost !py-1.5 !px-3 text-xs" :disabled="batchTemplateLoading" @click="exportBatchText">⬇ 导出全部文本</button>
         <button class="btn-ghost !py-1.5 !px-3 text-xs" @click="batchPrinting = false">关闭</button>
       </div>
-      <div class="max-w-3xl mx-auto py-5 space-y-6">
+      <div class="max-w-[794px] mx-auto py-5 space-y-6">
         <div v-if="batchTemplateLoading" class="py-10 text-center text-sm text-muted-foreground">正在加载模板…</div>
         <template v-else>
           <div v-for="(r, i) in batchBills" :key="i" class="receipt-page">
             <BillTemplateReceipt
               v-if="activeBatchTemplate"
               :content="activeBatchTemplate.content"
+              :paper="normalizeBillTemplatePaper(activeBatchTemplate.paper)"
               :bill="r.bill"
               :property="batchProperty"
               :items="r.items"
@@ -932,7 +948,7 @@ import { amountInputStep, formatMeterNumber, meterInputStep, meterUnitSuffix } f
 import { copyPlainText } from '../utils/clipboard'
 import { paymentRoundingLabel, roundPaymentAmount } from '../utils/payment'
 import {
-  applyReceiptPaper, loadCustomPaper, loadReceiptPaper, paperSummary, saveReceiptPaper,
+  applyReceiptPaper, billTemplatePaperLabel, loadCustomPaper, loadReceiptPaper, normalizeBillTemplatePaper, paperSummary, saveReceiptPaper,
   type CustomPaper, type ReceiptPaper,
 } from '../utils/receiptPaper'
 import {
@@ -2005,7 +2021,8 @@ async function downloadReceiptPdf() {
     await nextTick()
     const element = receiptPdfStage.value?.querySelector<HTMLElement>('.bill-pdf-document')
     if (!element) throw new Error('单据渲染失败')
-    const blob = await elementToPdfBlob(element)
+    const paper = activeReceiptTemplate.value ? normalizeBillTemplatePaper(activeReceiptTemplate.value.paper) : 'a4'
+    const blob = await elementToPdfBlob(element, paper)
     downloadBlob(blob, billPdfFilename({ bill: receiptBill.value, items: receiptItems.value } as unknown as ReceiptEntry))
     toast('已保存 PDF')
   } catch (e: any) {
@@ -2098,6 +2115,22 @@ function onPaperChange() {
   // 立即重写 @page，让预览层的工具栏改动当场生效
   applyReceiptPaper(receiptPaper.value, customPaper.value)
 }
+
+// 自定义模板自带纸张大小（A4/A5）：模板加载或切换后同步本机 @page，
+// 让单据弹窗预览、下载 PDF 与浏览器打印都按模板纸张走，三处不再各用一套。
+function applyTemplatePaper(tpl: { paper?: string } | null | undefined) {
+  if (!tpl) return
+  const next = normalizeBillTemplatePaper(tpl.paper)
+  if (receiptPaper.value !== next) {
+    receiptPaper.value = next
+    saveReceiptPaper(next)
+  }
+  applyReceiptPaper(next, customPaper.value)
+}
+watch(() => activeReceiptTemplate.value?.id, () => applyTemplatePaper(activeReceiptTemplate.value))
+watch(() => activeBatchTemplate.value?.id, () => {
+  if (showBatchPrint.value || batchPrinting.value) applyTemplatePaper(activeBatchTemplate.value)
+})
 
 const showBatchPrint = ref(false)
 const batchLoading = ref(false)

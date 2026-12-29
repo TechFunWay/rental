@@ -146,3 +146,24 @@ export function paperSummary(p: ReceiptPaper, custom?: CustomPaper): string {
   const h = c.landscape ? c.width : c.height
   return `自定义 ${w}×${h}mm`
 }
+
+// 账单模板纸张：模板在预览、单据弹窗、PDF 三处共用同一张固定像素画布
+// （按 96dpi 换算的竖版宽度），不再随弹窗宽度或设备视口变化，避免版式漂移。
+export type BillTemplatePaper = 'a4' | 'a5'
+
+export const billTemplatePapers: { value: BillTemplatePaper; label: string; width: number }[] = [
+  { value: 'a4', label: 'A4 竖版（210×297mm）', width: 794 },
+  { value: 'a5', label: 'A5 竖版（148×210mm）', width: 559 },
+]
+
+export function normalizeBillTemplatePaper(paper: string | null | undefined): BillTemplatePaper {
+  return String(paper || '').trim().toLowerCase() === 'a5' ? 'a5' : 'a4'
+}
+
+export function billTemplatePaperWidth(paper: string | null | undefined): number {
+  return normalizeBillTemplatePaper(paper) === 'a5' ? 559 : 794
+}
+
+export function billTemplatePaperLabel(paper: string | null | undefined): string {
+  return normalizeBillTemplatePaper(paper) === 'a5' ? 'A5 竖版' : 'A4 竖版'
+}

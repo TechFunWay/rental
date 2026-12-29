@@ -438,6 +438,34 @@ interface TemplateItemRow {
   name: string
   detail: string
   amount: number
+  kind?: string
+  isReading?: boolean
+  lastText?: string
+  nowText?: string
+  usageText?: string
+  priceText?: string
+}
+
+/** 与默认收费单据一致：把水电燃气读数拆成「上月 / 本月 / 用量 / 单价」四列。 */
+function meterCells(
+  kind: MeterKind,
+  last: number,
+  now: number,
+  price: number,
+  monthly = false,
+): Pick<TemplateItemRow, 'isReading' | 'lastText' | 'nowText' | 'usageText' | 'priceText'> {
+  if (monthly) {
+    return { isReading: true, lastText: '—', nowText: '—', usageText: '—', priceText: `${formatMoney(price)} 元/月` }
+  }
+  const unitName = kind === 'water' ? '吨' : kind === 'elec' ? '度' : '方'
+  const unit = meterUnitSuffix(unitName)
+  return {
+    isReading: true,
+    lastText: `${formatMeterNumber(last, kind)}${unit}`,
+    nowText: `${formatMeterNumber(now, kind)}${unit}`,
+    usageText: `${formatMeterNumber(usage(last, now), kind)}${unit}`,
+    priceText: `${formatMoney(price)} 元/${unitName}`,
+  }
 }
 
 function buildItemRows(ctx: BillTemplateContext): TemplateItemRow[] {
@@ -483,7 +511,13 @@ function buildItemRows(ctx: BillTemplateContext): TemplateItemRow[] {
       }
       const amount = Number(it.amount) || 0
       if (it.key === 'water') {
-        rows.push({ name: it.name, detail: readingDetail('water', bill.water_price, bill.water_mode === 'monthly'), amount })
+        rows.push({
+          name: it.name,
+          detail: readingDetail('water', bill.water_price, bill.water_mode === 'monthly'),
+          amount,
+          kind: it.kind,
+          ...meterCells('water', bill.water_last, bill.water_now, bill.water_price, bill.water_mode === 'monthly'),
+        })
       } else if (it.key === 'elec' && bill.elec_tou) {
         const peakUsage = usage(bill.elec_peak_last, bill.elec_peak_now)
         const valleyUsage = usage(bill.elec_valley_last, bill.elec_valley_now)
@@ -495,18 +529,34 @@ function buildItemRows(ctx: BillTemplateContext): TemplateItemRow[] {
           name: '电费（峰）',
           detail: readingDetail('elec', bill.elec_peak_price, false),
           amount: peakAmount,
+          kind: it.kind,
+          ...meterCells('elec', bill.elec_peak_last, bill.elec_peak_now, bill.elec_peak_price),
         })
         rows.push({
           name: '电费（谷）',
           detail: `上次 ${formatMeterNumber(bill.elec_valley_last, 'elec')}${meterUnitSuffix('度')} → 本次 ${formatMeterNumber(bill.elec_valley_now, 'elec')}${meterUnitSuffix('度')}${showReadings ? ` · 用量 ${formatMeterNumber(valleyUsage, 'elec')}${meterUnitSuffix('度')}` : ''}${showPrice ? ` · 单价 ${formatMoney(bill.elec_valley_price)} 元/度` : ''}`,
           amount: valleyAmount,
+          kind: it.kind,
+          ...meterCells('elec', bill.elec_valley_last, bill.elec_valley_now, bill.elec_valley_price),
         })
       } else if (it.key === 'elec') {
-        rows.push({ name: it.name, detail: readingDetail('elec', bill.elec_price, false), amount })
+        rows.push({
+          name: it.name,
+          detail: readingDetail('elec', bill.elec_price, false),
+          amount,
+          kind: it.kind,
+          ...meterCells('elec', bill.elec_last, bill.elec_now, bill.elec_price),
+        })
       } else if (it.key === 'gas') {
-        rows.push({ name: it.name, detail: readingDetail('gas', bill.gas_price, false), amount })
+        rows.push({
+          name: it.name,
+          detail: readingDetail('gas', bill.gas_price, false),
+          amount,
+          kind: it.kind,
+          ...meterCells('gas', bill.gas_last, bill.gas_now, bill.gas_price),
+        })
       } else {
-        rows.push({ name: it.name, detail: it.detail || '', amount })
+        rows.push({ name: it.name, detail: it.detail || '', amount, kind: it.kind })
       }
     }
     if (hidden.length) {
@@ -526,11 +576,19 @@ function buildItemRows(ctx: BillTemplateContext): TemplateItemRow[] {
     name: bill.water_mode === 'monthly' ? '水费（包月）' : '水费',
     detail: readingDetail('water', bill.water_price, bill.water_mode === 'monthly'),
     amount: Number(bill.water_fee) || 0,
+    ...meterCells('water', bill.water_last, bill.water_now, bill.water_price, bill.water_mode === 'monthly'),
   })
   if (bill.elec_tou) {
     const peakUsage = usage(bill.elec_peak_last, bill.elec_peak_now)
     const peakAmount = Math.round(peakUsage * bill.elec_peak_price * 100) / 100
-    if (peakAmount > 0) rows.push({ name: '电费（峰）', detail: readingDetail('elec', bill.elec_peak_price, false), amount: peakAmount })
+    if (peakAmount > 0) {
+      rows.push({
+        name: '电费（峰）',
+        detail: readingDetail('elec', bill.elec_peak_price, false),
+        amount: peakAmount,
+        ...meterCells('elec', bill.elec_peak_last, bill.elec_peak_now, bill.elec_peak_price),
+      })
+    }
     const valleyUsage = usage(bill.elec_valley_last, bill.elec_valley_now)
     const valleyAmount = Math.round(((Number(bill.elec_fee) || 0) - peakAmount) * 100) / 100
     if (valleyAmount > 0) {
@@ -538,13 +596,24 @@ function buildItemRows(ctx: BillTemplateContext): TemplateItemRow[] {
         name: '电费（谷）',
         detail: `上次 ${formatMeterNumber(bill.elec_valley_last, 'elec')}${meterUnitSuffix('度')} → 本次 ${formatMeterNumber(bill.elec_valley_now, 'elec')}${meterUnitSuffix('度')}${showReadings ? ` · 用量 ${formatMeterNumber(valleyUsage, 'elec')}${meterUnitSuffix('度')}` : ''}${showPrice ? ` · 单价 ${formatMoney(bill.elec_valley_price)} 元/度` : ''}`,
         amount: valleyAmount,
+        ...meterCells('elec', bill.elec_valley_last, bill.elec_valley_now, bill.elec_valley_price),
       })
     }
   } else if ((Number(bill.elec_fee) || 0) > 0) {
-    rows.push({ name: '电费', detail: readingDetail('elec', bill.elec_price, false), amount: bill.elec_fee })
+    rows.push({
+      name: '电费',
+      detail: readingDetail('elec', bill.elec_price, false),
+      amount: bill.elec_fee,
+      ...meterCells('elec', bill.elec_last, bill.elec_now, bill.elec_price),
+    })
   }
   if ((Number(bill.gas_fee) || 0) > 0) {
-    rows.push({ name: '燃气费', detail: readingDetail('gas', bill.gas_price, false), amount: bill.gas_fee })
+    rows.push({
+      name: '燃气费',
+      detail: readingDetail('gas', bill.gas_price, false),
+      amount: bill.gas_fee,
+      ...meterCells('gas', bill.gas_last, bill.gas_now, bill.gas_price),
+    })
   }
   rows.push({ name: '卫生费', detail: '', amount: Number(bill.sanitation_fee) || 0 })
   rows.push({ name: '管理费', detail: '', amount: Number(bill.management_fee) || 0 })
@@ -565,6 +634,48 @@ function buildItemsTableHTML(ctx: BillTemplateContext): string {
     )).join('')
     : '<tr><td colspan="3" style="text-align:center">暂无费用明细</td></tr>'
   return `<table class="bill-items-table"><thead><tr><th style="text-align:left">费用项目</th><th style="text-align:left">说明</th><th style="text-align:right">金额（元）</th></tr></thead><tbody>${body}</tbody></table>`
+}
+
+/** 系统默认收费单据同款分列明细表：项目 / 上月读数 / 本月读数 / 用量 / 单价 / 金额。 */
+function buildItemsDetailTableHTML(ctx: BillTemplateContext): string {
+  const { bill } = ctx
+  const settings = normalizeReceiptSettings(bill.receipt_settings ?? defaultReceiptSettings())
+  const showReadings = settings.fields.readings
+  const showUnitPrice = settings.fields.unit_price
+  const rows = buildItemRows(ctx)
+  const colCount = 2 + (showReadings ? 3 : 0) + (showUnitPrice ? 1 : 0)
+  const headers = ['<th style="text-align:left">项目</th>']
+  if (showReadings) {
+    headers.push(
+      '<th style="text-align:right">上月读数</th>',
+      '<th style="text-align:right">本月读数</th>',
+      '<th style="text-align:right">用量</th>',
+    )
+  }
+  if (showUnitPrice) headers.push('<th style="text-align:right">单价</th>')
+  headers.push('<th style="text-align:right">金额（元）</th>')
+
+  const cell = (value?: string) => escapeHTML(value || '—')
+  const body = rows.length
+    ? rows.map((row) => {
+      const cells: string[] = []
+      const note = !row.isReading && row.kind === 'meter' && row.detail
+        ? `<div class="bill-item-note">${escapeHTML(row.detail)}</div>`
+        : ''
+      cells.push(`<td>${escapeHTML(row.name)}${note}</td>`)
+      if (showReadings) {
+        cells.push(
+          `<td style="text-align:right">${cell(row.isReading ? row.lastText : '')}</td>`,
+          `<td style="text-align:right">${cell(row.isReading ? row.nowText : '')}</td>`,
+          `<td style="text-align:right">${cell(row.isReading ? row.usageText : '')}</td>`,
+        )
+      }
+      if (showUnitPrice) cells.push(`<td style="text-align:right">${cell(row.isReading ? row.priceText : '')}</td>`)
+      cells.push(`<td style="text-align:right">${escapeHTML(formatMoney(row.amount))}</td>`)
+      return `<tr>${cells.join('')}</tr>`
+    }).join('')
+    : `<tr><td colspan="${colCount}" style="text-align:center">暂无费用明细</td></tr>`
+  return `<div class="bill-items-detail-scroll"><table class="bill-items-table bill-items-detail-table"><thead><tr>${headers.join('')}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 
 interface PaidTableRow {
@@ -629,6 +740,7 @@ export function renderBillTemplate(content: string, ctx: BillTemplateContext): s
   const values = buildBillFieldValues(ctx)
   const tableHTML: Record<string, string> = {
     items_table: buildItemsTableHTML(ctx),
+    items_detail_table: buildItemsDetailTableHTML(ctx),
     items_paid_table: buildItemsPaidTableHTML(ctx),
   }
   // 模板入口统一走客户端白名单清洗，渲染器不再直接接触未清洗 HTML。

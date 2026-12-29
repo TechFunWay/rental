@@ -13,6 +13,7 @@ func TestSanitizeBillTemplateHTML(t *testing.T) {
 		`<span class="bill-field" data-field="room_no" contenteditable="false" style="color: red; position: fixed; background-image: url(javascript:alert(1))">【房号】</span>` +
 		`<div class="bill-table" data-field="items_table" contenteditable="false">【费用明细表】</div>` +
 		`<div class="bill-table" data-field="items_paid_table" contenteditable="false">【费用明细表（含已收/欠缴）】</div>` +
+		`<div class="bill-table" data-field="items_detail_table" contenteditable="false">【费用明细表（分列读数）】</div>` +
 		`<div class="bill-table" data-field="evil_table" contenteditable="false">坏表占位</div>` +
 		`<span class="bill-field evil" data-field="room_no">坏占位</span>` +
 		`<a href="javascript:alert(1)">坏链接</a><img src=x onerror="x()">` +
@@ -28,7 +29,7 @@ func TestSanitizeBillTemplateHTML(t *testing.T) {
 	}
 	for _, good := range []string{
 		`class="bill-field"`, `data-field="room_no"`, `contenteditable="false"`,
-		`class="bill-table"`, `data-field="items_table"`, `data-field="items_paid_table"`, `style="color: red"`,
+		`class="bill-table"`, `data-field="items_table"`, `data-field="items_paid_table"`, `data-field="items_detail_table"`, `style="color: red"`,
 		`colspan="2"`, `单元格`, `rel="noopener noreferrer nofollow"`, `target="_blank"`,
 	} {
 		if !strings.Contains(out, good) {
@@ -50,7 +51,7 @@ func TestBillTemplateCRUDAndDefaults(t *testing.T) {
 	content := `<p>房号：<span class="bill-field" data-field="room_no" contenteditable="false">【房号】</span></p>` +
 		`<div class="bill-table" data-field="items_table" contenteditable="false">【费用明细表】</div>`
 
-	// 新建：保存并清洗正文。
+	// 新建：保存并清洗正文；未传 paper 时旧口径默认 A4。
 	w := doJSON(env.r, http.MethodPost, "/api/rental/bill-templates"+q, env.token, map[string]interface{}{
 		"name": " 标准模板 ", "description": "给租户的收据", "content": content + "<script>x()</script>", "is_default": false,
 	})
@@ -63,6 +64,9 @@ func TestBillTemplateCRUDAndDefaults(t *testing.T) {
 	}
 	if got := field(t, decodeBody(t, w), "data", "name").(string); got != "标准模板" {
 		t.Errorf("name=%q want trimmed 标准模板", got)
+	}
+	if got := field(t, decodeBody(t, w), "data", "paper").(string); got != "a4" {
+		t.Errorf("default paper=%q want a4", got)
 	}
 	if got := field(t, decodeBody(t, w), "data", "content").(string); strings.Contains(got, "script") || !strings.Contains(got, `class="bill-field"`) {
 		t.Errorf("saved content not sanitized/preserved: %s", got)
@@ -110,9 +114,9 @@ func TestBillTemplateCRUDAndDefaults(t *testing.T) {
 		t.Error("second template should be default")
 	}
 
-	// 把第一个设为默认 → 第二个自动取消。
+	// 把第一个设为默认并改为 A5 → 第二个自动取消。
 	w = doJSON(env.r, http.MethodPut, fmt.Sprintf("/api/rental/bill-templates/%d%s", firstID, q), env.token, map[string]interface{}{
-		"name": "标准模板", "description": "更新说明", "content": content, "is_default": true,
+		"name": "标准模板", "description": "更新说明", "paper": "a5", "content": content, "is_default": true,
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("update default: %d %s", w.Code, w.Body.String())
@@ -121,6 +125,20 @@ func TestBillTemplateCRUDAndDefaults(t *testing.T) {
 	env.db.First(&secondBillTemplate, secondID)
 	if !firstBillTemplate.IsDefault || secondBillTemplate.IsDefault {
 		t.Errorf("default uniqueness broken: first=%v second=%v", firstBillTemplate.IsDefault, secondBillTemplate.IsDefault)
+	}
+	if firstBillTemplate.Paper != "a5" {
+		t.Errorf("first paper=%q want a5", firstBillTemplate.Paper)
+	}
+	// 旧客户端更新时不传 paper，应保留原有 A5，而不是默默重置为 A4。
+	w = doJSON(env.r, http.MethodPut, fmt.Sprintf("/api/rental/bill-templates/%d%s", firstID, q), env.token, map[string]interface{}{
+		"name": "标准模板", "description": "更新说明", "content": content, "is_default": true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("update without paper: %d %s", w.Code, w.Body.String())
+	}
+	env.db.First(&firstBillTemplate, firstID)
+	if firstBillTemplate.Paper != "a5" {
+		t.Errorf("update without paper changed paper to %q, want keep a5", firstBillTemplate.Paper)
 	}
 
 	// 专用默认切换接口：只改标记，不需要客户端回传正文，也不会动正文内容。
@@ -165,6 +183,9 @@ func TestBillTemplateCRUDAndDefaults(t *testing.T) {
 	if isDef := field(t, decodeBody(t, w), "data", "is_default").(bool); isDef {
 		t.Error("duplicate should not inherit default")
 	}
+	if paper := field(t, decodeBody(t, w), "data", "paper").(string); paper != "a5" {
+		t.Errorf("duplicate paper=%q want a5", paper)
+	}
 	w = doJSON(env.r, http.MethodPost, fmt.Sprintf("/api/rental/bill-templates/%d/duplicate%s", firstID, q), env.token, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("duplicate 2: %d %s", w.Code, w.Body.String())
@@ -205,6 +226,7 @@ func TestBillTemplateValidation(t *testing.T) {
 		{"空名称", mutate("name", "   ")},
 		{"名称过长", mutate("name", strings.Repeat("长", billTemplateNameMaxRunes+1))},
 		{"说明过长", mutate("description", strings.Repeat("说", billTemplateDescMaxRunes+1))},
+		{"不支持的纸张", mutate("paper", "a3")},
 		{"空正文", mutate("content", "   ")},
 		{"只有脚本", mutate("content", "<script>alert(1)</script>")},
 		{"只有空段落", mutate("content", "<p><br></p>")},
