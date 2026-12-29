@@ -28,6 +28,21 @@
         </div>
       </div>
 
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+        <span class="whitespace-nowrap">抄表时间</span>
+        <DateField
+          v-model="readAt"
+          type="date"
+          class="!w-[140px] sm:!w-[124px] !gap-1 !px-1.5 !py-1.5 text-xs font-semibold tabular-nums"
+          :max="today()"
+          :disabled="loading || saving"
+          placeholder="没记就留空"
+          aria-label="选择抄表时间"
+          @change="onReadAtChange"
+        />
+        <span class="min-w-0 text-[10px] leading-relaxed">默认今天，本次保存的房间统一记录为所选抄表时间</span>
+      </div>
+
       <!-- 换账期会改变保存目标与上期基准，已录条目不能静默丢掉 -->
       <div
         v-if="pendingPeriod"
@@ -306,6 +321,8 @@ interface MeterBaseline {
 const period = ref('')
 const appliedPeriod = ref('')
 const pendingPeriod = ref('')
+const readAt = ref('')
+const readAtTouched = ref(false)
 const meterType = ref<MeterKey | ''>('')
 const pendingType = ref<MeterKey | ''>('')
 const selectedRoomId = ref(0)
@@ -435,6 +452,16 @@ function previousMonth(): string {
 function today(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// 抄表时间只收不晚于今天的 YYYY-MM-DD（空串表示不记日期）。
+function isValidReadAt(value: string): boolean {
+  if (!value) return true
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  if (date.getFullYear() !== Number(match[1]) || date.getMonth() + 1 !== Number(match[2]) || date.getDate() !== Number(match[3])) return false
+  return value <= today()
 }
 
 function defaultMeterType(): MeterKey | '' {
@@ -619,6 +646,8 @@ function resetForOpen() {
   period.value = validPeriod(props.initialPeriod) ? props.initialPeriod : previousMonth()
   appliedPeriod.value = period.value
   pendingPeriod.value = ''
+  readAt.value = today()
+  readAtTouched.value = false
   meterType.value = defaultMeterType()
   pendingType.value = ''
   selectedRoomId.value = 0
@@ -678,6 +707,8 @@ function applyMeterType(key: MeterKey) {
 function clearStagedForPeriod() {
   clearBelowConfirmState()
   pendingType.value = ''
+  readAt.value = today()
+  readAtTouched.value = false
   entries.value = []
   selectedRoomId.value = 0
   readingText.value = ''
@@ -727,6 +758,15 @@ async function confirmSwitchPeriod() {
 function clearSaveMessages() {
   saveError.value = ''
   if (result.value) result.value = null
+}
+
+function onReadAtChange(value: string) {
+  readAtTouched.value = true
+  if (!isValidReadAt(value)) {
+    saveError.value = '抄表时间格式不正确或晚于今天'
+    return
+  }
+  clearSaveMessages()
 }
 
 function onRoomChange(nextId: number) {
@@ -848,6 +888,10 @@ async function save() {
     saveError.value = '账期无效，请返回后重新选择页面筛选账期'
     return
   }
+  if (!isValidReadAt(readAt.value)) {
+    saveError.value = '抄表时间格式不正确或晚于今天'
+    return
+  }
   if (meterTypes.value.length === 0) {
     saveError.value = '当前台账未启用任何表种'
     return
@@ -893,9 +937,9 @@ async function save() {
     for (const entry of items) {
       try {
         const existing = currentByRoom.value[entry.roomId]
-        // 与页面「录入读数」一致：只覆盖本次填写的表种读数；已有记录保留抄表时间、
+        // 与页面「录入读数」一致：只覆盖本次填写的表种读数；已有记录默认保留抄表时间、
         // 备注与其他表种/账单金额（服务端 note 是整字段覆盖，所以要把原备注带回）。
-        // 新记录沿用录入读数默认值：抄表时间记为今天。
+        // 新记录写入所选抄表时间（默认今天）；已有记录只有在用户本次改选了抄表时间时才覆盖。
         const payload: Parameters<typeof upsertMeterRecord>[0] = {
           room_id: entry.roomId,
           period: period.value,
@@ -904,7 +948,8 @@ async function save() {
           meter_replaced: entry.meterReplaced,
         }
         payload[entry.meter] = entry.value
-        if (!existing) payload.read_at = today()
+        const applyReadAt = !existing || readAtTouched.value
+        if (applyReadAt) payload.read_at = readAt.value
         const res = await upsertMeterRecord(payload)
         if (res.data?.code === 0) {
           entry.status = 'success'
@@ -917,7 +962,7 @@ async function save() {
               id: saved?.id ?? existing?.id ?? 0,
               room_id: entry.roomId,
               period: period.value,
-              read_at: saved?.read_at ?? existing?.read_at ?? today(),
+              read_at: saved?.read_at ?? (applyReadAt ? readAt.value : existing?.read_at ?? ''),
               water: saved?.water ?? (entry.meter === 'water' ? entry.value : existing?.water ?? 0),
               elec: saved?.elec ?? (entry.meter === 'elec' ? entry.value : existing?.elec ?? 0),
               gas: saved?.gas ?? (entry.meter === 'gas' ? entry.value : existing?.gas ?? 0),

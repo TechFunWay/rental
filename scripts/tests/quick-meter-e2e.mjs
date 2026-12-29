@@ -169,6 +169,8 @@ try {
   check('默认账期与页面录入读数一致（上个月）', openText.includes('账期 ' + period), openText.slice(0, 300))
   check('表种默认选中水表且可切换', (await dModal.getByRole('button', { name: '水表', exact: true }).getAttribute('aria-pressed')) === 'true' && (await dModal.getByRole('button', { name: '电表', exact: true }).isVisible()) && (await dModal.getByRole('button', { name: '燃气表', exact: true }).isVisible()))
   check('说明明确与录入读数共用保存逻辑', openText.includes('与「录入读数」共用同一保存逻辑'))
+  const dReadAt = dModal.locator('button[aria-label="选择抄表时间"]')
+  check('连续抄表提供抄表时间选择且默认今天', (await dReadAt.isVisible()) && normalized(await dReadAt.innerText()).includes(today), await dReadAt.innerText())
 
   const dSelect = dModal.locator('button[role="combobox"][aria-label="选择房号"]')
   const dInput = dModal.locator('input[aria-label="当前表种读数"]')
@@ -454,6 +456,39 @@ try {
   const recB202Fixed = await waitRecord(desktop, q, roomB202.id, (r) => r.water === 93)
   check('修正重试后失败房间补存成功且已成功房间不重复写入', recB201Fixed.water === 92 && recB202Fixed.water === 93, JSON.stringify([recB201Fixed, recB202Fixed]))
 
+  // 第五轮：连续抄表可选择抄表时间；改选日期后本次保存的新记录与已有记录都按所选日期写入
+  await desktop.getByRole('button', { name: '连续抄表', exact: true }).click()
+  await waitModalReady(desktop)
+  const rdModal = desktop.locator('.modal-panel').filter({ hasNotText: '换表继续' })
+  const rdReadAt = rdModal.locator('button[aria-label="选择抄表时间"]')
+  check('重新打开连续抄表时抄表时间恢复默认今天', normalized(await rdReadAt.innerText()).includes(today), await rdReadAt.innerText())
+  await pickPeriod('月减一')
+  await waitPeriod(prevPeriod)
+  const chosenReadAt = prevPeriod + '-05'
+  await chooseRoom(desktop, rdModal, roomNoB202)
+  await dInput.fill('70')
+  await waitOuterText(desktop, '已录 1 间')
+  await chooseRoom(desktop, rdModal, roomNoA102)
+  await dInput.fill('60')
+  await desktop.waitForFunction(() => document.querySelector('.modal-panel')?.innerText.includes('确定保存 2 间'), null, { timeout: 5000 })
+  await rdReadAt.click()
+  const [rdY, rdM, rdD] = chosenReadAt.split('-')
+  await desktop.locator('input[aria-label="年"]').fill(rdY)
+  await desktop.locator('input[aria-label="月"]').fill(rdM)
+  await desktop.locator('input[aria-label="日"]').fill(rdD)
+  await desktop.getByRole('button', { name: '设置', exact: true }).click()
+  await desktop.waitForFunction((v) => document.querySelector('.modal-panel button[aria-label="选择抄表时间"]')?.innerText.includes(v), chosenReadAt, { timeout: 5000 })
+  check('连续抄表可选择抄表时间并回显所选日期', normalized(await rdReadAt.innerText()).includes(chosenReadAt), await rdReadAt.innerText())
+  await rdModal.getByRole('button', { name: '确定保存 2 间', exact: true }).click()
+  await desktop.waitForFunction(() => !document.querySelector('.modal-panel'), null, { timeout: 15000 })
+  const prevRowsRes = await api('GET', `/api/rental/meter-records?page=1&page_size=100&${q}`, undefined, token)
+  const prevRows = prevRowsRes.items || prevRowsRes.list || []
+  const recPrevB202 = prevRows.find((r) => r.room_id === roomB202.id && r.period === prevPeriod)
+  const recPrevA102 = prevRows.find((r) => r.room_id === roomA102.id && r.period === prevPeriod)
+  check('选择抄表时间后新记录与已有记录均按所选日期保存',
+    recPrevB202?.water === 70 && recPrevB202?.read_at === chosenReadAt && recPrevA102?.water === 60 && recPrevA102?.read_at === chosenReadAt,
+    JSON.stringify({ B202: recPrevB202, A102: recPrevA102, chosenReadAt }))
+
   // ---------- 手机端 375px ----------
   mobileCtx = await pw.newContext({ viewport: { width: 375, height: 667 } })
   mobile = await mobileCtx.newPage()
@@ -529,6 +564,8 @@ try {
     const input = panel?.querySelector('input[aria-label="当前表种读数"]')
     const confirm = [...(panel?.querySelectorAll('button') || [])].find((b) => (b.innerText || '').includes('确定保存'))
     const period = panel?.querySelector('button[aria-label="选择账期"]')
+    const readAt = panel?.querySelector('button[aria-label="选择抄表时间"]')
+    const readAtTextEl = readAt?.querySelector('span')
     const rect = (el) => el ? el.getBoundingClientRect().toJSON() : null
     return {
       panelSw: panel?.scrollWidth || 0, panelCw: panel?.clientWidth || 0,
@@ -538,6 +575,9 @@ try {
       selectRect: rect(select), inputRect: rect(input), confirmRect: rect(confirm), panelRect: rect(panel),
       periodText: period?.innerText || '', periodSw: period?.scrollWidth || 0, periodCw: period?.clientWidth || 0,
       periodRect: rect(period),
+      readAtText: readAt?.innerText || '', readAtSw: readAt?.scrollWidth || 0, readAtCw: readAt?.clientWidth || 0,
+      readAtSpanSw: readAtTextEl?.scrollWidth || 0, readAtSpanCw: readAtTextEl?.clientWidth || 0,
+      readAtRect: rect(readAt),
     }
   })
   check('手机端连续抄表弹窗无横向溢出', mMetrics.panelSw <= mMetrics.panelCw + 1 && mMetrics.docSw <= mMetrics.docCw + 1, JSON.stringify({ panelSw: mMetrics.panelSw, panelCw: mMetrics.panelCw, docSw: mMetrics.docSw, docCw: mMetrics.docCw }))
@@ -545,6 +585,7 @@ try {
   check('手机端房号选择在左、读数框在右且同一行', mMetrics.selectRect && mMetrics.inputRect && mMetrics.inputRect.left > mMetrics.selectRect.left && Math.abs(mMetrics.inputRect.top - mMetrics.selectRect.top) <= 2, JSON.stringify({ s: mMetrics.selectRect, i: mMetrics.inputRect }))
   check('手机端确定保存按钮完整落在视口内', mMetrics.confirmRect && mMetrics.confirmRect.bottom <= 667 && mMetrics.confirmRect.right <= 375, JSON.stringify(mMetrics.confirmRect))
   check('手机端右上角账期控件完整显示且不截断', mMetrics.periodText.includes(period) && mMetrics.periodSw <= mMetrics.periodCw + 1 && mMetrics.periodRect && mMetrics.periodRect.right <= 375, JSON.stringify({ text: mMetrics.periodText, sw: mMetrics.periodSw, cw: mMetrics.periodCw, rect: mMetrics.periodRect }))
+  check('手机端抄表时间控件默认今天且完整显示在视口内', mMetrics.readAtText.includes(today) && mMetrics.readAtSw <= mMetrics.readAtCw + 1 && mMetrics.readAtSpanSw <= mMetrics.readAtSpanCw + 1 && mMetrics.readAtRect && mMetrics.readAtRect.left >= 0 && mMetrics.readAtRect.right <= 375, JSON.stringify({ text: mMetrics.readAtText, sw: mMetrics.readAtSw, cw: mMetrics.readAtCw, spanSw: mMetrics.readAtSpanSw, spanCw: mMetrics.readAtSpanCw, rect: mMetrics.readAtRect }))
   await mobile.screenshot({ path: path.join(OUT, '03-quick-meter-mobile.png') })
 
   await mModal.getByRole('button', { name: '确定保存 2 间', exact: true }).click()
